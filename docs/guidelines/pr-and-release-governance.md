@@ -71,7 +71,7 @@ Whenever pull requests are accepted and merged into `dev` (or triggered on deman
 
 ### 3.4 Sensitive-Path Governance & Concise Notices
 
-Editing CI workflows, engineering guidelines, build scripts, or runtime security paths **IS NOT banned** — contributors are welcome to improve CI, docs, or tooling. Such edits trigger a concise automated notice and require `@Jehudme` CODEOWNER approval.
+Editing CI workflows, engineering guidelines, build scripts, or runtime security paths **IS NOT banned** - contributors are welcome to improve CI, docs, or tooling. Such edits trigger a concise automated notice and require `@Jehudme` CODEOWNER approval.
 
 #### Protected Path Matrix (`.github/CODEOWNERS`)
 

@@ -1608,6 +1608,47 @@ fn collect_all_idents_in_statement(
         Statement::Expression(expr_stmt) => {
             collect_all_idents_in_expr(&expr_stmt.expression, sources, idents);
         }
+        Statement::Switch(switch_stmt) => {
+            collect_all_idents_in_expr(&switch_stmt.discriminant, sources, idents);
+            for case in &switch_stmt.cases {
+                collect_all_idents_in_expr(&case.case_value, sources, idents);
+                for inner in &case.statements {
+                    collect_all_idents_in_statement(inner, sources, idents);
+                }
+            }
+            if let Some(default_stmts) = &switch_stmt.default_case {
+                for inner in default_stmts {
+                    collect_all_idents_in_statement(inner, sources, idents);
+                }
+            }
+        }
+        Statement::Try(try_stmt) => {
+            for inner in &try_stmt.try_block.statements {
+                collect_all_idents_in_statement(inner, sources, idents);
+            }
+            for clause in &try_stmt.catch_clauses {
+                for inner in &clause.block.statements {
+                    collect_all_idents_in_statement(inner, sources, idents);
+                }
+            }
+            if let Some(finally_block) = &try_stmt.finally_block {
+                for inner in &finally_block.statements {
+                    collect_all_idents_in_statement(inner, sources, idents);
+                }
+            }
+        }
+        Statement::Throw(throw_stmt) => {
+            collect_all_idents_in_expr(&throw_stmt.expression, sources, idents);
+        }
+        Statement::Assert(assert_stmt) => {
+            collect_all_idents_in_expr(&assert_stmt.condition, sources, idents);
+            if let Some(msg) = &assert_stmt.message {
+                collect_all_idents_in_expr(msg, sources, idents);
+            }
+        }
+        Statement::Exit(exit_stmt) => {
+            collect_all_idents_in_expr(&exit_stmt.code, sources, idents);
+        }
         _ => {}
     }
 }
@@ -1615,11 +1656,10 @@ fn collect_all_idents_in_statement(
 fn collect_all_idents_in_expr(expr: &Expression, sources: &[String], idents: &mut HashSet<String>) {
     match expr {
         Expression::Identifier { span } => {
-            let source_index = span.id as usize;
-            if source_index < sources.len() {
-                idents.insert(
-                    sources[source_index][span.start as usize..span.end as usize].to_string(),
-                );
+            if let Some(source) = sources.get(span.id as usize)
+                && let Some(ident) = source.get(span.start as usize..span.end as usize)
+            {
+                idents.insert(ident.to_string());
             }
         }
         Expression::Binary { left, right, .. } => {
@@ -1683,6 +1723,25 @@ fn collect_all_idents_in_expr(expr: &Expression, sources: &[String], idents: &mu
             }
             if let Some(res) = result {
                 collect_all_idents_in_expr(res, sources, idents);
+            }
+        }
+        Expression::Lambda { captures, body, .. } => {
+            for cap_span in captures {
+                if let Some(source) = sources.get(cap_span.id as usize)
+                    && let Some(ident) = source.get(cap_span.start as usize..cap_span.end as usize)
+                {
+                    idents.insert(ident.to_string());
+                }
+            }
+            match body {
+                crate::phases::parser::LambdaBody::Expression(inner) => {
+                    collect_all_idents_in_expr(inner, sources, idents);
+                }
+                crate::phases::parser::LambdaBody::Block(block) => {
+                    for inner in &block.statements {
+                        collect_all_idents_in_statement(inner, sources, idents);
+                    }
+                }
             }
         }
         _ => {}
@@ -2113,22 +2172,19 @@ fn transform_expression(
                     } else {
                         (None, None)
                     }
-                } else {
-                    let source_index = id_span.id as usize;
-                    if source_index < context.sources.len() {
-                        let source = &context.sources[source_index];
-                        let name = &source[id_span.start as usize..id_span.end as usize];
-                        if inlinable_functions
-                            .get(name)
-                            .is_some_and(|info| !info.has_this_receiver)
-                        {
-                            (Some(name.to_string()), None)
-                        } else {
-                            (None, None)
-                        }
+                } else if let Some(source) = context.sources.get(id_span.id as usize)
+                    && let Some(name) = source.get(id_span.start as usize..id_span.end as usize)
+                {
+                    if inlinable_functions
+                        .get(name)
+                        .is_some_and(|info| !info.has_this_receiver)
+                    {
+                        (Some(name.to_string()), None)
                     } else {
                         (None, None)
                     }
+                } else {
+                    (None, None)
                 }
             }
             Expression::MemberAccess {

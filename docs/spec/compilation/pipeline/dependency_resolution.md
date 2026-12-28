@@ -12,7 +12,7 @@
 
 `DependencyResolutionPhase` executes at the start of the compilation pipeline, before lexical analysis, to resolve all external packages declared in `CompilationOptions::dependency_specs` and preloaded in `CompilationOptions::dependency_binaries`. By resolving package identities, verifying Semantic Versioning compatibility, checking SHA-256 digests, and mounting external API surfaces into `CompilationContext` up front, the compiler guarantees that downstream lexing, parsing, and semantic binding observe a complete, deterministic view of all visible external types.
 
-During execution, `run_dependency_resolution` constructs a flat, per-compilation-unit `visible_packages` dictionary via breadth-first graph traversal and enforces `private` versus `public` transitive visibility rules. Once a visible package is accepted, `ingest_package_api_source` mounts its binary container and deserializes its exported AST payload—preferring selective lazy deserialization of `SLXAST01` indexed headers so large libraries only materialize the declarations actually referenced by user code.
+During execution, `run_dependency_resolution` constructs a flat, per-compilation-unit `visible_packages` dictionary via breadth-first graph traversal and enforces `private` versus `public` transitive visibility rules. Once a visible package is accepted, `ingest_package_api_source` mounts its binary container and deserializes its exported AST payload, preferring selective lazy deserialization of `SLXAST01` indexed headers so large libraries only materialize the declarations actually referenced by user code.
 
 > [!NOTE]
 > The underlying SemVer resolution and package-store lookup mechanics are specified in [Dependency Solver](../dependency_system/solver.md). The binary format of exported API manifests and `SLXAST01` sections emitted by library builds is specified in [SLXAST Metadata](../outputs/slxast_metadata.md).
@@ -47,7 +47,7 @@ For each package in `visible_to_ingest` not yet in `context.loaded_api_packages`
 
 The phase reserves an external source slot in `CompilationContext` via `add_source`, marks the resulting `source_id` as external (`mark_external_source`), and records the normalized `::`-delimited package name in `external_source_packages`. It then decodes `PublicApiAst` (`SLXAPI01`) via `program.export_manifest.resolve_public_api_ast()` (falling back to in-memory `PublicApiAst::from_export_manifest` when `exported_ast_bytes` is empty) and invokes `build_program_ast_from_public_api` in `crates/solix-compilation/src/phases/light_ast_loader.rs`:
 
-1. **Selective Reachability Pruning:** Using `collect_needed_seed_symbols`—which inspects user `ProgramAst::imports` or falls back to `scan_raw_source_imports` over comment/string-stripped user sources when user ASTs are not yet parsed—`select_needed_items` runs a fixed-point closure over `PublicApiItem` identities and structured `PublicTypeRef` references so unreferenced external declarations are skipped.
+1. **Selective Reachability Pruning:** Using `collect_needed_seed_symbols`, which inspects user `ProgramAst::imports` or falls back to `scan_raw_source_imports` over comment/string-stripped user sources when user ASTs are not yet parsed, `select_needed_items` runs a fixed-point closure over `PublicApiItem` identities and structured `PublicTypeRef` references so unreferenced external declarations are skipped.
 2. **Zero-Lex, Zero-Parse `ProgramAst` Construction:** `LightAstBuilder` converts each selected `PublicApiItem` directly into `ProgramAst` declarations backed by a compact `span_arena` string, remapping any preserved `PublicBodyAst` (`BlockStatement` and constructor `super(...)` arguments) via `remap_block_spans` and `remap_expression_spans` without invoking `tokenize_source` or `parse_source`.
 
 ## Diagnostics and Failure Modes
@@ -68,13 +68,13 @@ The phase reserves an external source slot in `CompilationContext` via `add_sour
 ## References
 
 ### Uses / Redirects To
-- [Pipeline Index](README.md) — Documents how `DependencyResolutionPhase` is ordered across compiler profiles.
-- [Dependency Solver](../dependency_system/solver.md) — Specifies `ModuleSolver`, SemVer compatibility, and package-store lookup.
-- [SLXAST Metadata](../outputs/slxast_metadata.md) — Specifies the `SLXAPI01` binary Light-AST layout emitted by `export_api.rs`.
-- [Import Statement](../../language/statements/declarations/import.md) — Defines `import` path syntax resolved via `PackageResolver` and selective AST pruning.
-- [Binder Errors](../diagnostics/binder_errors.md) — Documents `E0289`, `E0290`, `E0291`, `E0325`, and `E0327` diagnostics.
+- [Pipeline Index](README.md): Documents how `DependencyResolutionPhase` is ordered across compiler profiles.
+- [Dependency Solver](../dependency_system/solver.md): Specifies `ModuleSolver`, SemVer compatibility, and package-store lookup.
+- [SLXAST Metadata](../outputs/slxast_metadata.md): Specifies the `SLXAPI01` binary Light-AST layout emitted by `export_api.rs`.
+- [Import Statement](../../language/statements/declarations/import.md): Defines `import` path syntax resolved via `PackageResolver` and selective AST pruning.
+- [Binder Errors](../diagnostics/binder_errors.md): Documents `E0289`, `E0290`, `E0291`, `E0325`, and `E0327` diagnostics.
 
 ### Used By / Referenced From
-- [Pipeline Index](README.md) — Lists `DependencyResolutionPhase` as Phase 0 of standard, profile, and check pipelines.
-- [Parser Phase](parser.md) — Invokes `resolve_import_package` when top-level parsing encounters non-local `import` declarations.
-- [LSP Workspace](../../toolchain/services/lsp/workspace.md) — Relies on resolved dependency ASTs for cross-package completion and diagnostics.
+- [Pipeline Index](README.md): Lists `DependencyResolutionPhase` as Phase 0 of standard, profile, and check pipelines.
+- [Parser Phase](parser.md): Invokes `resolve_import_package` when top-level parsing encounters non-local `import` declarations.
+- [LSP Workspace](../../toolchain/services/lsp/protocol_and_workspace.md): Relies on resolved dependency ASTs for cross-package completion and diagnostics.

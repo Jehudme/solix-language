@@ -26,48 +26,12 @@ use std::sync::Arc;
 
 /// Parses a human-readable memory size string (e.g., `"64MB"`, `"16KB"`, `"1048576"`) into bytes.
 fn parse_byte_size(size_str: &str) -> Result<usize> {
-    let trimmed = size_str.trim();
-    if trimmed.is_empty() {
-        return Ok(32 * 1024 * 1024);
+    let bytes = solix_common::parse_byte_size(size_str)
+        .map_err(|reason| anyhow::anyhow!("Invalid heap size '{size_str}': {reason}"))?;
+    if bytes == 0 {
+        anyhow::bail!("Invalid heap size '{size_str}': must be greater than 0 bytes");
     }
-
-    let upper = trimmed.to_uppercase();
-    if let Some(num_str) = upper.strip_suffix("GB") {
-        let byte_value: usize = num_str
-            .trim()
-            .parse()
-            .with_context(|| format!("Invalid number in size '{size_str}'"))?;
-        byte_value
-            .checked_mul(1024 * 1024 * 1024)
-            .ok_or_else(|| anyhow::anyhow!("Byte size '{size_str}' overflows usize"))
-    } else if let Some(num_str) = upper.strip_suffix("MB") {
-        let byte_value: usize = num_str
-            .trim()
-            .parse()
-            .with_context(|| format!("Invalid number in size '{size_str}'"))?;
-        byte_value
-            .checked_mul(1024 * 1024)
-            .ok_or_else(|| anyhow::anyhow!("Byte size '{size_str}' overflows usize"))
-    } else if let Some(num_str) = upper.strip_suffix("KB") {
-        let byte_value: usize = num_str
-            .trim()
-            .parse()
-            .with_context(|| format!("Invalid number in size '{size_str}'"))?;
-        byte_value
-            .checked_mul(1024)
-            .ok_or_else(|| anyhow::anyhow!("Byte size '{size_str}' overflows usize"))
-    } else if let Some(num_str) = upper.strip_suffix('B') {
-        let byte_value: usize = num_str
-            .trim()
-            .parse()
-            .with_context(|| format!("Invalid number in size '{size_str}'"))?;
-        Ok(byte_value)
-    } else {
-        let byte_value: usize = trimmed
-            .parse()
-            .with_context(|| format!("Invalid number in size '{size_str}'"))?;
-        Ok(byte_value)
-    }
+    usize::try_from(bytes).map_err(|_| anyhow::anyhow!("Byte size '{size_str}' overflows usize"))
 }
 
 /// Executes `solix run package <path>`.
@@ -143,11 +107,15 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
                 check_env: false,
                 target: None,
                 jit: args.jit.clone(),
+                thread_mode: args.thread_mode.clone(),
+                heap_size: args.heap_size.clone(),
                 kind: None,
                 embed_ast: false,
                 no_embed_ast: false,
                 strip_dead_code: false,
                 no_strip_dead_code: false,
+                docs: false,
+                no_docs: false,
                 disasm: false,
                 log_level: None,
                 log_file: None,
@@ -198,6 +166,8 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
         jit: args.jit,
         jit_strict: args.jit_strict,
         jit_report: args.jit_report,
+        thread_mode: args.thread_mode,
+        entry_thread_mode: args.entry_thread_mode,
         metrics: args.metrics,
         metrics_json: args.metrics_json,
         args: args.args,
@@ -240,6 +210,8 @@ pub fn execute_run_source(args: RunSourceArgs) -> Result<i32> {
         jit: args.jit,
         jit_strict: args.jit_strict,
         jit_report: args.jit_report,
+        thread_mode: args.thread_mode,
+        entry_thread_mode: args.entry_thread_mode,
         metrics: args.metrics,
         metrics_json: args.metrics_json,
         args: args.args,
@@ -295,6 +267,8 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             jit: args.jit,
             jit_strict: args.jit_strict,
             jit_report: args.jit_report,
+            thread_mode: args.thread_mode,
+            entry_thread_mode: args.entry_thread_mode,
             verbose: args.verbose,
             metrics: args.metrics,
             metrics_json: args.metrics_json,
@@ -329,6 +303,8 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 jit: args.jit,
                 jit_strict: args.jit_strict,
                 jit_report: args.jit_report,
+                thread_mode: args.thread_mode,
+                entry_thread_mode: args.entry_thread_mode,
                 verbose: args.verbose,
                 metrics: args.metrics,
                 metrics_json: args.metrics_json,
@@ -341,7 +317,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
         bail!("No binary container or source files provided to execute");
     }
 
-    let heap_size = parse_byte_size(&args.heap_size)?;
+    let heap_size_override = args.heap_size.as_deref().map(parse_byte_size).transpose()?;
 
     let store_directory = resolve_package_store_dir(args.pkg_dir.as_deref());
     let solver = Arc::new(ClientModuleSolver::with_store_dir(store_directory.clone()));
@@ -372,7 +348,6 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
         .transpose()?;
 
     let mut runtime_options = RuntimeOptions::new()
-        .with_heap_size(heap_size)
         .with_max_call_stack_depth(args.max_stack)
         .with_cycle_collector(cycle_collector_enabled)
         .with_cycle_threshold(args.cycle_threshold)
@@ -388,6 +363,27 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
 
     if let Some(budget_us) = args.cycle_budget_us {
         runtime_options = runtime_options.with_cycle_budget_us(budget_us);
+    }
+
+    if let Some(explicit_heap) = heap_size_override {
+        runtime_options = runtime_options.with_heap_size(explicit_heap);
+    }
+    if let Some(ref guest_mode_str) = args.thread_mode {
+        let parsed_guest =
+            solix_common::ThreadMode::parse_str(guest_mode_str).ok_or_else(|| {
+                anyhow::anyhow!("Invalid thread mode '{guest_mode_str}': expected 'os' or 'fiber'")
+            })?;
+        runtime_options = runtime_options.with_guest_thread_mode(parsed_guest);
+    }
+
+    if let Some(ref entry_mode_str) = args.entry_thread_mode {
+        let parsed_entry =
+            solix_common::ThreadMode::parse_str(entry_mode_str).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Invalid entry thread mode '{entry_mode_str}': expected 'os' or 'fiber'"
+                )
+            })?;
+        runtime_options = runtime_options.with_entry_thread_mode(parsed_entry);
     }
 
     if args.no_verify {
@@ -420,13 +416,14 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             || extension.eq_ignore_ascii_case("slxpac")
         {
             let cache_root = allocate_temp_cache_dir(&mut temp_cache_dirs)?;
-            let loaded_archive = SlxarcArchive::extract_and_load(lib_path, cache_root)
-                .with_context(|| {
-                    format!(
-                        "Failed to extract dependency archive '{}'",
-                        lib_path.display()
-                    )
-                })?;
+            let loaded_archive =
+                SlxarcArchive::extract_and_load_with_options(lib_path, cache_root, !args.no_verify)
+                    .with_context(|| {
+                        format!(
+                            "Failed to extract dependency archive '{}'",
+                            lib_path.display()
+                        )
+                    })?;
             for native_lib in loaded_archive.native_libraries {
                 runtime_options = runtime_options.with_native_library(native_lib);
             }
@@ -554,13 +551,17 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
         {
             let cache_root = allocate_temp_cache_dir(&mut temp_cache_dirs)?;
             runtime_options = runtime_options.with_container_kind("package");
-            let loaded_archive = SlxarcArchive::extract_and_load(target_path, cache_root)
-                .with_context(|| {
-                    format!(
-                        "Failed to extract archive container '{}'",
-                        target_path.display()
-                    )
-                })?;
+            let loaded_archive = SlxarcArchive::extract_and_load_with_options(
+                target_path,
+                cache_root,
+                !args.no_verify,
+            )
+            .with_context(|| {
+                format!(
+                    "Failed to extract archive container '{}'",
+                    target_path.display()
+                )
+            })?;
             let archive_manifest = loaded_archive.manifest.as_ref().ok_or_else(|| {
                 anyhow::anyhow!(
                     "Invalid archive container '{}': missing or invalid 'manifest.yaml' / 'manifest.toml'",
@@ -736,7 +737,9 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                     })
                     .with_debug_symbols(resolved_profile.debug_symbols)
                     .with_bytecode_optimization(resolved_profile.bytecode_optimization)
-                    .with_jit_mode(resolved_profile.jit_mode);
+                    .with_jit_mode(resolved_profile.jit_mode)
+                    .with_thread_mode(resolved_profile.thread_mode)
+                    .with_heap_size(resolved_profile.heap_size);
             }
             let (resolved_log_level, resolved_log_output, resolved_log_format) =
                 crate::logging::resolve_log_config(
@@ -1197,9 +1200,181 @@ fn is_package_artifact_stale(
         .map(|prof| prof.sources)
         .unwrap_or_else(|| vec!["src".to_string()]);
     for source_rel in source_roots {
-        let candidate = project_root.join(source_rel);
-        if path_contains_newer_file(&candidate, artifact_mtime) {
-            return true;
+        if source_rel.contains('*') || source_rel.contains('?') || source_rel.contains('[') {
+            let normalized_pattern = source_rel.replace('\\', "/");
+            let base_prefix = normalized_pattern
+                .split(['*', '?', '['])
+                .next()
+                .unwrap_or("");
+            let walk_root = if base_prefix.is_empty() {
+                project_root.to_path_buf()
+            } else {
+                let prefix_path = std::path::Path::new(base_prefix);
+                let dir_part = if base_prefix.ends_with('/') {
+                    prefix_path
+                } else {
+                    prefix_path
+                        .parent()
+                        .unwrap_or_else(|| std::path::Path::new(""))
+                };
+                if dir_part.as_os_str().is_empty() {
+                    project_root.to_path_buf()
+                } else {
+                    project_root.join(dir_part)
+                }
+            };
+            if glob_root_contains_newer_file(
+                project_root,
+                &walk_root,
+                &normalized_pattern,
+                artifact_mtime,
+            ) {
+                return true;
+            }
+        } else {
+            let candidate = project_root.join(source_rel);
+            if path_contains_newer_file(&candidate, artifact_mtime) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn simple_glob_matches(pattern: &str, candidate: &str) -> bool {
+    let pat_chars: Vec<char> = pattern.chars().collect();
+    let cand_chars: Vec<char> = candidate.chars().collect();
+    let pat_len = pat_chars.len();
+    let cand_len = cand_chars.len();
+
+    fn match_char_class(pat: &[char], target: char) -> Option<(bool, usize)> {
+        if pat.first() != Some(&'[') || target == '/' {
+            return None;
+        }
+        let mut cursor = 1usize;
+        let negated = matches!(pat.get(cursor), Some('!') | Some('^'));
+        if negated {
+            cursor += 1;
+        }
+        let mut matched = false;
+        while cursor < pat.len() {
+            let current = pat[cursor];
+            if current == ']' && cursor > usize::from(negated) + 1 {
+                return Some((matched != negated, cursor + 1));
+            }
+            if pat.get(cursor + 1) == Some(&'-')
+                && let Some(&range_end) = pat.get(cursor + 2)
+                && range_end != ']'
+            {
+                if (current..=range_end).contains(&target) {
+                    matched = true;
+                }
+                cursor += 3;
+                continue;
+            }
+            if current == target {
+                matched = true;
+            }
+            cursor += 1;
+        }
+        None
+    }
+
+    // Iterative DP using two rolling 1D rows: O(cand_len) memory, zero recursion, zero overflow.
+    let mut prev = vec![false; cand_len + 1];
+    let mut curr = vec![false; cand_len + 1];
+    prev[0] = true;
+
+    let mut pat_idx = 0usize;
+    while pat_idx < pat_len {
+        curr.fill(false);
+        let ch = pat_chars[pat_idx];
+        if ch == '*' {
+            let is_globstar = pat_chars.get(pat_idx + 1) == Some(&'*');
+            let is_globstar_dir = is_globstar && pat_chars.get(pat_idx + 2) == Some(&'/');
+            let step = if is_globstar_dir {
+                3
+            } else if is_globstar {
+                2
+            } else {
+                1
+            };
+            if is_globstar_dir {
+                // `**/` matches zero path segments or any number of segments ending at `'/'`.
+                for cand_idx in 0..=cand_len {
+                    if prev[cand_idx] {
+                        curr[cand_idx] = true;
+                    } else if cand_idx > 0 && cand_chars[cand_idx - 1] == '/' {
+                        curr[cand_idx] =
+                            curr[cand_idx - 1] || (0..cand_idx).any(|prev_idx| prev[prev_idx]);
+                    }
+                }
+            } else {
+                for cand_idx in 0..=cand_len {
+                    let mut ok = prev[cand_idx];
+                    if !ok && cand_idx > 0 && (is_globstar || cand_chars[cand_idx - 1] != '/') {
+                        ok = curr[cand_idx - 1];
+                    }
+                    curr[cand_idx] = ok;
+                }
+            }
+            pat_idx += step;
+        } else if ch == '?' {
+            for cand_idx in 1..=cand_len {
+                curr[cand_idx] = prev[cand_idx - 1] && cand_chars[cand_idx - 1] != '/';
+            }
+            pat_idx += 1;
+        } else if ch == '['
+            && let Some((_, consumed)) = match_char_class(&pat_chars[pat_idx..], 'a')
+        {
+            for cand_idx in 1..=cand_len {
+                if prev[cand_idx - 1]
+                    && let Some((class_ok, _)) =
+                        match_char_class(&pat_chars[pat_idx..], cand_chars[cand_idx - 1])
+                {
+                    curr[cand_idx] = class_ok;
+                }
+            }
+            pat_idx += consumed;
+        } else {
+            for cand_idx in 1..=cand_len {
+                curr[cand_idx] = prev[cand_idx - 1] && cand_chars[cand_idx - 1] == ch;
+            }
+            pat_idx += 1;
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+
+    prev[cand_len]
+}
+
+fn glob_root_contains_newer_file(
+    project_root: &std::path::Path,
+    current_path: &std::path::Path,
+    pattern: &str,
+    threshold: std::time::SystemTime,
+) -> bool {
+    let Ok(meta) = fs::symlink_metadata(current_path) else {
+        return false;
+    };
+    if meta.is_file() {
+        let rel = current_path
+            .strip_prefix(project_root)
+            .unwrap_or(current_path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if simple_glob_matches(pattern, &rel) {
+            return meta.modified().is_ok_and(|mtime| mtime > threshold);
+        }
+        return false;
+    }
+    if meta.is_dir()
+        && let Ok(entries) = fs::read_dir(current_path)
+    {
+        for entry in entries.flatten() {
+            if glob_root_contains_newer_file(project_root, &entry.path(), pattern, threshold) {
+                return true;
+            }
         }
     }
     false

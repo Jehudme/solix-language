@@ -225,7 +225,7 @@ impl Type {
     /// Returns whether this type is a primitive value type.
     #[must_use]
     pub fn is_primitive(&self) -> bool {
-        matches!(self, Self::Primitive(_))
+        matches!(self.unwrap_alias(), Self::Primitive(_))
     }
 
     /// Returns whether this type is a numeric scalar type.
@@ -277,7 +277,7 @@ impl Type {
     /// Returns whether this type is the unit `void` type.
     #[must_use]
     pub fn is_void(&self) -> bool {
-        matches!(self, Self::Primitive(PrimitiveKind::Void))
+        matches!(self.unwrap_alias(), Self::Primitive(PrimitiveKind::Void))
     }
 
     /// Unwraps any type aliases to access the underlying concrete type.
@@ -514,6 +514,18 @@ impl Type {
                 },
             ) if source_name.replace('.', "::") == target_name.replace('.', "::") => {
                 return true;
+            }
+            (
+                Self::Interface {
+                    symbol_name: source_name,
+                    type_arguments: source_args,
+                },
+                Self::Interface {
+                    symbol_name: target_name,
+                    type_arguments: target_args,
+                },
+            ) if source_name.replace('.', "::") == target_name.replace('.', "::") => {
+                return source_args == target_args;
             }
             _ => {}
         }

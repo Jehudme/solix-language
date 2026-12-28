@@ -417,6 +417,14 @@ public class Thread {
         return Thread::native_is_current_stop_requested();
     }
 
+    public static bool is_fiber_mode() {
+        return Thread::native_is_fiber_mode();
+    }
+
+    public static bool is_entry_fiber_mode() {
+        return Thread::native_is_entry_fiber_mode();
+    }
+
     public static int32 hardware_concurrency() {
         return Thread::native_hardware_concurrency();
     }
@@ -538,6 +546,8 @@ public class Thread {
     private static native void native_yield_now();
     private static native void native_check_interrupted();
     private static native bool native_is_current_stop_requested();
+    private static native bool native_is_fiber_mode();
+    private static native bool native_is_entry_fiber_mode();
     private static native int32 native_hardware_concurrency();
     private static native int32 native_active_count();
     private static native int64[] native_all_thread_ids();

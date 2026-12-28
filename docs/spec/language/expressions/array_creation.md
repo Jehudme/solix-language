@@ -12,12 +12,12 @@
 
 The array creation expression `new ElementType[size]` dynamically allocates a fixed-length, zero-initialized homogeneous [Array](../primitives/array.md) on the [Virtual Heap](../../runtime/memory/virtual_heap.md), represented in the AST as `Expression::ArrayCreation { span, element_type, size }`. Unlike [Array Literals](array_literal.md), which materialize small compile-time sequences of element expressions, `new ElementType[size]` computes capacity dynamically at runtime, making it the primary mechanism for sizing buffers, pre-allocating jagged multi-dimensional grids (`new int32[][row_count]`), and instantiating generic element buffers inside specialized classes or methods.
 
-Parsing inside [`parse_primary`](../../../../crates/solix-compilation/src/phases/parser/parser.rs) disambiguates `new ElementType[size]` from [Object Instantiation](instantiation.md) (`new ClassName(args)`) based on the delimiter following the parsed type annotation. After `parse_type_annotation()` reads `ElementType`—including qualified paths (`pkg::Widget`), generic specializations (`Box<int32>`), function pointers (`int32(*)(int32)`), or nested array types (`int32[]`)—an immediate `[` parses the mandatory length expression, whereas omitting `[size]` on an array type triggers `E0108` (`ArrayAllocationRequiresSize`).
+Parsing inside `parse_primary` disambiguates `new ElementType[size]` from [Object Instantiation](instantiation.md) (`new ClassName(args)`) based on the delimiter following the parsed type annotation. After `parse_type_annotation()` reads `ElementType`, including qualified paths (`pkg::Widget`), generic specializations (`Box<int32>`), function pointers (`int32(*)(int32)`), or nested array types (`int32[]`), an immediate `[` parses the mandatory length expression, whereas omitting `[size]` on an array type triggers `E0108` (`ArrayAllocationRequiresSize`).
 
 > [!IMPORTANT]
 > Dynamic array creation **always** allocates a single contiguous array of length `size` zero-initialized to canonical defaults (`0`, `0.0`, `false`, `'\0'`, or `null` for reference elements); multi-dimensional syntax such as `new int32[][rows]` allocates an outer array of `null` `int32[]` references whose inner rows must be allocated separately.
 
-During semantic binding and bytecode emission, Pass 3 in [`pass3_type_checking.rs`](../../../../crates/solix-compilation/src/phases/binder/passes/pass3_type_checking.rs) verifies that `size` has an integer type (`E0250`), folds constant size expressions to reject negative compile-time lengths (`E0299`), and wraps `element_type` into `Type::Array { element_type, depth }`. The emitter in [`emitter.rs`](../../../../crates/solix-compilation/src/phases/emitter/emitter.rs) lowers the expression to a single `OpCode::AllocArray` instruction carrying the element's packed `type_tag`, element byte stride, and optional `vtable_id` for class-typed element arrays.
+During semantic binding and bytecode emission, Pass 3 in `pass3_type_checking.rs` verifies that `size` has an integer type (`E0250`), folds constant size expressions to reject negative compile-time lengths (`E0299`), and wraps `element_type` into `Type::Array { element_type, depth }`. The emitter in `emitter.rs` lowers the expression to a single `OpCode::AllocArray` instruction carrying the element's packed `type_tag`, element byte stride, and optional `vtable_id` for class-typed element arrays.
 
 ## Syntax and Lexical Grammar
 
@@ -33,7 +33,7 @@ Conversely, if a developer writes `new int32[]` with no bracketed size expressio
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
-In [`pass3_type_checking.rs`](../../../../crates/solix-compilation/src/phases/binder/passes/pass3_type_checking.rs), `Expression::ArrayCreation` resolves `element_type` via `resolve_type_annotation()` and evaluates `size` left-to-right. If `size` does not evaluate to a signed or unsigned integer primitive (`int8`..`int64`, `uint8`..`uint64`) and is not `Type::Error`, the binder emits `E0250` (`ArrayLengthNotInteger`). When `size` is an integer, the binder invokes `evaluate_integer_constant(size)`, which folds integer literals, unary `+`/`-`/`~`, and integer arithmetic/bitwise/shift expressions; if that folded compile-time value is strictly less than `0`, Pass 3 emits `E0299` (`NegativeArrayLength`) in [Binder Errors](../../compilation/diagnostics/binder_errors.md). Non-constant expressions that evaluate to a negative value at runtime pass compilation and trap inside `OpCode::AllocArray` with `R0004` (`IndexOutOfBounds`).
+In `pass3_type_checking.rs`, `Expression::ArrayCreation` resolves `element_type` via `resolve_type_annotation()` and evaluates `size` left-to-right. If `size` does not evaluate to a signed or unsigned integer primitive (`int8`..`int64`, `uint8`..`uint64`) and is not `Type::Error`, the binder emits `E0250` (`ArrayLengthNotInteger`). When `size` is an integer, the binder invokes `evaluate_integer_constant(size)`, which folds integer literals, unary `+`/`-`/`~`, and integer arithmetic/bitwise/shift expressions; if that folded compile-time value is strictly less than `0`, Pass 3 emits `E0299` (`NegativeArrayLength`) in [Binder Errors](../../compilation/diagnostics/binder_errors.md). Non-constant expressions that evaluate to a negative value at runtime pass compilation and trap inside `OpCode::AllocArray` with `R0004` (`IndexOutOfBounds`).
 
 > [!NOTE]
 > `new ElementType[0]` is completely legal in Solix: both compile-time constant `0` and runtime `0` allocate a valid zero-length heap array whose `.length` equals `0` and whose every subscript traps with `R0004`.
@@ -42,7 +42,7 @@ The resulting expression type flattens nested array annotations: if `element_typ
 
 ## Ownership, Lowering, and Runtime Behavior
 
-In [`emitter.rs`](../../../../crates/solix-compilation/src/phases/emitter/emitter.rs), `Expression::ArrayCreation` evaluates `size` into register `r_size`, resolves active generic type substitutions from the enclosing monomorphized context (`enclosing_class` or `function.symbol`), and computes the element `type_tag`, byte stride (`elem_size`), and `vtable_id`. Scalar primitives encode dense byte strides: `1` byte for `int8`, `uint8`, `bool`, and `char`; `2` bytes for `int16` and `uint16`; `4` bytes for `int32`, `uint32`, and `float32`; and `8` bytes for `int64`, `uint64`, `float64`, `string` (`type_tag = 13`), tuples, function pointers, nested arrays (`depth > 1`, `type_tag = 0x80`), and class/interface references (`type_tag >= 0x80`).
+In `emitter.rs`, `Expression::ArrayCreation` evaluates `size` into register `r_size`, resolves active generic type substitutions from the enclosing monomorphized context (`enclosing_class` or `function.symbol`), and computes the element `type_tag`, byte stride (`elem_size`), and `vtable_id`. Scalar primitives encode dense byte strides: `1` byte for `int8`, `uint8`, `bool`, and `char`; `2` bytes for `int16` and `uint16`; `4` bytes for `int32`, `uint32`, and `float32`; and `8` bytes for `int64`, `uint64`, `float64`, `string` (`type_tag = 13`), tuples, function pointers, nested arrays (`depth > 1`, `type_tag = 0x80`), and class/interface references (`type_tag >= 0x80`).
 
 When `type_tag >= 0x80` and `vtable_id > 0` (class or interface element arrays), `OpCode::AllocArray` packs `vtable_id` into `src2` so the runtime stores the target element class identity in the array's 8-byte payload header (`u16 vtable_id` at payload offset `+5`). That header metadata enables `OpCode::SetArray` to enforce covariant array store safety at runtime (`R0027` `ArrayStoreMismatch`). Every freshly allocated array starts on `VirtualHeap` with `BlockTag::ArrayRef`, strong reference count `rc = 1` in its 8-byte [Object Layout](../../runtime/memory/object_layout.md) `BlockHeader`, and all payload bytes zero-initialized.
 
@@ -51,7 +51,7 @@ Because `is_reference_expr()` returns `true` and `is_borrowed_reference()` retur
 > [!TIP]
 > Because `new int32[count]` allocates zero-filled primitive memory in a single `AllocArray` trap without per-element `SetArray` instructions, prefer `new ElementType[count]` over building large arrays element-by-element whenever initial values are uniform zeros or `null`.
 
-At execution time in [`fast.rs`](../../../../crates/solix-runtime/src/vm/fast.rs), `OpCode::AllocArray` reads `r_size`, traps with `R0004` (`IndexOutOfBounds`) if `raw_len < 0`, computes `8 + array_len * elem_size` with checked arithmetic, and calls `alloc_array_trap`, which traps with `R0001` (`OutOfMemory`) if the allocation exceeds the configured heap capacity or overflows `usize`.
+At execution time in `fast.rs`, `OpCode::AllocArray` reads `r_size`, traps with `R0004` (`IndexOutOfBounds`) if `raw_len < 0`, computes `8 + array_len * elem_size` with checked arithmetic, and calls `alloc_array_trap`, which traps with `R0001` (`OutOfMemory`) if the allocation exceeds the configured heap capacity or overflows `usize`.
 
 ## Verified Examples and Anti-Patterns
 
@@ -94,7 +94,7 @@ public class Main {
 
 The anti-pattern below demonstrates every static and runtime failure mode for `new ElementType[size]`: omitting the size expression (`E0108`), using a non-integer size (`E0250`), supplying a compile-time negative constant size (`E0299`), using `new` inside a `const` initializer (`E0287`), and computing a negative size at runtime (`R0004`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: missing size, non-integer size, negative constant, const context, runtime negative
 package app.array_creation_invalid;
 
@@ -123,14 +123,14 @@ Parse-time errors (`E0108`) and Pass 3 binder errors (`E0250`, `E0299`, `E0287`)
 ## References
 
 ### Uses / Redirects To
-- [Array Primitive (`ElementType[]`)](../primitives/array.md) — Specifies array type representation, element packing, and covariance rules.
-- [Array Literal Expression (`[first_item, second_item]`)](array_literal.md) — Alternative inline array construction syntax with inferred element types.
-- [Object Instantiation (`new ClassName(args)`)](instantiation.md) — Companion `new` expression form for class constructors.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Details `E0250` and `E0299` size validation in Pass 3.
-- [Virtual Heap](../../runtime/memory/virtual_heap.md) — Documents heap allocation mechanics and `R0001` (`OutOfMemory`) limits.
-- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md) — Specifies `R0001` (`OutOfMemory`) and `R0004` (`IndexOutOfBounds`).
+- [Array Primitive (`ElementType[]`)](../primitives/array.md) - Specifies array type representation, element packing, and covariance rules.
+- [Array Literal Expression (`[first_item, second_item]`)](array_literal.md) - Alternative inline array construction syntax with inferred element types.
+- [Object Instantiation (`new ClassName(args)`)](instantiation.md): Companion `new` expression form for class constructors.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Details `E0250` and `E0299` size validation in Pass 3.
+- [Virtual Heap](../../runtime/memory/virtual_heap.md): Documents heap allocation mechanics and `R0001` (`OutOfMemory`) limits.
+- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md): Specifies `R0001` (`OutOfMemory`) and `R0004` (`IndexOutOfBounds`).
 
 ### Used By / Referenced From
-- [Expressions Index](README.md) — Parent catalog of Solix expression constructs.
-- [Array, Tuple & String Indexing (`collection[index]`)](array_access.md) — Reads and mutates slots allocated by `new ElementType[size]`.
-- [Runtime ISA](../../runtime/execution/isa.md) — Specifies the `OpCode::AllocArray` instruction encoding emitted for array creation.
+- [Expressions Index](README.md): Parent catalog of Solix expression constructs.
+- [Array, Tuple & String Indexing (`collection[index]`)](array_access.md) - Reads and mutates slots allocated by `new ElementType[size]`.
+- [Runtime ISA](../../runtime/execution/isa.md): Specifies the `OpCode::AllocArray` instruction encoding emitted for array creation.

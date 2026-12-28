@@ -12,7 +12,7 @@
 
 The Dev Pre-Release Notes Assembler (`scripts/release/assemble_dev_release_notes.py`) renders the rolling Markdown body published on GitHub's mutable `dev` pre-release tag after every verified push to the `dev` branch. Because `dev` acts as a continuously updated nightly channel rather than an immutable SemVer tag, its release notes must immediately tell testers which commit and merge PR produced the artifacts, when the build ran in UTC, how to install it, and how performance, coverage, and sensitive-path risk compare against the latest stable `master` release.
 
-The script ingests optional Markdown telemetry reports produced by upstream CI jobs—specifically cross-language benchmark comparisons, cumulative coverage summaries, and sensitive-path audit tables—alongside git commit summaries and metadata flags, combining them into a single deterministic Markdown document written to `--output`. Missing or unreadable telemetry files degrade gracefully into explicit status messages rather than aborting release note generation.
+The script ingests optional Markdown telemetry reports produced by upstream CI jobs, specifically cross-language benchmark comparisons, cumulative coverage summaries, and sensitive-path audit tables, alongside git commit summaries and metadata flags, combining them into a single deterministic Markdown document written to `--output`. Missing or unreadable telemetry files degrade gracefully into explicit status messages rather than aborting release note generation.
 
 > [!NOTE]
 > Downstream telemetry inputs are produced by the subsystems documented in [Benchmarks Index](../benchmarks/README.md), [Coverage Gate](../verification/coverage_gate.md), and [PR Risk Audit](../verification/pr_risk_audit.md).
@@ -37,7 +37,7 @@ python3 scripts/release/assemble_dev_release_notes.py \
 
 | Flag | Default / Fallback | Rendered Section & Behavior |
 | :--- | :--- | :--- |
-| `--short-sha <sha>` | Required | Title (`# Solix Dev (Nightly) Build — <short_sha>`) and **Commit SHA** bullet. |
+| `--short-sha <sha>` | Required | Title (`# Solix Dev (Nightly) Build - <short_sha>`) and **Commit SHA** bullet. |
 | `--output <path>` | Required | Destination path for assembled Markdown notes. |
 | `--repo-name <slug>` | `Jehudme/solix-language` | Populates the **One-Line Dev Install** URL (`releases/download/dev/solix-toolchain-installer.sh`). |
 | `--latest-stable-tag <tag>` | `"Initial Release"` | Baseline tag shown in sensitive-path and commit-log section headings. |
@@ -50,19 +50,19 @@ python3 scripts/release/assemble_dev_release_notes.py \
 
 ## Metadata Header & Installer Banner
 
-`assemble_dev_release_notes` opens with `# Solix Dev (Nightly) Build — <short_sha>`, three structured metadata bullets (**Last Updated (UTC)**, **Latest Merge / Commit**, and **Commit SHA**), a `[!NOTE]` rolling-channel banner, and a **One-Line Dev Install** shell snippet targeting `solix-toolchain-installer.sh`.
+`assemble_dev_release_notes` opens with `# Solix Dev (Nightly) Build - <short_sha>`, three structured metadata bullets (**Last Updated (UTC)**, **Latest Merge / Commit**, and **Commit SHA**), a `[!NOTE]` rolling-channel banner, and a **One-Line Dev Install** shell snippet targeting `solix-toolchain-installer.sh`.
 
 ---
 
 ## References
 
 ### Uses / Redirects To
-- [Publishing Index](README.md) — Parent category overview organizing all release and documentation publishing tools.
-- [Benchmarks Index](../benchmarks/README.md) — Specifies the benchmark comparison reports and `solix_bench` environment banner consumed by `--benchmark-report`.
-- [Coverage Gate](../verification/coverage_gate.md) — Specifies the coverage telemetry report consumed by `--coverage-report`.
-- [PR Risk Audit](../verification/pr_risk_audit.md) — Specifies the sensitive-path audit report consumed by `--sensitive-audit`.
+- [Publishing Index](README.md): Parent category overview organizing all release and documentation publishing tools.
+- [Benchmarks Index](../benchmarks/README.md): Specifies the benchmark comparison reports and `solix_bench` environment banner consumed by `--benchmark-report`.
+- [Coverage Gate](../verification/coverage_gate.md): Specifies the coverage telemetry report consumed by `--coverage-report`.
+- [PR Risk Audit](../verification/pr_risk_audit.md): Specifies the sensitive-path audit report consumed by `--sensitive-audit`.
 
 ### Used By / Referenced From
-- [Publishing Index](README.md) — Indexes `assemble_dev_release_notes.py` as the rolling `dev` release-notes generator.
-- [Dev Release Workflow](../workflows/dev_release.md) — Invokes `assemble_dev_release_notes.py` before updating the rolling `dev` GitHub Pre-Release.
-- [CICD Architecture](../../../architecture/cicd.md) — Documents how rolling `dev` telemetry is surfaced to early adopters.
+- [Publishing Index](README.md): Indexes `assemble_dev_release_notes.py` as the rolling `dev` release-notes generator.
+- [Dev Release Workflow](../workflows/dev_release.md): Invokes `assemble_dev_release_notes.py` before updating the rolling `dev` GitHub Pre-Release.
+- [CICD Architecture](../../../architecture/cicd.md): Documents how rolling `dev` telemetry is surfaced to early adopters.

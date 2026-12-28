@@ -274,8 +274,20 @@ impl VirtualMachine {
 
         let target_frame = &self.call_frames[frame_index];
         let absolute_register_index = target_frame.register_base as usize + register as usize;
-        if absolute_register_index < self.register_stack.len() {
-            self.register_stack[absolute_register_index] = new_value;
+        if absolute_register_index >= self.register_stack.len() {
+            return Err(RuntimeError::IndexOutOfBounds {
+                index: absolute_register_index as i64,
+                length: self.register_stack.len(),
+            });
+        }
+
+        let old_value = self.register_stack[absolute_register_index];
+        self.register_stack[absolute_register_index] = new_value;
+        if let Value::Ref(old_addr) = old_value
+            && old_addr > 0
+            && old_value != new_value
+        {
+            let _ = self.release_reference(old_addr);
         }
 
         Ok(())

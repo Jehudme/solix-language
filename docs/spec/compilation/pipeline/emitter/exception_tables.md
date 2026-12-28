@@ -38,9 +38,9 @@ For each `catch` clause, the emitter records `handler_pc`, opens a fresh lexical
 
 When `try_stmt.finally_block` is absent, `emit_try_statement` patches `normal_jump` and every `exit_catch` jump directly to `exit_pc` past the end of all `catch` handlers. When a `finally` block is present, the emitter records `finally_pc` at the current instruction offset and retroactively sets `handler.finally_pc = Some(finally_pc)` on every handler registered for `[try_start_pc, try_end_pc)`.
 
-To guarantee that `finally` executes even when an exception escapes without matching any `catch` clause—or when an exception is thrown or rethrown from inside a `catch` block—the emitter appends catch-all (`catch_type_symbol: None`) unwinding entries targeting `handler_pc: finally_pc` and `catch_reg: pending_register`. One catch-all entry covers `[try_start_pc, try_end_pc)` with `try_ref_regs`, and one catch-all entry covers each non-empty `[catch_start, catch_end)` range from `catch_finally_ranges` with `catch_cleanup_regs`.
+To guarantee that `finally` executes even when an exception escapes without matching any `catch` clause, or when an exception is thrown or rethrown from inside a `catch` block, the emitter appends catch-all (`catch_type_symbol: None`) unwinding entries targeting `handler_pc: finally_pc` and `catch_reg: pending_register`. One catch-all entry covers `[try_start_pc, try_end_pc)` with `try_ref_regs`, and one catch-all entry covers each non-empty `[catch_start, catch_end)` range from `catch_finally_ranges` with `catch_cleanup_regs`. Each `catch` block is wrapped in `allocator.begin_try_scope()` / `end_try_scope()` so inner reference registers cannot be recycled before `catch_cleanup_regs` are released on unwind.
 
-The emitter then patches `normal_jump` and all `catch_jumps` to `normal_target` (the start of the inline `finally` block) and lowers `finally_block` once. Immediately following the `finally` body, it emits a conditional rethrow sequence using `pending_register`: `OpCode::JumpIfFalse` skips the rethrow when `pending_register` is `null` (normal fallthrough or handled `catch`), whereas a non-null pending exception executes `OpCode::Throw` on `pending_register` to resume stack unwinding toward enclosing handlers, after which `pending_register` is freed.
+The emitter then patches `normal_jump` and all `catch_jumps` to `normal_target` (the start of the inline `finally` block) and lowers `finally_block` once. Immediately following the `finally` body, it emits a conditional rethrow sequence using `pending_register`: `OpCode::JumpIfFalse` skips the rethrow when `pending_register` is `null` (normal fallthrough or handled `catch`), whereas a non-null pending exception executes `OpCode::Throw` on `pending_register` to resume stack unwinding toward enclosing handlers, after which `pending_register` is reset with `OpCode::LoadNull` and freed.
 
 > [!WARNING]
 > Early control-flow exits (`return`, `break`, or `continue`) inside a `try` or `catch` block do not reach the inline `finally` at the bottom of `emit_try_statement`. Instead, [`control_flow.rs`](../../../../../crates/solix-compilation/src/phases/emitter/control_flow.rs) invokes `emit_active_finally_blocks_up_to` to inline each active `finally` block from `self.finally_stack` before branching or returning.
@@ -52,13 +52,13 @@ The emitter then patches `normal_jump` and all `catch_jumps` to `normal_target` 
 ## References
 
 ### Uses / Redirects To
-- [ARC Insertion](arc_insertion.md) — Explains `reference_registers` tracking, `emit_block_exit_arc_cleanup`, and deterministic `DecRef` insertion.
-- [External Mangler](external_mangler.md) — Documents `mangle_extern_class_symbol` used to qualify cross-package `catch_type_symbol` names.
-- [Runtime Stack Unwinding](../../../runtime/memory/unwinding.md) — Specifies runtime handler resolution, `try_ref_regs` cleanup, and `finally` dispatch on `OpCode::Throw`.
-- [Runtime VM ISA](../../../runtime/execution/isa.md) — Defines `OpCode::Throw`, `OpCode::Jump`, `OpCode::JumpIfFalse`, and `OpCode::LoadNull`.
+- [ARC Insertion](arc_insertion.md): Explains `reference_registers` tracking, `emit_block_exit_arc_cleanup`, and deterministic `DecRef` insertion.
+- [External Mangler](external_mangler.md): Documents `mangle_extern_class_symbol` used to qualify cross-package `catch_type_symbol` names.
+- [Runtime Stack Unwinding](../../../runtime/memory/unwinding.md): Specifies runtime handler resolution, `try_ref_regs` cleanup, and `finally` dispatch on `OpCode::Throw`.
+- [Runtime VM ISA](../../../runtime/execution/isa.md): Defines `OpCode::Throw`, `OpCode::Jump`, `OpCode::JumpIfFalse`, and `OpCode::LoadNull`.
 
 ### Used By / Referenced From
-- [Bytecode Emitter Index](README.md) — Indexes zero-cost exception handler table emission within the emitter subsystem.
-- [Try / Catch / Finally Statement](../../../language/statements/control_flow/try.md) — Delegates bytecode range layout and `ExceptionHandlerEntry` construction to this specification.
-- [Throw Statement](../../../language/statements/control_flow/throw.md) — References `emit_throw_statement` and runtime `OpCode::Throw` table lookup.
-- [SLXB Format](../../outputs/slxb_format.md) — Serializes `CompiledFunction::exception_handlers` into the binary function table.
+- [Bytecode Emitter Index](README.md): Indexes zero-cost exception handler table emission within the emitter subsystem.
+- [Try / Catch / Finally Statement](../../../language/statements/control_flow/try.md): Delegates bytecode range layout and `ExceptionHandlerEntry` construction to this specification.
+- [Throw Statement](../../../language/statements/control_flow/throw.md): References `emit_throw_statement` and runtime `OpCode::Throw` table lookup.
+- [SLXB Format](../../outputs/slxb_format.md): Serializes `CompiledFunction::exception_handlers` into the binary function table.

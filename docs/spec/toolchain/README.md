@@ -34,19 +34,19 @@ Day-to-day developer workflows are specified across the remaining three groups: 
 ## References
 
 ### Uses / Redirects To
-- [CLI Core Index](cli/README.md) — Specifies root CLI argument dispatch, subprocess resolution, telemetry reporting, and embedded asset materialization.
-- [Package Store Index](store/README.md) — Specifies the `~/.solix/` store layout, `registry.json` index, caches, SHA-256 helpers, and bundled package bootstrap.
-- [Commands Index](commands/README.md) — Documents all 19 `solix` subcommands, their flags, defaults, and exit behaviors.
-- [Tools Index](tools/README.md) — Covers the source formatter, API documentation generator, and offline HTML wiki generator.
-- [Services Index](services/README.md) — Covers the Language Server Protocol (`lsp`), Debug Adapter Protocol (`dap`), and VS Code extension.
-- [Compilation Specifications](../compilation/README.md) — Defines the compiler pipeline, `.slxb` / `.slxp` container formats, and `manifest.yaml` schema invoked by build and compile commands.
-- [Runtime Specifications](../runtime/README.md) — Defines the VM execution engine, ARC memory management, JIT modes, and trap semantics invoked by `solix run` and `solix test`.
+- [CLI Core Index](cli/README.md): Specifies root CLI argument dispatch, subprocess resolution, telemetry reporting, and embedded asset materialization.
+- [Package Store Index](store/README.md): Specifies the `~/.solix/` store layout, `registry.json` index, caches, SHA-256 helpers, and bundled package bootstrap.
+- [Commands Index](commands/README.md): Documents all 19 `solix` subcommands, their flags, defaults, and exit behaviors.
+- [Tools Index](tools/README.md): Covers the source formatter, API documentation generator, and offline HTML wiki generator.
+- [Services Index](services/README.md): Covers the Language Server Protocol (`lsp`), Debug Adapter Protocol (`dap`), and VS Code extension.
+- [Compilation Specifications](../compilation/README.md): Defines the compiler pipeline, `.slxb` / `.slxp` container formats, and `manifest.yaml` schema invoked by build and compile commands.
+- [Runtime Specifications](../runtime/README.md): Defines the VM execution engine, ARC memory management, JIT modes, and trap semantics invoked by `solix run` and `solix test`.
 
 ### Used By / Referenced From
-- [Toolchain Architecture](../../architecture/toolchain.md) — Parent domain monograph that routes implementers into each toolchain specification group.
-- [Specifications Hub](../README.md) — Top-level specifications index linking all six Solix architecture domains.
-- [CLI Core Index](cli/README.md) — Child subsystem specification group for CLI infrastructure.
-- [Package Store Index](store/README.md) — Child subsystem specification group for local package storage and caching.
-- [Commands Index](commands/README.md) — Child subsystem specification group for all 19 CLI subcommands.
-- [Tools Index](tools/README.md) — Child subsystem specification group for formatting and documentation tooling.
-- [Services Index](services/README.md) — Child subsystem specification group for IDE and debugger protocols.
+- [Toolchain Architecture](../../architecture/toolchain.md): Parent domain monograph that routes implementers into each toolchain specification group.
+- [Specifications Hub](../README.md): Top-level specifications index linking all six Solix architecture domains.
+- [CLI Core Index](cli/README.md): Child subsystem specification group for CLI infrastructure.
+- [Package Store Index](store/README.md): Child subsystem specification group for local package storage and caching.
+- [Commands Index](commands/README.md): Child subsystem specification group for all 19 CLI subcommands.
+- [Tools Index](tools/README.md): Child subsystem specification group for formatting and documentation tooling.
+- [Services Index](services/README.md): Child subsystem specification group for IDE and debugger protocols.

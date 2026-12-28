@@ -305,6 +305,8 @@ struct ParserState<'tokens, 'source> {
     has_parsed_declaration: bool,
     destructors_in_class: usize,
     expression_nesting_depth: usize,
+    statement_nesting_depth: usize,
+    type_nesting_depth: usize,
 }
 
 impl<'tokens, 'source> ParserState<'tokens, 'source> {
@@ -324,6 +326,8 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             has_parsed_declaration: false,
             destructors_in_class: 0,
             expression_nesting_depth: 0,
+            statement_nesting_depth: 0,
+            type_nesting_depth: 0,
         }
     }
 
@@ -2343,19 +2347,30 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
     }
 
     fn parse_statement(&mut self) -> Result<Statement, ParsingError> {
-        let mut stmts = self.parse_statement_in_block()?;
-        if stmts.len() == 1
-            && let Some(single_stmt) = stmts.pop()
-        {
-            return Ok(single_stmt);
+        const MAXIMUM_STATEMENT_DEPTH: usize = 64;
+        if self.statement_nesting_depth >= MAXIMUM_STATEMENT_DEPTH {
+            return Err(ParsingError::ExpressionNestingDepthExceeded {
+                span: self.cursor.current_span().to_source_span(),
+            });
         }
-        let start_span = stmts.first().map(|stmt| stmt.span()).unwrap_or_default();
-        let end_span = stmts.last().map(|stmt| stmt.span()).unwrap_or_default();
-        Ok(Statement::Block(BlockStatement {
-            span: start_span.combine(end_span),
-            statements: stmts,
-            attributes: Vec::new(),
-        }))
+        self.statement_nesting_depth += 1;
+        let result = (|| -> Result<Statement, ParsingError> {
+            let mut stmts = self.parse_statement_in_block()?;
+            if stmts.len() == 1
+                && let Some(single_stmt) = stmts.pop()
+            {
+                return Ok(single_stmt);
+            }
+            let start_span = stmts.first().map(|stmt| stmt.span()).unwrap_or_default();
+            let end_span = stmts.last().map(|stmt| stmt.span()).unwrap_or_default();
+            Ok(Statement::Block(BlockStatement {
+                span: start_span.combine(end_span),
+                statements: stmts,
+                attributes: Vec::new(),
+            }))
+        })();
+        self.statement_nesting_depth -= 1;
+        result
     }
 
     fn parse_block(&mut self) -> Result<BlockStatement, ParsingError> {
@@ -2370,6 +2385,12 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             });
         }
 
+        const MAXIMUM_BLOCK_DEPTH: usize = 64;
+        if self.scope_depth >= MAXIMUM_BLOCK_DEPTH {
+            return Err(ParsingError::ExpressionNestingDepthExceeded {
+                span: open_brace.to_source_span(),
+            });
+        }
         self.scope_depth += 1;
         let mut statements = Vec::new();
 
@@ -3464,10 +3485,13 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                     }
                 }
                 TokenKind::OperatorShiftRight => {
-                    if nesting_depth <= 2 {
+                    if nesting_depth == 2 {
                         if let Some(next_token) = self.cursor.peek_nth(token_offset + 1) {
                             return next_token.kind == TokenKind::PunctuationOpenParen;
                         }
+                        return false;
+                    }
+                    if nesting_depth < 2 {
                         return false;
                     }
                     nesting_depth -= 2;
@@ -4411,6 +4435,19 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
     // =========================================================================
 
     fn parse_type_annotation(&mut self) -> Result<TypeAnnotation, ParsingError> {
+        const MAXIMUM_TYPE_DEPTH: usize = 64;
+        if self.type_nesting_depth >= MAXIMUM_TYPE_DEPTH {
+            return Err(ParsingError::ExpressionNestingDepthExceeded {
+                span: self.cursor.current_span().to_source_span(),
+            });
+        }
+        self.type_nesting_depth += 1;
+        let result = self.parse_type_annotation_inner();
+        self.type_nesting_depth -= 1;
+        result
+    }
+
+    fn parse_type_annotation_inner(&mut self) -> Result<TypeAnnotation, ParsingError> {
         let token = self.cursor.peek().copied().unwrap_or_default();
 
         let mut base_type = match token.kind {

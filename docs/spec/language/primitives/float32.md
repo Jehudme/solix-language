@@ -34,7 +34,7 @@ exponent         ::= ( "e" | "E" ) [ "+" | "-" ] dec_digits ;
 float_suffix     ::= "f" | "F" ;
 ```
 
-During tokenization in [Lexical Grammar](../lexical.md), a `Number` token enters floating-point scanning either when followed by a single `.` (not `..` range/ellipsis, and when `.` is followed by digits, `e`/`E`, or a standalone `f`/`F` suffix) or when followed directly by an exponent (`1e10`). Underscores may appear between digits in the integer, fractional, and exponent segments, while leading, trailing, or consecutive underscores, or an exponent lacking digits (such as `1.0e+`), emit `E0017` (`MalformedNumericLiteral`). A leading zero followed by digits or underscores in the integer part (such as `01.5`) triggers `E0016` (`LeadingZeroIntegerLiteral`). Note that `f`/`F` is a lexical float suffix accepted by the scanner and stripped by `parse_numeric_literal`—it does **not** force a literal's default uncoerced type to `float32`; contextual typing determines whether the `LiteralValue::Float` becomes `float32` or `float64`.
+During tokenization in [Lexical Grammar](../lexical.md), a `Number` token enters floating-point scanning either when followed by a single `.` (not `..` range/ellipsis, and when `.` is followed by digits, `e`/`E`, or a standalone `f`/`F` suffix) or when followed directly by an exponent (`1e10`). Underscores may appear between digits in the integer, fractional, and exponent segments, while leading, trailing, or consecutive underscores, or an exponent lacking digits (such as `1.0e+`), emit `E0017` (`MalformedNumericLiteral`). A leading zero followed by digits or underscores in the integer part (such as `01.5`) triggers `E0016` (`LeadingZeroIntegerLiteral`). Note that `f`/`F` is a lexical float suffix accepted by the scanner and stripped by `parse_numeric_literal`, it does **not** force a literal's default uncoerced type to `float32`; contextual typing determines whether the `LiteralValue::Float` becomes `float32` or `float64`.
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
@@ -45,7 +45,7 @@ Modifier rules follow Solix's value-primitive constraints. Class fields of type 
 > [!IMPORTANT]
 > Only `int8`, `uint8`, `int16`, and `uint16` widen implicitly to `float32`; `int32`, `uint32`, `int64`, `uint64`, and `float64` do **not** widen implicitly to `float32` because 32-bit floats have only 24 significand bits and cannot represent 32-bit/64-bit integers or 64-bit doubles without precision loss.
 
-Coercion rules distinguish untyped literals from typed expressions. Any `LiteralValue::Float`, `LiteralValue::Int`, `LiteralValue::UInt`, or unary `-Literal` coerces contextually to `float32` in variable initializers, assignments, field initializers, default parameters, return statements, array literals, and single-literal binary operations. However, once a literal or expression has already resolved to `float64` (for example, assigning a `float64` variable to a `float32` variable), implicit narrowing is rejected with `E0203` (`TypeMismatch`) and requires `cast(expr, float32)`. On the other hand, `float32` widens implicitly and losslessly to `float64` via `Type::is_widening_convertible_to`. Binary expressions evaluate left to right and promote `float32` + narrower integer to `float32`, or `float32` + `float64` to `float64`; `float32` supports unary `+`, `-`, `++`, `--` and arithmetic `+`, `-`, `*`, `/` as well as relational comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), while rejecting logical `!` (`E0203`) and boolean conditions (`E0249`). Note that `BytecodeEmitter::select_binary_opcode` has no floating-point modulo opcode for `float32`/`float64`—remainder `%` is strictly an integer operation (`ModI32`/`ModU32`/`ModI64`/`ModU64`).
+Coercion rules distinguish untyped literals from typed expressions. Any `LiteralValue::Float`, `LiteralValue::Int`, `LiteralValue::UInt`, or unary `-Literal` coerces contextually to `float32` in variable initializers, assignments, field initializers, default parameters, return statements, array literals, and single-literal binary operations. However, once a literal or expression has already resolved to `float64` (for example, assigning a `float64` variable to a `float32` variable), implicit narrowing is rejected with `E0203` (`TypeMismatch`) and requires `cast(expr, float32)`. On the other hand, `float32` widens implicitly and losslessly to `float64` via `Type::is_widening_convertible_to`. Binary expressions evaluate left to right and promote `float32` + narrower integer to `float32`, or `float32` + `float64` to `float64`; `float32` supports unary `+`, `-`, `++`, `--` and arithmetic `+`, `-`, `*`, `/` as well as relational comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), while rejecting logical `!` (`E0203`) and boolean conditions (`E0249`). Note that `BytecodeEmitter::select_binary_opcode` has no floating-point modulo opcode for `float32`/`float64`, remainder `%` is strictly an integer operation (`ModI32`/`ModU32`/`ModI64`/`ModU64`).
 
 ## Ownership, Lowering, and Runtime Behavior
 
@@ -56,7 +56,7 @@ Storage layout for `float32` pairs 4-byte heap packing with 64-bit register exec
 > [!WARNING]
 > Because `float32` arithmetic executes in `Value::F64` VM registers and rounds to 32-bit precision when written to `float32` fields or `float32[]` array slots, intermediate register chains (`a * b + c`) carry `f64` significand precision until stored into a 4-byte `float32` field or array element.
 
-In [Bytecode Emitter](../../compilation/pipeline/emitter/bytecode_emitter.md), `float32` literals (including integer literals and unsuffixed float literals coerced to `float32` in `float32` arithmetic/assignment contexts) emit `LoadF64` from the constant pool, `sizeof(float32)` emits `LoadI32` with `4`, and `default(float32)` emits `LoadConst` (`0.0`). Mixed-mode binary operations where one operand is integer or a float-compatible literal and the other is `float32` automatically coerce/emit `ConvIToF` as needed before issuing `AddF64`, `SubF64`, `MulF64`, `DivF64`, `ModF64`, `EqF64`, `NeqF64`, `LtF64`, `LteF64`, `GtF64`, or `GteF64`. Explicit `cast(expr, float32)` emits `CastCheck` (`tag = 9`, validating `Value::F64`) when narrowing from `float64`, or `ConvIToF` from integers, while `cast(f32_val, int_type)` emits `ConvFToI` (truncating toward zero in `Value::I64(val_f as i64)`). In [Interpreter Dispatch](../../runtime/execution/interpreter.md) and Cranelift JIT execution (`RegType::F64`), IEEE 754 `DivF64` never traps with `R0003` (`DivideByZero`) on `0.0`—it yields `+Infinity`, `-Infinity`, or `NaN` according to IEEE 754 rules, and `Value::is_truthy` evaluates `NaN` and `0.0` as `false`.
+In [Bytecode Emitter](../../compilation/pipeline/emitter/bytecode_emitter.md), `float32` literals (including integer literals and unsuffixed float literals coerced to `float32` in `float32` arithmetic/assignment contexts) emit `LoadF64` from the constant pool, `sizeof(float32)` emits `LoadI32` with `4`, and `default(float32)` emits `LoadConst` (`0.0`). Mixed-mode binary operations where one operand is integer or a float-compatible literal and the other is `float32` automatically coerce/emit `ConvIToF` as needed before issuing `AddF64`, `SubF64`, `MulF64`, `DivF64`, `ModF64`, `EqF64`, `NeqF64`, `LtF64`, `LteF64`, `GtF64`, or `GteF64`. Explicit `cast(expr, float32)` emits `CastCheck` (`tag = 9`, validating `Value::F64`) when narrowing from `float64`, or `ConvIToF` from integers, while `cast(f32_val, int_type)` emits `ConvFToI` (truncating toward zero in `Value::I64(val_f as i64)`). In [Interpreter Dispatch](../../runtime/execution/interpreter.md) and Cranelift JIT execution (`RegType::F64`), IEEE 754 `DivF64` never traps with `R0003` (`DivideByZero`) on `0.0`, it yields `+Infinity`, `-Infinity`, or `NaN` according to IEEE 754 rules, and `Value::is_truthy` evaluates `NaN` and `0.0` as `false`.
 
 ## Verified Examples and Anti-Patterns
 
@@ -94,7 +94,7 @@ public class Main {
 
 Here, `9.81`, `12.5`, and `0.5f` all coerce contextually to `float32`, `factor_step` (`uint16`) widens implicitly into `float32`, `samples` packs three 4-byte IEEE 754 elements on `VirtualHeap`, and `samples[1]` widens losslessly to `float64` in `double_sample`.
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: implicit float64/int32 narrowing, bitwise operator, float array index, and weak field
 package app.prim_float32_invalid;
 
@@ -130,16 +130,16 @@ Each invalid usage triggers its exact compiler diagnostic: `weak float32` emits 
 ## References
 
 ### Uses / Redirects To
-- [Primitives Index](README.md) — Summarizes `float32` alongside `float64` and the integer primitive families.
-- [Static Type System](../types.md) — Defines `float32` widening inputs (`int8`/`uint8`/`int16`/`uint16`) and widening output (`float64`).
-- [Lexical Grammar](../lexical.md) — Details floating-point literal syntax, scientific exponents, `f`/`F` suffixes, and `E0016`–`E0017` errors.
-- [Explicit Cast Expression](../expressions/cast.md) — Documents `cast(expr, float32)` narrowing and `ConvFToI` integer truncation.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Explains contextual float coercion, `E0288` bitwise checks, and `E0250`–`E0251` index checks.
-- [Runtime Value Model](../../runtime/execution/value_model.md) — Explains `Value::F64` register slots and IEEE 754 NaN handling.
-- [Object Layout](../../runtime/memory/object_layout.md) — Details 4-byte `binary32` heap packing (`field_type_tag == 9`) in classes and arrays.
+- [Primitives Index](README.md): Summarizes `float32` alongside `float64` and the integer primitive families.
+- [Static Type System](../types.md): Defines `float32` widening inputs (`int8`/`uint8`/`int16`/`uint16`) and widening output (`float64`).
+- [Lexical Grammar](../lexical.md): Details floating-point literal syntax, scientific exponents, `f`/`F` suffixes, and `E0016`–`E0017` errors.
+- [Explicit Cast Expression](../expressions/cast.md): Documents `cast(expr, float32)` narrowing and `ConvFToI` integer truncation.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Explains contextual float coercion, `E0288` bitwise checks, and `E0250`–`E0251` index checks.
+- [Runtime Value Model](../../runtime/execution/value_model.md): Explains `Value::F64` register slots and IEEE 754 NaN handling.
+- [Object Layout](../../runtime/memory/object_layout.md): Details 4-byte `binary32` heap packing (`field_type_tag == 9`) in classes and arrays.
 
 ### Used By / Referenced From
-- [Primitives Index](README.md) — Indexes `float32` as the 4-byte single-precision IEEE 754 primitive.
-- [Static Type System](../types.md) — References `float32` in mixed integer-to-float widening rules.
-- [Literal Expression](../expressions/literal.md) — Contextualizes `LiteralValue::Float` narrowing from default `float64` to `float32`.
-- [Binary Expressions](../expressions/binary.md) — Routes `float32` arithmetic and comparisons to `AddF64`–`DivF64` and `EqF64`–`GteF64`.
+- [Primitives Index](README.md): Indexes `float32` as the 4-byte single-precision IEEE 754 primitive.
+- [Static Type System](../types.md): References `float32` in mixed integer-to-float widening rules.
+- [Literal Expression](../expressions/literal.md): Contextualizes `LiteralValue::Float` narrowing from default `float64` to `float32`.
+- [Binary Expressions](../expressions/binary.md): Routes `float32` arithmetic and comparisons to `AddF64`–`DivF64` and `EqF64`–`GteF64`.

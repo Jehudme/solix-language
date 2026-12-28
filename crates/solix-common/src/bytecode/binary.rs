@@ -20,7 +20,7 @@ pub const MAGIC: &[u8; 4] = b"SLXB";
 pub const VERSION_MAJOR: u16 = 1;
 
 /// Container format minor version number.
-pub const VERSION_MINOR: u16 = 5;
+pub const VERSION_MINOR: u16 = 6;
 
 /// SLXB header flag bit indicating the binary was compiled as a reusable `library`
 /// target (`kind: library`) rather than an `executable` target (`kind: executable`).
@@ -33,6 +33,9 @@ pub const FLAG_HAS_EXPORT_AST: u32 = 1 << 1;
 /// SLXB header flag bit indicating serialized `AttributeMetadataTable` metadata is
 /// embedded in Section 8.
 pub const FLAG_HAS_ATTRIBUTES: u32 = 1 << 2;
+
+/// SLXB header flag bit indicating the binary prefers `ThreadMode::Fiber` for guest `new Thread()`.
+pub const FLAG_THREAD_MODE_FIBER: u32 = 1 << 3;
 
 /// Typed constant pool entry representing an immutable literal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -159,6 +162,9 @@ pub struct BinaryProgram {
     /// Compiler version `(major, minor, patch)` that produced this binary (`(0, 0, 0)` for legacy SLXB 1.0/1.1).
     #[serde(default)]
     pub compiler_version: (u16, u16, u16),
+    /// Optional recommended dynamic heap size hint in bytes recorded in SLXB 1.6+ headers.
+    #[serde(default)]
+    pub recommended_heap_size: Option<u64>,
     /// Function table index of the `main` entry point, if an executable.
     pub entry_point_id: Option<u32>,
     /// Fully qualified symbol of the entry point, if present.
@@ -220,6 +226,7 @@ impl BinaryProgram {
             version_minor: VERSION_MINOR,
             flags: 0,
             compiler_version: Self::current_compiler_version(),
+            recommended_heap_size: None,
             entry_point_id: None,
             entry_point_symbol: None,
             static_space_size: 0,
@@ -287,11 +294,52 @@ impl BinaryProgram {
         crate::hash::sha256_hex(&self.to_bytes())
     }
 
+    /// Recomputes the SHA-256 digest without silently swallowing serialization errors.
+    ///
+    /// # Errors
+    /// Returns `EmissionError::CorruptBinaryContainer` if `try_to_bytes` fails.
+    pub fn try_compute_sha256(&self) -> Result<String, EmissionError> {
+        Ok(crate::hash::sha256_hex(&self.try_to_bytes()?))
+    }
+
     /// Returns the 16-character content-addressed SHA-256 prefix for external symbol disambiguation.
     #[must_use]
     pub fn sha256_prefix_16(&self) -> String {
         let digest = self.compute_sha256();
         crate::bytecode::symbols::sha256_prefix_16(&digest).to_string()
+    }
+
+    /// Returns the preferred guest thread mode recorded in the SLXB header flags.
+    #[must_use]
+    pub const fn thread_mode(&self) -> crate::bytecode::function::ThreadMode {
+        if (self.flags & FLAG_THREAD_MODE_FIBER) != 0 {
+            crate::bytecode::function::ThreadMode::Fiber
+        } else {
+            crate::bytecode::function::ThreadMode::Os
+        }
+    }
+
+    /// Sets the preferred guest thread mode in the SLXB header flags.
+    pub fn set_thread_mode(&mut self, mode: crate::bytecode::function::ThreadMode) {
+        match mode {
+            crate::bytecode::function::ThreadMode::Fiber => {
+                self.flags |= FLAG_THREAD_MODE_FIBER;
+            }
+            crate::bytecode::function::ThreadMode::Os => {
+                self.flags &= !FLAG_THREAD_MODE_FIBER;
+            }
+        }
+    }
+
+    /// Returns the optional recommended dynamic heap size hint (in bytes) recorded in the SLXB header.
+    #[must_use]
+    pub const fn recommended_heap_size(&self) -> Option<u64> {
+        self.recommended_heap_size
+    }
+
+    /// Sets the optional recommended dynamic heap size hint (in bytes) in the SLXB header.
+    pub fn set_recommended_heap_size(&mut self, bytes: Option<u64>) {
+        self.recommended_heap_size = bytes;
     }
 
     /// Returns the explicit target kind recorded in the SLXB header flags.
@@ -335,7 +383,13 @@ impl BinaryProgram {
     /// Serializes the binary program into raw bytes in the `SLXB` format.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        self.try_to_bytes().unwrap_or_default()
+        let result = self.try_to_bytes();
+        debug_assert!(
+            result.is_ok(),
+            "BinaryProgram::to_bytes serialization failed: {:?}",
+            result.as_ref().err()
+        );
+        result.unwrap_or_default()
     }
 
     /// Serializes the binary program into raw bytes in the `SLXB` format with overflow checks.
@@ -352,13 +406,22 @@ impl BinaryProgram {
         let effective_flags = if !self.attributes.is_empty() {
             self.flags | FLAG_HAS_ATTRIBUTES
         } else {
-            self.flags
+            self.flags & !FLAG_HAS_ATTRIBUTES
         };
         buffer.extend_from_slice(&effective_flags.to_le_bytes());
         if self.version_minor >= 2 {
             buffer.extend_from_slice(&self.compiler_version.0.to_le_bytes());
             buffer.extend_from_slice(&self.compiler_version.1.to_le_bytes());
             buffer.extend_from_slice(&self.compiler_version.2.to_le_bytes());
+        }
+        if self.version_minor >= 6 {
+            match self.recommended_heap_size {
+                Some(size) => {
+                    buffer.push(1);
+                    buffer.extend_from_slice(&size.to_le_bytes());
+                }
+                None => buffer.push(0),
+            }
         }
 
         // Entry point
@@ -617,6 +680,9 @@ impl BinaryProgram {
         if manifest_to_serialize.dynamic_libraries.is_empty() {
             manifest_to_serialize.dynamic_libraries = self.dynamic_libraries.clone();
         }
+        if manifest_to_serialize.source_files.is_empty() {
+            manifest_to_serialize.source_files = self.source_files.clone();
+        }
 
         let manifest_bytes = serde_json::to_vec(&manifest_to_serialize).map_err(|err| {
             EmissionError::CorruptBinaryContainer {
@@ -690,6 +756,15 @@ impl BinaryProgram {
             )
         } else {
             (0, 0, 0)
+        };
+        let recommended_heap_size = if version_minor >= 6 {
+            if reader.read_flag_bool("Header")? {
+                Some(reader.read_u64("Header")?)
+            } else {
+                None
+            }
+        } else {
+            None
         };
 
         let has_entry_point_id = reader.read_flag_bool("Header")?;
@@ -1040,7 +1115,7 @@ impl BinaryProgram {
         let source_files = export_manifest.source_files.clone();
 
         // 8. Section 8: Attribute Metadata Table (JSON)
-        let attributes = if (flags & FLAG_HAS_ATTRIBUTES) != 0 && reader.has_remaining() {
+        let attributes = if (flags & FLAG_HAS_ATTRIBUTES) != 0 {
             let attr_len = reader.read_u32("Attributes")? as usize;
             let attr_slice = reader.read_bytes(attr_len, "Attributes")?;
             serde_json::from_slice(attr_slice).map_err(|err| {
@@ -1059,6 +1134,7 @@ impl BinaryProgram {
             version_minor,
             flags,
             compiler_version,
+            recommended_heap_size,
             entry_point_id,
             entry_point_symbol,
             static_space_size,
@@ -1124,6 +1200,15 @@ impl BinaryProgram {
             )
         } else {
             (0, 0, 0)
+        };
+        let recommended_heap_size = if version_minor >= 6 {
+            if reader.read_flag_bool("Header")? {
+                Some(reader.read_u64("Header")?)
+            } else {
+                None
+            }
+        } else {
+            None
         };
         let entry_point_id = if reader.read_flag_bool("Header")? {
             Some(reader.read_u32("Header")?)
@@ -1290,7 +1375,7 @@ impl BinaryProgram {
         let source_files = export_manifest.source_files.clone();
 
         // 8. Section 8: Attribute Metadata Table (JSON)
-        let attributes = if (flags & FLAG_HAS_ATTRIBUTES) != 0 && reader.has_remaining() {
+        let attributes = if (flags & FLAG_HAS_ATTRIBUTES) != 0 {
             let attr_len = reader.read_u32("Attributes")? as usize;
             let attr_slice = reader.read_bytes(attr_len, "Attributes")?;
             serde_json::from_slice(attr_slice).map_err(|err| {
@@ -1309,6 +1394,7 @@ impl BinaryProgram {
             version_minor,
             flags,
             compiler_version,
+            recommended_heap_size,
             entry_point_id,
             entry_point_symbol,
             static_space_size,
@@ -1508,5 +1594,79 @@ impl<'buf> ByteReader<'buf> {
     fn skip_string(&mut self, section: &str) -> Result<(), EmissionError> {
         let len = self.read_u32(section)? as usize;
         self.skip_bytes(len, section)
+    }
+}
+
+#[cfg(test)]
+mod heap_size_tests {
+    use super::*;
+
+    #[test]
+    fn slxb_roundtrip_preserves_recommended_heap_size_and_thread_mode() {
+        let mut prog = BinaryProgram::new();
+        prog.package_name = "heap_pkg".to_string();
+        prog.set_recommended_heap_size(Some(128 * 1024 * 1024));
+        prog.set_thread_mode(crate::bytecode::function::ThreadMode::Fiber);
+
+        let bytes = prog.try_to_bytes().expect("serialize");
+        let full = BinaryProgram::from_bytes(&bytes).expect("deserialize full");
+        assert_eq!(full.recommended_heap_size(), Some(128 * 1024 * 1024));
+        assert_eq!(
+            full.thread_mode(),
+            crate::bytecode::function::ThreadMode::Fiber
+        );
+
+        let manifest_only =
+            BinaryProgram::from_bytes_manifest_only(&bytes).expect("deserialize manifest");
+        assert_eq!(
+            manifest_only.recommended_heap_size(),
+            Some(128 * 1024 * 1024)
+        );
+        assert_eq!(
+            manifest_only.thread_mode(),
+            crate::bytecode::function::ThreadMode::Fiber
+        );
+
+        let mut none_prog = BinaryProgram::new();
+        none_prog.set_recommended_heap_size(None);
+        let none_bytes = none_prog.try_to_bytes().expect("serialize none");
+        let none_decoded = BinaryProgram::from_bytes(&none_bytes).expect("deserialize none");
+        assert_eq!(none_decoded.recommended_heap_size(), None);
+    }
+
+    #[test]
+    fn manifest_heap_size_parses_and_rejects_invalid_values() {
+        let valid_yaml = r#"
+configuration:
+  name: heap_test
+profiles:
+  release:
+    heap_size: "64MB"
+"#;
+        let manifest =
+            crate::project::ProjectManifest::from_yaml_str(valid_yaml).expect("valid manifest");
+        let resolved = manifest
+            .resolve_profile("release")
+            .expect("resolve release");
+        assert_eq!(resolved.heap_size, Some(64 * 1024 * 1024));
+
+        assert_eq!(
+            crate::project::parse_byte_size("2GB"),
+            Ok(2 * 1024 * 1024 * 1024)
+        );
+        assert_eq!(crate::project::parse_byte_size("16kb"), Ok(16 * 1024));
+        assert_eq!(crate::project::parse_byte_size("4096"), Ok(4096));
+        assert!(crate::project::parse_byte_size("").is_err());
+
+        let zero_yaml = r#"
+configuration:
+  name: heap_zero
+profiles:
+  release:
+    heap_size: "0MB"
+"#;
+        let zero_manifest =
+            crate::project::ProjectManifest::from_yaml_str(zero_yaml).expect("parse zero yaml");
+        assert!(zero_manifest.resolve_profile("release").is_err());
     }
 }

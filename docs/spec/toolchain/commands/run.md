@@ -1,4 +1,4 @@
-# `solix run` — Virtual Machine & JIT Execution
+# `solix run`
 
 | Field | Value |
 | :--- | :--- |
@@ -44,7 +44,7 @@ When running containers, `solix run` normalizes `container_kind` to `"package"` 
 | `-d`, `--deps` (`--dep`) | `<NAME>@<VER>[:PROFILE]` (repeatable) | `[]` | `run`, `source` | Override dependency resolution in On-the-Fly script mode (`InstalledPackageResolver`). |
 | `--inline-threshold` | `<usize>` | `8` | `run`, `source` | Statement-count limit for `AstInlinerPhase` during on-the-fly `.slx` compilation. |
 | `--pkg-dir` | `<DIR>` | `~/.solix/packages` | `all` | Override the local package store root directory for dependency and package resolution. |
-| `--heap-size` | `<SIZE>` | `32MB` | `all` | Virtual heap capacity limit; accepts integer bytes or case-insensitive `B`, `KB`, `MB`, `GB` suffixes. |
+| `--heap-size` | `<SIZE>` | Largest `.slxb` hint or `32MB` | `all` | Override virtual heap capacity limit; accepts integer bytes or case-insensitive `B`, `KB`, `MB`, `GB` suffixes. |
 | `--max-stack` | `<FRAMES>` | `1024` | `all` | Maximum call frame recursion depth before trapping with stack overflow. |
 | `--cycle-collector` | `<on\|off\|true\|false\|1\|0>` | `on` | `all` | Enable or disable the Bacon & Rajan (2001) ARC cycle collector. |
 | `--cycle-threshold` | `<COUNT>` | `1024` | `all` | Candidate buffer size threshold triggering cycle collection (`0` is rejected with `[E0341]`). |
@@ -52,6 +52,8 @@ When running containers, `solix run` normalizes `container_kind` to `"package"` 
 | `-v`, `--verbose` (`--gc-stats`) | flag | `false` | `all` | Print post-run exit code, `last_return_value`, and type-aware `verify_clean_memory()` leak report. |
 | `--safe` | flag | `false` | `all` | Enable bounds-checked safe execution mode with defensive invariant validation. |
 | `--jit` | `<off\|tiered\|eager>` | Per-function metadata | `all` | Global Cranelift JIT mode override across all loaded functions. |
+| `--thread-mode` | `<os\|fiber>` | `.slxb` header (`os`) | `all` | Override guest `new Thread()` execution mode (`os` threads or `corosensei` fibers). |
+| `--entry-thread-mode` | `<os\|fiber>` | `fiber` | `all` | Override host entrypoint execution mode (`fiber` default, or `os` for testing/embedding). |
 | `--jit-strict` | flag | `false` | `all` | Trap immediately if any non-native Solix function fails JIT compilation (also via `SOLIX_JIT_STRICT=1`). |
 | `--jit-report` (`--hotspot-report`) | flag | `false` | `all` | Print post-run JIT compilation status, unsupported reasons, and top hotspot functions to `stderr`. |
 | `--metrics` | `[text\|json]` | `None` (`text` if flag has no value) | `all` | Emit execution telemetry, timing, memory, cycle-collector, thread, and JIT statistics. |
@@ -116,15 +118,15 @@ solix run build/release/sim.slxb --heap-size 128MB --max-stack 4096 --jit eager 
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Lists all 19 Solix CLI subcommands and links to each command specification.
-- [CLI Dispatcher](../cli/dispatcher.md) — Documents global CLI parsing, subcommand routing, and `--version` handling.
-- [Telemetry](../cli/telemetry.md) — Defines the `RunMetricsReport` JSON and text schemas emitted by `--metrics`.
-- [Package Store](../store/package_store.md) — Specifies the local `~/.solix/packages/` layout used to resolve package specifiers.
-- [Runtime Options](../../runtime/embedding/runtime_options.md) — Details how VM heap limits, JIT modes, native libraries, and cycle collector parameters are represented.
-- [Virtual Machine](../../runtime/embedding/virtual_machine.md) — Specifies VM initialization, `@init` ordering, bytecode execution, and leak verification.
-- [Cycle Config Error](../../runtime/errors/cycle_config.md) — Documents the `[E0341]` error raised when `--cycle-threshold` is zero.
-- [Runtime Traps](../../runtime/errors/runtime_traps.md) — Documents runtime trap codes such as `[R0008]` when no valid entrypoint exists.
+- [Commands Index](README.md): Lists all 19 Solix CLI subcommands and links to each command specification.
+- [CLI Dispatcher](../cli/dispatcher.md): Documents global CLI parsing, subcommand routing, and `--version` handling.
+- [Telemetry](../cli/telemetry.md): Defines the `RunMetricsReport` JSON and text schemas emitted by `--metrics`.
+- [Package Store](../store/package_store.md): Specifies the local `~/.solix/packages/` layout used to resolve package specifiers.
+- [Runtime Options](../../runtime/embedding/runtime_options.md): Details how VM heap limits, JIT modes, native libraries, and cycle collector parameters are represented.
+- [Virtual Machine](../../runtime/embedding/virtual_machine.md): Specifies VM initialization, `@init` ordering, bytecode execution, and leak verification.
+- [Cycle Config Error](../../runtime/errors/cycle_config.md): Documents the `[E0341]` error raised when `--cycle-threshold` is zero.
+- [Runtime Traps](../../runtime/errors/runtime_traps.md): Documents runtime trap codes such as `[R0008]` when no valid entrypoint exists.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Indexes `solix run` as the primary VM and JIT execution command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introduces `solix run` in the user-facing CLI walkthrough.
+- [Commands Index](README.md): Indexes `solix run` as the primary VM and JIT execution command.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md): Introduces `solix run` in the user-facing CLI walkthrough.

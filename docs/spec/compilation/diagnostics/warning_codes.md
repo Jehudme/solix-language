@@ -16,7 +16,7 @@ Structured compiler and runtime telemetry uses the `tracing` crate filtered by `
 
 ## Warning Catalog
 
-### `W01xx` — Unused Code & Dead Declarations
+### `W01xx` - Unused Code & Dead Declarations
 
 | Code | Alias | Trigger |
 | :--- | :--- | :--- |
@@ -29,7 +29,7 @@ Structured compiler and runtime telemetry uses the `tracing` crate filtered by `
 | `W0106` | `unused_return_value` | Non-`void` call result discarded. |
 | `W0107` | `duplicate_import` | Same package or symbol imported more than once in a file. |
 
-### `W02xx` — Correctness & Suspicious Patterns
+### `W02xx` - Correctness & Suspicious Patterns
 
 | Code | Alias | Trigger |
 | :--- | :--- | :--- |
@@ -43,7 +43,7 @@ Structured compiler and runtime telemetry uses the `tracing` crate filtered by `
 | `W0208` | `integer_division_to_float` | Integer division converted to `float32`/`float64`. |
 | `W0209` | `unreachable_catch` | `catch` clause shadowed by an earlier broader exception type. |
 
-### `W03xx` — Performance Hints
+### `W03xx` - Performance Hints
 
 | Code | Alias | Trigger |
 | :--- | :--- | :--- |
@@ -62,7 +62,7 @@ Structured compiler and runtime telemetry uses the `tracing` crate filtered by `
 | `W0313` | `excessive_parameters` | Callable declares more than `8` parameters. |
 | `W0314` | `non_tail_recursion` | Recursive call in non-tail position. |
 
-### `W04xx` — Object, Memory & Concurrency Lifecycle Hints
+### `W04xx` - Object, Memory & Concurrency Lifecycle Hints
 
 | Code | Alias | Trigger |
 | :--- | :--- | :--- |
@@ -74,7 +74,7 @@ Structured compiler and runtime telemetry uses the `tracing` crate filtered by `
 | `W0406` | `heavy_module_init` | Complex static initializer executing during module `@init`. |
 | `W0409` | `cyclic_static_order_risk` | Static field initializer referencing another class's static field. |
 
-### `W05xx` — Attribute Diagnostics & Implicit Narrowing
+### `W05xx` - Attribute Diagnostics & Implicit Narrowing
 
 | Code | Alias | Trigger |
 | :--- | :--- | :--- |
@@ -102,8 +102,8 @@ Environment fallback: `SOLIX_LOG` overrides the manifest profile default when no
 ## References
 
 ### Uses / Redirects To
-- [Diagnostics Index](README.md) — Indexes all compiler error and warning categories.
-- [Diagnostic Format](diagnostic_format.md) — Defines `CompilationDiagnostic` and `miette` span mapping.
+- [Diagnostics Index](README.md): Indexes all compiler error and warning categories.
+- [Diagnostic Format](diagnostic_format.md): Defines `CompilationDiagnostic` and `miette` span mapping.
 
 ### Used By / Referenced From
-- [Diagnostics Index](README.md) — Links `W01xx`–`W05xx` warnings alongside `E0xxx` errors.
+- [Diagnostics Index](README.md): Links `W01xx`–`W05xx` warnings alongside `E0xxx` errors.

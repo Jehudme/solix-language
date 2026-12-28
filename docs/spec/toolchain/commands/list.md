@@ -1,4 +1,4 @@
-# `solix list` — Local Store Inventory & Inspection
+# `solix list`
 
 | Field | Value |
 | :--- | :--- |
@@ -73,11 +73,11 @@ Wrote package list to 'inventory.json'
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Lists all 19 Solix CLI subcommands and links to each command specification.
-- [CLI Dispatcher](../cli/dispatcher.md) — Documents global CLI argument parsing and subcommand dispatch.
-- [Package Store](../store/package_store.md) — Specifies the local `~/.solix/packages/` store directory scanned by `solix list`.
-- [Local Registry](../store/registry.md) — Documents `registry.json` and the `PackageRecord` structure serialized by `--json`.
+- [Commands Index](README.md): Lists all 19 Solix CLI subcommands and links to each command specification.
+- [CLI Dispatcher](../cli/dispatcher.md): Documents global CLI argument parsing and subcommand dispatch.
+- [Package Store](../store/package_store.md): Specifies the local `~/.solix/packages/` store directory scanned by `solix list`.
+- [Local Registry](../store/registry.md): Documents `registry.json` and the `PackageRecord` structure serialized by `--json`.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Indexes `solix list` as the local store inventory and inspection command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introduces `solix list` in the beginner CLI workflow guide.
+- [Commands Index](README.md): Indexes `solix list` as the local store inventory and inspection command.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md): Introduces `solix list` in the beginner CLI workflow guide.

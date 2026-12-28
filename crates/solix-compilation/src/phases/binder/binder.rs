@@ -276,15 +276,34 @@ pub fn bind_context(
             .sources
             .iter()
             .enumerate()
-            .any(|(source_index, source_text)| {
+            .any(|(source_index, _source_text)| {
                 let is_external = u16::try_from(source_index)
                     .is_ok_and(|source_id| context.is_external_source(source_id));
-                !is_external
-                    && context
+                if is_external
+                    || context
                         .source_names
                         .get(source_index)
-                        .is_none_or(|name| name != crate::phases::standard::BUILTIN_PRELUDE_NAME)
-                    && source_text.contains("class Exception")
+                        .is_some_and(|name| name == crate::phases::standard::BUILTIN_PRELUDE_NAME)
+                {
+                    return false;
+                }
+                context
+                    .ast
+                    .get(source_index)
+                    .and_then(|ast_opt| ast_opt.as_ref())
+                    .is_some_and(|program_ast| {
+                        let source_text = &context.sources[source_index];
+                        program_ast.declarations.iter().any(|decl| {
+                            if let crate::phases::parser::Declaration::Class(class_decl) = decl {
+                                let name_span = class_decl.name_span;
+                                source_text
+                                    .get(name_span.start as usize..name_span.end as usize)
+                                    .is_some_and(|name| name == "Exception")
+                            } else {
+                                false
+                            }
+                        })
+                    })
             });
     if has_user_source_exception {
         for (source_index, source_name) in context.source_names.iter().enumerate() {
@@ -491,7 +510,8 @@ pub fn bind_context(
                 node_types.entry(mono_span).or_insert(mono_ty);
             }
             // Pass 3b populates `node_types` and `resolved_symbols` for monomorphized bodies;
-            // template declarations are already type-checked in Pass 3a.
+            // template declarations are already type-checked in Pass 3a with their real class
+            // ownership context (so re-checking private self-calls here emits false positives).
             let _ = mono_errors;
         }
     }
@@ -520,6 +540,7 @@ pub fn bind_context(
         &context.external_source_ids,
         &symbol_table,
         &node_types,
+        &resolved_symbols,
         &resolved_attributes,
         &mut computed_warnings,
     );
@@ -552,13 +573,12 @@ pub fn bind_context(
                     crate::phases::parser::statements::declarations::Declaration::Method(
                         method_decl,
                     ) => {
-                        let method_name = if method_decl.name_span.end as usize <= source_text.len()
-                        {
-                            &source_text[method_decl.name_span.start as usize
-                                ..method_decl.name_span.end as usize]
-                        } else {
-                            ""
-                        };
+                        let method_name = source_text
+                            .get(
+                                method_decl.name_span.start as usize
+                                    ..method_decl.name_span.end as usize,
+                            )
+                            .unwrap_or("");
                         if method_name == "main" {
                             let ret_type =
                                 crate::phases::binder::type_resolver::resolve_type_annotation(
@@ -592,14 +612,12 @@ pub fn bind_context(
                                 && method_decl.modifiers.contains(
                                     &crate::phases::parser::statements::declarations::Modifier::Static,
                                 ) {
-                                    let method_name = if method_decl.name_span.end as usize
-                                        <= source_text.len()
-                                    {
-                                        &source_text[method_decl.name_span.start as usize
-                                            ..method_decl.name_span.end as usize]
-                                    } else {
-                                        ""
-                                    };
+                                    let method_name = source_text
+                                        .get(
+                                            method_decl.name_span.start as usize
+                                                ..method_decl.name_span.end as usize,
+                                        )
+                                        .unwrap_or("");
                                     if method_name == "main" {
                                         let ret_type =
                                             crate::phases::binder::type_resolver::resolve_type_annotation(
@@ -631,7 +649,15 @@ pub fn bind_context(
         }
     }
 
-    if main_methods.len() > 1 {
+    let has_explicit_entry_override = context
+        .options
+        .entry_point
+        .as_deref()
+        .is_some_and(|ep| !ep.trim().is_empty())
+        || resolved_attributes.by_symbol.values().any(|recs| {
+            crate::phases::binder::attributes::extract_entry_point_priority(recs).is_some()
+        });
+    if !has_explicit_entry_override && main_methods.len() > 1 {
         let (first_conflict_source_id, first_conflict_span, _, _) = &main_methods[1];
         accumulated_errors.push((
             *first_conflict_source_id,
@@ -776,21 +802,13 @@ fn collect_static_field_references(
             member_span,
             ..
         } => {
-            let start_offset = member_span.start as usize;
-            let end_offset = member_span.end as usize;
-            let member_name = if start_offset <= end_offset && end_offset <= source_text.len() {
-                &source_text[start_offset..end_offset]
-            } else {
-                ""
-            };
+            let member_name = source_text
+                .get(member_span.start as usize..member_span.end as usize)
+                .unwrap_or("");
             if let Expression::Identifier { span: target_span } = &**object {
-                let object_start = target_span.start as usize;
-                let object_end = target_span.end as usize;
-                let object_name = if object_start <= object_end && object_end <= source_text.len() {
-                    &source_text[object_start..object_end]
-                } else {
-                    ""
-                };
+                let object_name = source_text
+                    .get(target_span.start as usize..target_span.end as usize)
+                    .unwrap_or("");
                 if !object_name.is_empty() && !member_name.is_empty() {
                     referenced_symbols.push(format!("{object_name}::{member_name}"));
                 }
@@ -899,13 +917,9 @@ fn validate_static_field_dependencies(
                         .path
                         .iter()
                         .map(|span| {
-                            let start = span.start as usize;
-                            let end = span.end as usize;
-                            if start <= end && end <= source_text.len() {
-                                &source_text[start..end]
-                            } else {
-                                ""
-                            }
+                            source_text
+                                .get(span.start as usize..span.end as usize)
+                                .unwrap_or("")
                         })
                         .collect();
                     segments.join("::")
@@ -914,23 +928,19 @@ fn validate_static_field_dependencies(
 
             for declaration in &program_ast.declarations {
                 if let Declaration::Class(class_decl) = declaration {
-                    let class_name = if class_decl.name_span.end as usize <= source_text.len() {
-                        &source_text
-                            [class_decl.name_span.start as usize..class_decl.name_span.end as usize]
-                    } else {
-                        "class"
-                    };
+                    let class_name = source_text
+                        .get(class_decl.name_span.start as usize..class_decl.name_span.end as usize)
+                        .unwrap_or("class");
                     for member in &class_decl.members {
                         if let ClassMember::Field(field_decl) = member
                             && field_decl.modifiers.contains(&Modifier::Static)
                         {
-                            let field_name =
-                                if field_decl.name_span.end as usize <= source_text.len() {
-                                    &source_text[field_decl.name_span.start as usize
-                                        ..field_decl.name_span.end as usize]
-                                } else {
-                                    "field"
-                                };
+                            let field_name = source_text
+                                .get(
+                                    field_decl.name_span.start as usize
+                                        ..field_decl.name_span.end as usize,
+                                )
+                                .unwrap_or("field");
                             let full_symbol = if package_prefix.is_empty() {
                                 format!("{class_name}::{field_name}")
                             } else {
@@ -1497,11 +1507,8 @@ fn inspect_type_annotation_for_private_leak(
 }
 
 fn span_lexeme(source_text: &str, span: Span) -> String {
-    let start_offset = span.start as usize;
-    let end_offset = span.end as usize;
-    if start_offset <= end_offset && end_offset <= source_text.len() {
-        source_text[start_offset..end_offset].to_string()
-    } else {
-        String::new()
-    }
+    source_text
+        .get(span.start as usize..span.end as usize)
+        .unwrap_or("")
+        .to_string()
 }

@@ -83,6 +83,13 @@ impl SolixLanguageServer {
             if let Ok(Some(snapshot)) =
                 tokio::task::spawn_blocking(move || workspace.recompile_document(&target_uri)).await
             {
+                if !self
+                    .workspace
+                    .get_document(&open_uri)
+                    .is_some_and(|doc| doc.version == snapshot.version)
+                {
+                    continue;
+                }
                 self.client
                     .publish_diagnostics(open_uri, snapshot.diagnostics, Some(snapshot.version))
                     .await;
@@ -198,6 +205,10 @@ impl LanguageServer for SolixLanguageServer {
     }
 
     async fn shutdown(&self) -> Result<()> {
+        let mut pending = self.debounce_tasks.lock().await;
+        for (_, handle) in pending.drain() {
+            handle.abort();
+        }
         Ok(())
     }
 
@@ -206,13 +217,28 @@ impl LanguageServer for SolixLanguageServer {
         let version = params.text_document.version;
         let content = params.text_document.text;
 
+        // Update buffer synchronously so rapid did_change/did_close cannot be reverted by did_open.
+        self.workspace
+            .update_document(&uri, version, content.clone());
         let workspace = self.workspace.clone();
         let target_uri = uri.clone();
-        let snapshot_result =
-            tokio::task::spawn_blocking(move || workspace.did_open(target_uri, version, content))
-                .await;
+        let snapshot_result = tokio::task::spawn_blocking(move || {
+            if !workspace
+                .get_document(&target_uri)
+                .is_some_and(|doc| doc.version == version)
+            {
+                return None;
+            }
+            Some(workspace.analyze_document_change(&target_uri, version, &content))
+        })
+        .await;
 
-        if let Ok(snapshot) = snapshot_result {
+        if let Ok(Some(snapshot)) = snapshot_result
+            && self
+                .workspace
+                .get_document(&uri)
+                .is_some_and(|doc| doc.version == version)
+        {
             self.client
                 .publish_diagnostics(uri, snapshot.diagnostics, Some(version))
                 .await;
@@ -228,8 +254,9 @@ impl LanguageServer for SolixLanguageServer {
             self.workspace
                 .update_document(&uri, version, change.text.clone());
 
-            // Cancel previous debounced analysis if still pending
+            // Cancel previous debounced analysis and prune completed handles to avoid leaks.
             let mut tasks = self.debounce_tasks.lock().await;
+            tasks.retain(|_, handle| !handle.is_finished());
             if let Some(previous_task) = tasks.remove(&uri) {
                 previous_task.abort();
             }
@@ -250,6 +277,12 @@ impl LanguageServer for SolixLanguageServer {
                 .ok();
 
                 if let Some(snapshot) = snapshot_opt {
+                    if !workspace_for_deps
+                        .get_document(&target_uri)
+                        .is_some_and(|doc| doc.version == version)
+                    {
+                        return;
+                    }
                     client
                         .publish_diagnostics(
                             target_uri.clone(),
@@ -258,30 +291,44 @@ impl LanguageServer for SolixLanguageServer {
                         )
                         .await;
                     let open_uris = workspace_for_deps.open_document_uris();
-                    let ws_for_deps = workspace_for_deps.clone();
-                    let dep_client = client.clone();
-                    tokio::spawn(async move {
-                        for dep_uri in open_uris {
-                            if dep_uri == target_uri {
+                    for dep_uri in open_uris {
+                        if dep_uri == target_uri {
+                            continue;
+                        }
+                        if !workspace_for_deps
+                            .get_document(&target_uri)
+                            .is_some_and(|doc| doc.version == version)
+                        {
+                            return;
+                        }
+                        let ws_inner = workspace_for_deps.clone();
+                        let uri_inner = dep_uri.clone();
+                        if let Ok(Some(dep_snap)) = tokio::task::spawn_blocking(move || {
+                            ws_inner.recompile_document(&uri_inner)
+                        })
+                        .await
+                        {
+                            if !workspace_for_deps
+                                .get_document(&target_uri)
+                                .is_some_and(|doc| doc.version == version)
+                            {
+                                return;
+                            }
+                            if !workspace_for_deps
+                                .get_document(&dep_uri)
+                                .is_some_and(|doc| doc.version == dep_snap.version)
+                            {
                                 continue;
                             }
-                            let ws_inner = ws_for_deps.clone();
-                            let uri_inner = dep_uri.clone();
-                            if let Ok(Some(dep_snap)) = tokio::task::spawn_blocking(move || {
-                                ws_inner.recompile_document(&uri_inner)
-                            })
-                            .await
-                            {
-                                dep_client
-                                    .publish_diagnostics(
-                                        dep_uri,
-                                        dep_snap.diagnostics,
-                                        Some(dep_snap.version),
-                                    )
-                                    .await;
-                            }
+                            client
+                                .publish_diagnostics(
+                                    dep_uri,
+                                    dep_snap.diagnostics,
+                                    Some(dep_snap.version),
+                                )
+                                .await;
                         }
-                    });
+                    }
                 }
             });
 
@@ -307,12 +354,26 @@ impl LanguageServer for SolixLanguageServer {
                 .workspace
                 .get_document(&uri)
                 .map_or(1, |doc| doc.version);
+            self.workspace
+                .update_document(&uri, doc_version, text.clone());
             let snapshot_opt = tokio::task::spawn_blocking(move || {
-                workspace.did_change(&target_uri, doc_version, text)
+                if !workspace
+                    .get_document(&target_uri)
+                    .is_some_and(|doc| doc.version == doc_version)
+                {
+                    return None;
+                }
+                Some(workspace.analyze_document_change(&target_uri, doc_version, &text))
             })
             .await
-            .ok();
-            if let Some(snapshot) = snapshot_opt {
+            .ok()
+            .flatten();
+            if let Some(snapshot) = snapshot_opt
+                && self
+                    .workspace
+                    .get_document(&uri)
+                    .is_some_and(|doc| doc.version == doc_version)
+            {
                 self.client
                     .publish_diagnostics(uri.clone(), snapshot.diagnostics, Some(doc_version))
                     .await;
@@ -324,7 +385,12 @@ impl LanguageServer for SolixLanguageServer {
                     .await
                     .ok()
                     .flatten();
-            if let Some(snapshot) = snapshot_opt {
+            if let Some(snapshot) = snapshot_opt
+                && self
+                    .workspace
+                    .get_document(&uri)
+                    .is_some_and(|doc| doc.version == snapshot.version)
+            {
                 self.client
                     .publish_diagnostics(uri.clone(), snapshot.diagnostics, Some(snapshot.version))
                     .await;
@@ -338,6 +404,7 @@ impl LanguageServer for SolixLanguageServer {
         if let Some(previous_task) = tasks.remove(&params.text_document.uri) {
             previous_task.abort();
         }
+        drop(tasks);
         self.workspace.did_close(&params.text_document.uri);
         self.client
             .publish_diagnostics(params.text_document.uri, Vec::new(), None)
@@ -351,14 +418,20 @@ impl LanguageServer for SolixLanguageServer {
                 self.client
                     .publish_diagnostics(change.uri.clone(), Vec::new(), None)
                     .await;
-            } else if let Some(snapshot) = self.workspace.recompile_document(&change.uri) {
-                self.client
-                    .publish_diagnostics(
-                        change.uri.clone(),
-                        snapshot.diagnostics,
-                        Some(snapshot.version),
-                    )
-                    .await;
+            } else {
+                let workspace = self.workspace.clone();
+                let uri = change.uri.clone();
+                if let Ok(Some(snapshot)) =
+                    tokio::task::spawn_blocking(move || workspace.recompile_document(&uri)).await
+                {
+                    self.client
+                        .publish_diagnostics(
+                            change.uri.clone(),
+                            snapshot.diagnostics,
+                            Some(snapshot.version),
+                        )
+                        .await;
+                }
             }
             self.republish_open_dependents(&change.uri).await;
         }

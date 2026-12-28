@@ -22,20 +22,22 @@ Every artifact entering the store passes through strict structural and cryptogra
 | [Extracted Archive & Native Build Caches](package_cache.md) | Specifies `PackageCache`, `InMemoryPackageCache`, `FilesystemPackageCache`, `NoopPackageCache`, and `meta.json` sidecar validation. | [`cache.rs`](../../../../crates/solix-common/src/cache.rs), [`toolchain/cache.rs`](../../../../crates/solix-toolchain/src/cache.rs) |
 | [Local Package Registry Index (`registry.json`)](registry.md) | Documents `PackageRegistry`, `PackageRecord`, atomic persistence, self-healing backfill, and `parse_package_spec`. | [`registry.rs`](../../../../crates/solix-toolchain/src/registry.rs) |
 | [Store & Registry SHA-256 Utilities](sha256_utils.md) | Defines the dependency-free `#![forbid(unsafe_code)]` FIPS 180-4 `Sha256Hasher` and streaming `sha256_file` helpers. | [`hash.rs`](../../../../crates/solix-common/src/hash.rs) |
+| [GitHub Package Resolution](github_resolution.md) | Resolves `github:<owner>/<repo>[@<version>]` release assets with source-build fallback and mirror overrides. | [`github.rs`](../../../../crates/solix-toolchain/src/github.rs) |
+| [Lockfile Specification (`solix.lock`)](lockfile.md) | TOML v1 lockfile pinning resolved versions, sources, profiles, and SHA-256 digests. | [`project.rs`](../../../../crates/solix-common/src/project.rs) |
 
 ---
 
 ## References
 
 ### Uses / Redirects To
-- [Local Package & Binary Store Layout](package_store.md) — Specifies directory resolution priority, profile-aware package folders, standalone binary storage, and ZIP-Slip path sanitization.
-- [Extracted Archive & Native Build Caches](package_cache.md) — Defines the `PackageCache` trait, cache directory resolution, and `CachedPackageMeta` fast-path invalidation rules.
-- [Local Package Registry Index (`registry.json`)](registry.md) — Details the JSON schema, atomic write protocol, profile fallback ranking, and directory self-healing logic.
-- [Store & Registry SHA-256 Utilities](sha256_utils.md) — Specifies the streaming FIPS 180-4 SHA-256 implementation used across store verification and cache keying.
-- [Dependency Solver](../../compilation/dependency_system/solver.md) — Consumes the local store layout and `ClientModuleSolver` to resolve compile-time package dependencies.
+- [Local Package & Binary Store Layout](package_store.md): Specifies directory resolution priority, profile-aware package folders, standalone binary storage, and ZIP-Slip path sanitization.
+- [Extracted Archive & Native Build Caches](package_cache.md): Defines the `PackageCache` trait, cache directory resolution, and `CachedPackageMeta` fast-path invalidation rules.
+- [Local Package Registry Index (`registry.json`)](registry.md): Details the JSON schema, atomic write protocol, profile fallback ranking, and directory self-healing logic.
+- [Store & Registry SHA-256 Utilities](sha256_utils.md): Specifies the streaming FIPS 180-4 SHA-256 implementation used across store verification and cache keying.
+- [Dependency Solver](../../compilation/dependency_system/solver.md): Consumes the local store layout and `ClientModuleSolver` to resolve compile-time package dependencies.
 
 ### Used By / Referenced From
-- [Toolchain Index](../README.md) — Aggregates the store subsystem alongside CLI commands, tools, and IDE protocol services.
-- [Toolchain Architecture](../../../architecture/toolchain.md) — Integrates the local package store into the end-to-end toolchain architecture monograph.
-- [Commands Index](../commands/README.md) — Uses the store, registry, and caches during `install`, `uninstall`, `export`, `list`, and `clean` operations.
-- [Dependency Solver](../../compilation/dependency_system/solver.md) — Scans installed packages under `~/.solix/packages/` during dependency resolution.
+- [Toolchain Index](../README.md): Aggregates the store subsystem alongside CLI commands, tools, and IDE protocol services.
+- [Toolchain Architecture](../../../architecture/toolchain.md): Integrates the local package store into the end-to-end toolchain architecture monograph.
+- [Commands Index](../commands/README.md): Uses the store, registry, and caches during `install`, `uninstall`, `export`, `list`, and `clean` operations.
+- [Dependency Solver](../../compilation/dependency_system/solver.md): Scans installed packages under `~/.solix/packages/` during dependency resolution.

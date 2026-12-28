@@ -92,13 +92,13 @@ Both `try_invoke_jit` (used at call instructions) and `try_run_entry_jit` (used 
 ## References
 
 ### Uses / Redirects To
-- [JIT Eligibility & Modes](eligibility.md) — Governs `try_invoke_jit` mode checks and `resolve_jit_target_ptr` thresholds.
-- [Cranelift Codegen](codegen.md) — Emits inline bump allocations, `emit_trap_return_check`, and calls to `solix_rt_*` trampolines.
-- [Virtual Heap](../../memory/virtual_heap.md) — Implements `commit_jit_bump` and `high_water_zeroed()` invariants.
-- [Runtime Traps](../../errors/runtime_traps.md) — Defines `VmTrap` variants propagated through `JitContext.pending_trap`.
-- [Native Registry](../native_registry.md) — Queried by `vm.jit_resolve_symbol_call` during `rt_call_symbol_slow`.
+- [JIT Eligibility & Modes](eligibility.md): Governs `try_invoke_jit` mode checks and `resolve_jit_target_ptr` thresholds.
+- [Cranelift Codegen](codegen.md): Emits inline bump allocations, `emit_trap_return_check`, and calls to `solix_rt_*` trampolines.
+- [Virtual Heap](../../memory/virtual_heap.md): Implements `commit_jit_bump` and `high_water_zeroed()` invariants.
+- [Runtime Traps](../../errors/runtime_traps.md): Defines `VmTrap` variants propagated through `JitContext.pending_trap`.
+- [Native Registry](../native_registry.md): Queried by `vm.jit_resolve_symbol_call` during `rt_call_symbol_slow`.
 
 ### Used By / Referenced From
-- [JIT Index](README.md) — Overview of the Cranelift JIT subsystem.
-- [Interpreter Dispatch](../interpreter.md) — Calls `try_invoke_jit` / `try_run_entry_jit` and reads `VmTelemetry`.
-- [VM Built-in Intrinsics](../builtins.md) — Invoked from JIT code via `rt_call_slow` and `rt_call_symbol_slow`.
+- [JIT Index](README.md): Overview of the Cranelift JIT subsystem.
+- [Interpreter Dispatch](../interpreter.md): Calls `try_invoke_jit` / `try_run_entry_jit` and reads `VmTelemetry`.
+- [VM Built-in Intrinsics](../builtins.md): Invoked from JIT code via `rt_call_slow` and `rt_call_symbol_slow`.

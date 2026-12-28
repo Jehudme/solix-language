@@ -32,11 +32,7 @@ use std::collections::HashSet;
 fn get_span_text(span: Span, source: &str) -> &str {
     let start_index = span.start as usize;
     let end_index = span.end as usize;
-    if start_index <= end_index && end_index <= source.len() {
-        &source[start_index..end_index]
-    } else {
-        ""
-    }
+    source.get(start_index..end_index).unwrap_or("")
 }
 
 fn join_spans(spans: &[Span], source_text: &str) -> String {
@@ -374,7 +370,10 @@ fn serialize_body_ast(
     };
     Some(PublicBodyAst {
         base_offset: min_start,
-        source_slice: source_text[start_idx..end_idx].to_string(),
+        source_slice: source_text
+            .get(start_idx..end_idx)
+            .unwrap_or("")
+            .to_string(),
         serialized_block,
         serialized_super_args,
     })

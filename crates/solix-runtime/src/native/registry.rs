@@ -246,6 +246,12 @@ impl NativeRegistry {
         {
             return Some((*ptr_addr, sig));
         }
+        // Do not fall back to a global unboxed entry if this binary overrides the symbol dynamically.
+        if let Some(scoped_dyn) = self.scoped_functions.get(&binary_id)
+            && resolve_map_symbol(scoped_dyn, symbol, allow_unqualified_fallback).is_some()
+        {
+            return None;
+        }
         self.resolve_unboxed_c(symbol, allow_unqualified_fallback)
     }
 
@@ -350,7 +356,7 @@ fn resolve_map_symbol<'a, Val>(
         }
     }
 
-    if allow_unqualified_fallback || !unhashed.contains("::") {
+    if allow_unqualified_fallback || (!unhashed.contains("::") && !unhashed.contains('.')) {
         let simple = unhashed.rsplit(['.', ':']).next().unwrap_or(unhashed);
         if let Some(val) = map.get(simple) {
             return Some(val);

@@ -38,7 +38,7 @@ The table below indexes every workflow and composite action specification in thi
 | Subject | Source File | Primary Triggers & Operational Scope | Specification |
 | :--- | :--- | :--- | :--- |
 | **Continuous Integration** | `.github/workflows/ci.yml` | `pull_request` (`dev`), weekly `schedule`, `workflow_dispatch`; path gating, security/CodeQL, lint/docs, 3-OS test matrix, coverage, and PR benchmarks | [ci.md](ci.md) |
-| **Reusable Package Release** | `.github/workflows/reusable-package-release.yml` | `workflow_call` invoked by `solix new --ci` user repositories to download architecture-matched (`uname -m`) `.tar.(xz|gz)` Linux toolchains, build `.slxp` packages, and attach versioned release assets | [publishing](../publishing/README.md) |
+| **Reusable Package Release** | `.github/workflows/reusable-package-release.yml` | `workflow_call` invoked by `solix new --ci` user repositories to download architecture-matched (`uname -m`) `.tar.(xz|gz)` Linux toolchains, build `.slxp` packages, and attach versioned release assets | [reusable_package_release.md](reusable_package_release.md) |
 | **Composite Setup Action** | `.github/actions/solix-setup/action.yml` | Composite action configuring Rust, `Swatinem/rust-cache`, Python 3.12, Node.js 22, and bundled `.slxp`/`.slxarc` caches | [solix_setup.md](solix_setup.md) |
 | **Rolling Dev Pre-Release** | `.github/workflows/dev-release.yml` | `push` (`dev`), `workflow_dispatch`; Linux, Windows, and macOS (Apple Silicon & Intel) dev builds, telemetry benchmarks, coverage, and rolling `dev` tag/pre-release update | [dev_release.md](dev_release.md) |
 | **Production Release** | `.github/workflows/release.yml` | `workflow_dispatch`; CI check verification, `release/vX.Y.Z` pre-release branch, `cargo-dist` Draft Release gate with 1-liner install commands & checksum table, `master` promotion, crates.io publish, Wiki sync, and `master -> dev` sync | [production_release.md](production_release.md) |
@@ -49,16 +49,16 @@ The table below indexes every workflow and composite action specification in thi
 ## References
 
 ### Uses / Redirects To
-- [Continuous Integration Workflow (`ci.yml`)](ci.md) — Specifies the primary PR, scheduled, and manual validation DAG.
-- [Composite Setup Action (`solix-setup`)](solix_setup.md) — Specifies the shared composite environment and cache provisioning action.
-- [Rolling Dev Pre-Release Workflow (`dev-release.yml`)](dev_release.md) — Specifies the automated rolling `dev` pre-release pipeline.
-- [Production Release Workflow (`release.yml`)](production_release.md) — Specifies the maintainer-dispatched `dev -> release/vX.Y.Z -> master` production release pipeline.
-- [Dependabot Auto-Merge Workflow (`dependabot-auto-merge.yml`)](dependabot_auto_merge.md) — Specifies `RELEASE_TOKEN`-authenticated approval, auto-merge arming, and branch updates for Dependabot PRs.
-- [PR & Release Governance](../../../guidelines/pr-and-release-governance.md) — Normative `GL-0014` policy governing CI gates, SHA pinning, and release promotion.
-- [Branching Conventions](../../../guidelines/branching-conventions.md) — Defines the `dev -> master` branch topology enforced by CI and release workflows.
+- [Continuous Integration Workflow (`ci.yml`)](ci.md): Specifies the primary PR, scheduled, and manual validation DAG.
+- [Composite Setup Action (`solix-setup`)](solix_setup.md): Specifies the shared composite environment and cache provisioning action.
+- [Rolling Dev Pre-Release Workflow (`dev-release.yml`)](dev_release.md): Specifies the automated rolling `dev` pre-release pipeline.
+- [Production Release Workflow (`release.yml`)](production_release.md): Specifies the maintainer-dispatched `dev -> release/vX.Y.Z -> master` production release pipeline.
+- [Dependabot Auto-Merge Workflow (`dependabot-auto-merge.yml`)](dependabot_auto_merge.md): Specifies `RELEASE_TOKEN`-authenticated approval, auto-merge arming, and branch updates for Dependabot PRs.
+- [PR & Release Governance](../../../guidelines/pr-and-release-governance.md): Normative `GL-0014` policy governing CI gates, SHA pinning, and release promotion.
+- [Branching Conventions](../../../guidelines/branching-conventions.md): Defines the `dev -> master` branch topology enforced by CI and release workflows.
 
 ### Used By / Referenced From
-- [CICD Index](../README.md) — Parent CICD specification catalog.
-- [Verification Index](../verification/README.md) — Documents the verification scripts invoked across `ci.yml` and `release.yml`.
-- [Benchmarks Index](../benchmarks/README.md) — Documents the benchmark harness invoked by `ci.yml`, `dev-release.yml`, and `release.yml`.
-- [Publishing Index](../publishing/README.md) — Documents the build, release train, docs portal, and wiki sync scripts invoked by `dev-release.yml` and `release.yml`.
+- [CICD Index](../README.md): Parent CICD specification catalog.
+- [Verification Index](../verification/README.md): Documents the verification scripts invoked across `ci.yml` and `release.yml`.
+- [Benchmarks Index](../benchmarks/README.md): Documents the benchmark harness invoked by `ci.yml`, `dev-release.yml`, and `release.yml`.
+- [Publishing Index](../publishing/README.md): Documents the build, release train, docs portal, and wiki sync scripts invoked by `dev-release.yml` and `release.yml`.

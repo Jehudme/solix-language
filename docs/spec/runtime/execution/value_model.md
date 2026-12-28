@@ -58,12 +58,12 @@ String formatting in `conversions.rs` implements `fmt::Display` for `Value`: `Nu
 ## References
 
 ### Uses / Redirects To
-- [Execution Index](README.md) — Parent execution subsystem overview.
-- [VM ISA](isa.md) — Instructions that read, coerce, and write `Value` registers.
-- [Objects & VTables](objects_and_vtables.md) — Heap targets referenced by `Value::Ref(addr)`.
-- [Runtime Traps](../errors/runtime_traps.md) — `R0017` (`TypeMismatch`) and `R0005` (`NullReferenceAccess`) traps.
+- [Execution Index](README.md): Parent execution subsystem overview.
+- [VM ISA](isa.md): Instructions that read, coerce, and write `Value` registers.
+- [Objects & VTables](objects_and_vtables.md): Heap targets referenced by `Value::Ref(addr)`.
+- [Runtime Traps](../errors/runtime_traps.md): `R0017` (`TypeMismatch`) and `R0005` (`NullReferenceAccess`) traps.
 
 ### Used By / Referenced From
-- [Execution Index](README.md) — Parent execution group.
-- [Call Frames](call_frames.md) — Stores `Value` slots in `VirtualMachine::register_stack`.
-- [Interpreter Dispatch](interpreter.md) — Evaluates `Value` fast/slow extractors during execution.
+- [Execution Index](README.md): Parent execution group.
+- [Call Frames](call_frames.md): Stores `Value` slots in `VirtualMachine::register_stack`.
+- [Interpreter Dispatch](interpreter.md): Evaluates `Value` fast/slow extractors during execution.

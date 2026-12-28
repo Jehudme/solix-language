@@ -37,11 +37,11 @@ Once a candidate is matched, `normalize_arguments_list` mutates the call site's 
 ## References
 
 ### Uses / Redirects To
-- [Binder Index](README.md) — Parent overview showing call normalization's position between Pass 2 and Pass 3.
-- [Type Hierarchy](type_hierarchy.md) — Populates `SymbolTable` parent links used by `collect_callable_catalog`.
-- [Type Checking](type_checking.md) — Type-checks normalized call expressions and emits `E0214`/`E0215` on ambiguous or unmatched calls.
-- [Binder Errors](../../diagnostics/binder_errors.md) — Documents `E0214`, `E0215`, `E0238`, and `E0239` call-site diagnostics.
+- [Binder Index](README.md): Parent overview showing call normalization's position between Pass 2 and Pass 3.
+- [Type Hierarchy](type_hierarchy.md): Populates `SymbolTable` parent links used by `collect_callable_catalog`.
+- [Type Checking](type_checking.md): Type-checks normalized call expressions and emits `E0214`/`E0215` on ambiguous or unmatched calls.
+- [Binder Errors](../../diagnostics/binder_errors.md): Documents `E0214`, `E0215`, `E0238`, and `E0239` call-site diagnostics.
 
 ### Used By / Referenced From
-- [Binder Index](README.md) — Invokes `normalize_call_sites_with_symbols` inside `bind_context` prior to Pass 3.
-- [Emitter Index](../emitter/README.md) — Consumes normalized call argument lists with defaults already materialized and variadics packed as tuples.
+- [Binder Index](README.md): Invokes `normalize_call_sites_with_symbols` inside `bind_context` prior to Pass 3.
+- [Emitter Index](../emitter/README.md): Consumes normalized call argument lists with defaults already materialized and variadics packed as tuples.

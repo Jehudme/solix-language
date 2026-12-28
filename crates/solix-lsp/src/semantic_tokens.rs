@@ -197,14 +197,19 @@ fn compute_semantic_tokens(
                 if !resolved && !identifier_text.is_empty() {
                     let first_char = identifier_text.chars().next().unwrap_or('_');
                     let after_span = (token.span.end as usize).min(snapshot.source_text.len());
-                    let is_call = snapshot.source_text[after_span..]
-                        .trim_start()
-                        .starts_with('(');
+                    let is_call = snapshot
+                        .source_text
+                        .get(after_span..)
+                        .is_some_and(|rest| rest.trim_start().starts_with('('));
 
                     if is_call {
                         let before_span =
                             (token.span.start as usize).min(snapshot.source_text.len());
-                        let prefix_trimmed = snapshot.source_text[..before_span].trim_end();
+                        let prefix_trimmed = snapshot
+                            .source_text
+                            .get(..before_span)
+                            .unwrap_or("")
+                            .trim_end();
                         if prefix_trimmed.ends_with("::") || prefix_trimmed.ends_with('.') {
                             token_type_index = Some(7); // method
                         } else {

@@ -19,7 +19,7 @@ Directory resolution honors a strict precedence chain across CLI flags and envir
 
 ## Store Directory Resolution & Layout
 
-The package store root (`~/.solix/packages/` by default) houses one subdirectory per installed `(name, profile, version)` tuple alongside the [`registry.json`](registry.md) inventory file. Each package directory follows the canonical `<name>-<profile>@<version>` naming convention—for example, `solix-release@2.0.0` or `raylib-debug@5.5.0`—and contains the primary `.slxarc` (or `.slxb` / `.slxp`) container artifact. For compatibility with older installations, `ClientModuleSolver::scan_all_installed_candidates` also recognizes `<name>@<version>` (defaulting to the `release` profile) and nested `<name>/<version>/` directories, while skipping hidden dot-entries, `registry.json`, and `cache` directories.
+The package store root (`~/.solix/packages/` by default) houses one subdirectory per installed `(name, profile, version)` tuple alongside the [`registry.json`](registry.md) inventory file. Each package directory follows the canonical `<name>-<profile>@<version>` naming convention, for example, `solix-release@2.0.0` or `raylib-debug@5.5.0`, and contains the primary `.slxarc` (or `.slxb` / `.slxp`) container artifact. For compatibility with older installations, `ClientModuleSolver::scan_all_installed_candidates` also recognizes `<name>@<version>` (defaulting to the `release` profile) and nested `<name>/<version>/` directories, while skipping hidden dot-entries, `registry.json`, and `cache` directories.
 
 When a caller requests a package without specifying an explicit profile suffix (`-debug`, `-release`, or `-test`), `ClientModuleSolver::scan_installed_versions` applies deterministic profile fallback in `release` -> `debug` -> `test` order. When multiple compatible versions or layouts exist at equal semantic version, `installed_profile_rank` breaks ties deterministically by preferring explicit `-release@` directories (rank `3`), followed by unqualified or legacy `<name>/<version>` directories (rank `2`), `-test@` directories (rank `1`), and `-debug@` directories (rank `0`).
 
@@ -45,13 +45,13 @@ When `verify_checksums` is enabled (the default on `ClientModuleSolver::new`), e
 ## References
 
 ### Uses / Redirects To
-- [Package Store Index](README.md) — Parent category overview indexing all local store, cache, registry, bootstrap, and hashing components.
-- [Local Package Registry Index (`registry.json`)](registry.md) — Documents the `registry.json` manifest stored at the root of `~/.solix/packages/`.
-- [Extracted Archive & Native Build Caches](package_cache.md) — Specifies the `~/.solix/cache/packages/` bytecode cache paired with native library extraction.
-- [Store & Registry SHA-256 Utilities](sha256_utils.md) — Provides the `sha256_file` helper used to verify extracted native shared libraries.
-- [Checksum Verification](../../compilation/dependency_system/checksum_verification.md) — Defines normative digest enforcement rules during dependency resolution and loading.
-- [Dependency Solver](../../compilation/dependency_system/solver.md) — Consumes `SolvedPackage` payloads produced by `ClientModuleSolver`.
+- [Package Store Index](README.md): Parent category overview indexing all local store, cache, registry, bootstrap, and hashing components.
+- [Local Package Registry Index (`registry.json`)](registry.md): Documents the `registry.json` manifest stored at the root of `~/.solix/packages/`.
+- [Extracted Archive & Native Build Caches](package_cache.md): Specifies the `~/.solix/cache/packages/` bytecode cache paired with native library extraction.
+- [Store & Registry SHA-256 Utilities](sha256_utils.md): Provides the `sha256_file` helper used to verify extracted native shared libraries.
+- [Checksum Verification](../../compilation/dependency_system/checksum_verification.md): Defines normative digest enforcement rules during dependency resolution and loading.
+- [Dependency Solver](../../compilation/dependency_system/solver.md): Consumes `SolvedPackage` payloads produced by `ClientModuleSolver`.
 
 ### Used By / Referenced From
-- [Package Store Index](README.md) — Lists this specification as the primary contract for `~/.solix/packages/` and `~/.solix/bin/`.
-- [Commands Index](../commands/README.md) — CLI package management commands (`install`, `uninstall`, `export`, `list`, `clean`) operate on the directories defined here.
+- [Package Store Index](README.md): Lists this specification as the primary contract for `~/.solix/packages/` and `~/.solix/bin/`.
+- [Commands Index](../commands/README.md): CLI package management commands (`install`, `uninstall`, `export`, `list`, `clean`) operate on the directories defined here.

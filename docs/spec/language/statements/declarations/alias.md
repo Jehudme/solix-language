@@ -10,9 +10,9 @@
 
 ## Summary
 
-The `alias` declaration defines a transparent compile-time synonym—optionally parameterized over generic type arguments—for an existing primitive, composite, callable, or nominal type. Modeled as `AliasStatement` in [`modules.rs`](../../../../../crates/solix-compilation/src/phases/parser/statements/modules.rs) and stored in `ProgramAst::aliases`, it allows developers to assign domain-meaningful names to complex parameterized instantiations (such as nested collections or function pointer signatures) without introducing a wrapper class, heap allocation, or distinct runtime identity.
+The `alias` declaration defines a transparent compile-time synonym, optionally parameterized over generic type arguments, for an existing primitive, composite, callable, or nominal type. Modeled as `AliasStatement` in `modules.rs` and stored in `ProgramAst::aliases`, it allows developers to assign domain-meaningful names to complex parameterized instantiations (such as nested collections or function pointer signatures) without introducing a wrapper class, heap allocation, or distinct runtime identity.
 
-Solix treats type aliases strictly as transparent type substitutions rather than distinct nominal types (`newtype` wrappers). Inside `solix_common::Type`, `Type::Alias { alias_name, target_type }` forwards every semantic classification query—including reference vs value storage, numeric signedness, GC/ARC eligibility, and `unwrap_alias()`—directly to `target_type`. Because aliases carry zero runtime representation, values typed with an alias are freely interchangeable with values of the underlying target type, while Pass 1 still enforces full static integrity by rejecting missing target types (`E0231`), cyclic alias chains (`E0230`), duplicate global names (`E0202`), and private dependency type leaks (`E0328`).
+Solix treats type aliases strictly as transparent type substitutions rather than distinct nominal types (`newtype` wrappers). Inside `solix_common::Type`, `Type::Alias { alias_name, target_type }` forwards every semantic classification query, including reference vs value storage, numeric signedness, GC/ARC eligibility, and `unwrap_alias()`, directly to `target_type`. Because aliases carry zero runtime representation, values typed with an alias are freely interchangeable with values of the underlying target type, while Pass 1 still enforces full static integrity by rejecting missing target types (`E0231`), cyclic alias chains (`E0230`), duplicate global names (`E0202`), and private dependency type leaks (`E0328`).
 
 > [!NOTE]
 > Unlike `import ... as LocalAlias` (which renames an imported symbol solely inside the importing file's lexical scope), `alias` declares a named symbol inside the file's package namespace and exports it in library `.slxast` metadata via [API Export](../../../compilation/pipeline/emitter/api_export.md).
@@ -26,7 +26,7 @@ alias_decl      ::= "alias" qualified_ident [ "<" ident { "," ident } ">" ] "=" 
 qualified_ident ::= ident { "::" ident } ;
 ```
 
-In [`parser.rs`](../../../../../crates/solix-compilation/src/phases/parser/parser.rs), `parse_alias_statement` consumes `TokenKind::KeywordAlias` and parses the alias name via `parse_qualified_name()`, splitting any leading `::`-delimited namespace segments into `namespace_path` and the final identifier into `name_span`. Unlike `package` and `import` statements, an `alias` identifier path accepts only `::` (not `.`). Next, if `<` (`TokenKind::OperatorLessThan`) appears, the parser consumes a non-empty comma-separated list of bare identifier tokens (`Vec<Span>`) and requires a closing `>` (`E0165` `ExpectedCloseAngle` if omitted). Notice that generic parameters on `alias` are bare identifiers without `: Bound` constraints or `...` variadic pack markers; parameter bounds live on the underlying target class or interface blueprint.
+In `parser.rs`, `parse_alias_statement` consumes `TokenKind::KeywordAlias` and parses the alias name via `parse_qualified_name()`, splitting any leading `::`-delimited namespace segments into `namespace_path` and the final identifier into `name_span`. Unlike `package` and `import` statements, an `alias` identifier path accepts only `::` (not `.`). Next, if `<` (`TokenKind::OperatorLessThan`) appears, the parser consumes a non-empty comma-separated list of bare identifier tokens (`Vec<Span>`) and requires a closing `>` (`E0165` `ExpectedCloseAngle` if omitted). Notice that generic parameters on `alias` are bare identifiers without `: Bound` constraints or `...` variadic pack markers; parameter bounds live on the underlying target class or interface blueprint.
 
 Following the name and optional generic parameter list, `parse_alias_statement` requires `=` (`TokenKind::OperatorAssign`); any other token emits `E0146` (`MalformedAlias`). The right-hand side is parsed by `parse_type_annotation()`, accepting any valid [Static Type System](../../types.md) annotation: primitive keywords, `::`-qualified class/interface/enum names, nested generics (`Map<string, List<int32>>`), array suffixes (`uint8[]`), tuple annotations (`(int32, string)` or `tuple<int32, string>`), and function pointer signatures (`int32(*)(string)`). Writing `.` inside a named type path on the right-hand side triggers `E0157` (`DotNotAllowedInTypePath`), and omitting the trailing `;` triggers `E0101` or `E0193`.
 
@@ -36,7 +36,7 @@ Following the name and optional generic parameter list, `parse_alias_statement` 
 
 `alias` statements accept **zero modifiers**. In `parse_top_level_element`, if `parse_modifiers` collects any modifier (`public`, `private`, `internal`, `extern`, `const`, etc.) immediately before `TokenKind::KeywordAlias`, the parser emits `E0185` (`ModifierOnModuleStatement`). Every top-level alias is implicitly visible within its package and exported in `.slxast` headers during [API Export](../../../compilation/pipeline/emitter/api_export.md).
 
-Semantic binding in [`pass1_symbol_discovery.rs`](../../../../../crates/solix-compilation/src/phases/binder/passes/pass1_symbol_discovery.rs) processes aliases in two phases so aliases can reference classes, interfaces, enums, or other aliases declared later in the same file or in sibling compilation units:
+Semantic binding in `pass1_symbol_discovery.rs` processes aliases in two phases so aliases can reference classes, interfaces, enums, or other aliases declared later in the same file or in sibling compilation units:
 
 1. **Initial Symbol Registration (`E0202`):** Pass 1 computes `effective_package = compute_effective_package(&package_prefix, &decl_namespace)`, constructs `fully_qualified_name`, and inserts a `SymbolEntry` with `Type::Alias { alias_name, target_type }` into `SymbolTable`. If `fully_qualified_name` already exists in `symbol_table.global_names`, Pass 1 emits `E0202` (`DuplicateSymbol`).
 2. **Post-Pass Target Resolution & Cycle Detection (`E0231`, `E0230`):** Once every file's top-level declarations and blueprints have been registered, Pass 1 re-evaluates `resolve_type_annotation` on `target_type_ast` so forward references resolve accurately. For non-primitive target names (`!is_primitive`), Pass 1 checks `all_alias_names`, `symbol_table`, and `blueprint_registry`; an unknown target type emits `E0231` (`UnresolvedAliasTarget`). Pass 1 then walks the `alias_targets` chain with a `visited` set and emits `E0230` (`CircularAlias`) if any alias refers directly or transitively to itself (`alias First = Second; alias Second = First;`).
@@ -44,7 +44,7 @@ Semantic binding in [`pass1_symbol_discovery.rs`](../../../../../crates/solix-co
 4. **Private Dependency Leak Guard (`E0328`):** During `BinderPhase`, `validate_library_public_api_visibility` inspects every `ProgramAst::aliases` target annotation; exposing a type belonging to a `private` dependency (`visibility: private`) emits `E0328` (`PrivateDependencyTypeLeak`).
 
 > [!IMPORTANT]
-> Inside [`type_resolver.rs`](../../../../../crates/solix-compilation/src/phases/binder/type_resolver.rs), resolving a non-generic alias produces `Type::Alias { alias_name, target_type }`, whereas instantiating a generic alias with concrete type arguments yields `Type::Class { symbol_name: alias_name, type_arguments }` backed by the alias's registered `GenericBlueprint`. Because `Type::unwrap_alias()` and Pass 3 type equality unwrap aliases transparently, an alias introduces zero nominal conversion barriers against its target type.
+> Inside `type_resolver.rs`, resolving a non-generic alias produces `Type::Alias { alias_name, target_type }`, whereas instantiating a generic alias with concrete type arguments yields `Type::Class { symbol_name: alias_name, type_arguments }` backed by the alias's registered `GenericBlueprint`. Because `Type::unwrap_alias()` and Pass 3 type equality unwrap aliases transparently, an alias introduces zero nominal conversion barriers against its target type.
 
 ## Ownership, Lowering, and Runtime Behavior
 
@@ -56,7 +56,7 @@ For library targets, [`export_api.rs`](../../../compilation/pipeline/emitter/api
 
 The valid example below defines concrete, function-pointer, and generic `alias` declarations at file top level, showing transparent interoperability between an alias and its underlying target type.
 
-```solix
+```solix,compile_fail
 package app.alias_demo;
 
 import solix.collections.Map;
@@ -108,18 +108,18 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Declarations Index](README.md) — Lists `alias` among Solix's four compilation-unit module declarations.
-- [Static Type System](../../types.md) — Specifies the `type_annotation` grammar, `::`-qualified path rules (`E0157`), and value/reference categories accepted by `alias`.
-- [Generic Declaration](generic.md) — Explains generic type parameterization and monomorphization blueprints used by generic aliases.
-- [Binder Symbol Discovery](../../../compilation/pipeline/binder/symbol_discovery.md) — Details Pass 1 two-stage alias validation (`E0230`, `E0231`) and generic blueprint registration.
-- [Binder Type Resolver](../../../compilation/pipeline/binder/type_resolver.md) — Explains conversion from `TypeAnnotation` to `Type::Alias` and transparent unwrapping.
-- [API Export](../../../compilation/pipeline/emitter/api_export.md) — Specifies preservation of top-level `alias` declarations in `.slxast` library headers.
-- [Binder Errors](../../../compilation/diagnostics/binder_errors.md) — Catalogs `E0202`, `E0230`, `E0231`, and `E0328`.
-- [Parser Errors](../../../compilation/diagnostics/parser_errors.md) — Catalogs `E0146`, `E0157`, `E0165`, and `E0185`.
+- [Declarations Index](README.md): Lists `alias` among Solix's four compilation-unit module declarations.
+- [Static Type System](../../types.md): Specifies the `type_annotation` grammar, `::`-qualified path rules (`E0157`), and value/reference categories accepted by `alias`.
+- [Generic Declaration](generic.md): Explains generic type parameterization and monomorphization blueprints used by generic aliases.
+- [Binder Symbol Discovery](../../../compilation/pipeline/binder/symbol_discovery.md): Details Pass 1 two-stage alias validation (`E0230`, `E0231`) and generic blueprint registration.
+- [Binder Type Resolver](../../../compilation/pipeline/binder/type_resolver.md): Explains conversion from `TypeAnnotation` to `Type::Alias` and transparent unwrapping.
+- [API Export](../../../compilation/pipeline/emitter/api_export.md): Specifies preservation of top-level `alias` declarations in `.slxast` library headers.
+- [Binder Errors](../../../compilation/diagnostics/binder_errors.md): Catalogs `E0202`, `E0230`, `E0231`, and `E0328`.
+- [Parser Errors](../../../compilation/diagnostics/parser_errors.md): Catalogs `E0146`, `E0157`, `E0165`, and `E0185`.
 
 ### Used By / Referenced From
-- [Declarations Index](README.md) — Indexes `alias` as a top-level declaration construct.
-- [Statements Index](../README.md) — References module declarations within the statement hierarchy.
-- [Static Type System](../../types.md) — Links `alias` for named concrete and parameterized type synonyms.
-- [API Export](../../../compilation/pipeline/emitter/api_export.md) — Serializes `ProgramAst::aliases` into Section 7 `.slxast` metadata.
-- [Language Architecture](../../../../architecture/language.md) — Summarizes `alias` placement, cycle checks (`E0230`), and unresolved-target diagnostics (`E0231`).
+- [Declarations Index](README.md): Indexes `alias` as a top-level declaration construct.
+- [Statements Index](../README.md): References module declarations within the statement hierarchy.
+- [Static Type System](../../types.md): Links `alias` for named concrete and parameterized type synonyms.
+- [API Export](../../../compilation/pipeline/emitter/api_export.md): Serializes `ProgramAst::aliases` into Section 7 `.slxast` metadata.
+- [Language Architecture](../../../../architecture/language.md): Summarizes `alias` placement, cycle checks (`E0230`), and unresolved-target diagnostics (`E0231`).

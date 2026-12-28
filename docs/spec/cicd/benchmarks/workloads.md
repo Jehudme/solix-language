@@ -10,7 +10,7 @@
 
 ## Summary
 
-The [`benchmarks/workloads/`](../../../../benchmarks/workloads/) directory houses sixteen self-contained benchmark suites (`01_fib_recursive` through `16_multi_binary_link`) designed to stress distinct subsystems of the Solix compiler, bytecode optimizer, register VM, Cranelift JIT, and ARC memory manager. Each workload directory contains functionally equivalent implementations across four source languages—Solix (`.slx`), C (`.c`), Lua (`.lua`), and Python 3 (`.py`)—allowing [`scripts/bench/solix_bench.py`](../../../../scripts/bench/solix_bench.py) to benchmark Solix against five execution engines on identical algorithms.
+The [`benchmarks/workloads/`](../../../../benchmarks/workloads/) directory houses sixteen self-contained benchmark suites (`01_fib_recursive` through `16_multi_binary_link`) designed to stress distinct subsystems of the Solix compiler, bytecode optimizer, register VM, Cranelift JIT, and ARC memory manager. Each workload directory contains functionally equivalent implementations across four source languages, Solix (`.slx`), C (`.c`), Lua (`.lua`), and Python 3 (`.py`), allowing [`scripts/bench/solix_bench.py`](../../../../scripts/bench/solix_bench.py) to benchmark Solix against five execution engines on identical algorithms.
 
 To guarantee that compiler optimizations, quickening, or JIT lowering never silently miscompile a benchmark, every workload implementation must print a deterministic `RESULT:<value>` checksum line to standard output. During `solix_bench.py verify`, `extract_result_checksum` extracts this value from every engine and fails the gate if any available runtime disagrees with Solix. Execution mechanics, precompilation caching, and RSS telemetry collection are detailed in [Benchmark Runner Harness (`solix_bench.py`)](harness.md).
 
@@ -20,7 +20,7 @@ The sixteen scenarios span four functional tiers: pure compute and recursion (`0
 
 `BenchmarkRunner.get_workload_dirs` scans `benchmarks/workloads/`, ignoring hidden directories and sorting subdirectories lexicographically so suites always execute in deterministic `01`–`16` order. Passing `--workload <substring>` to `verify` or `run` filters the list to directories whose names contain the substring.
 
-For single-file workloads, `_ordered_solix_files` passes the lone `.slx` file to `solix compile` or `solix run`. When a workload contains multiple `.slx` files—specifically `16_multi_binary_link`, which pairs `lib.slx` with `main.slx`—`_ordered_solix_files` sorts any file whose name contains `"lib"` ahead of other `.slx` files so library symbols are compiled and linked in dependency order.
+For single-file workloads, `_ordered_solix_files` passes the lone `.slx` file to `solix compile` or `solix run`. When a workload contains multiple `.slx` files, specifically `16_multi_binary_link`, which pairs `lib.slx` with `main.slx`, `_ordered_solix_files` sorts any file whose name contains `"lib"` ahead of other `.slx` files so library symbols are compiled and linked in dependency order.
 
 > [!IMPORTANT]
 > Every workload must emit a single `RESULT:<value>` line (for example `RESULT: 2178309`) whose numeric payload is identical across Solix, C, Lua, LuaJIT, and Python 3. Any floating-point workload converts or scales its final state into a deterministic integer checksum so cross-engine IEEE-754 formatting differences never cause false verification failures.
@@ -85,14 +85,14 @@ python3 scripts/bench/solix_bench.py run --workload 07_virtual --solix-only
 ## References
 
 ### Uses / Redirects To
-- [Performance Benchmarks Index](README.md) — Parent category overview indexing all benchmark specifications.
-- [Benchmark Runner Harness (`solix_bench.py`)](harness.md) — Specifies how workloads are discovered, compiled, executed in isolated processes, and checksum-verified.
-- [Cross-Language & PR Baseline Reporting](comparison.md) — Explains how workload timings are compared across engines, branches, and releases.
-- [Compilation Architecture](../../../architecture/compilation.md) — Details multi-file compilation, generics, and static linking exercised by workloads `11` and `16`.
-- [Runtime Architecture](../../../architecture/runtime.md) — Explains VM dispatch, Cranelift JIT, ARC heap management, and zero-cost exception tables stressed by workloads `01`–`15`.
+- [Performance Benchmarks Index](README.md): Parent category overview indexing all benchmark specifications.
+- [Benchmark Runner Harness (`solix_bench.py`)](harness.md): Specifies how workloads are discovered, compiled, executed in isolated processes, and checksum-verified.
+- [Cross-Language & PR Baseline Reporting](comparison.md): Explains how workload timings are compared across engines, branches, and releases.
+- [Compilation Architecture](../../../architecture/compilation.md): Details multi-file compilation, generics, and static linking exercised by workloads `11` and `16`.
+- [Runtime Architecture](../../../architecture/runtime.md): Explains VM dispatch, Cranelift JIT, ARC heap management, and zero-cost exception tables stressed by workloads `01`–`15`.
 
 ### Used By / Referenced From
-- [Performance Benchmarks Index](README.md) — Indexes this workload catalog as the canonical inventory of benchmark scenarios.
-- [Benchmark Runner Harness (`solix_bench.py`)](harness.md) — References these workload definitions and `RESULT:<value>` checksums for `verify` and `run`.
-- [Cross-Language & PR Baseline Reporting](comparison.md) — Aggregates per-workload results into comparison tables and geometric mean summaries.
-- [CICD Architecture](../../../architecture/cicd.md) — Summarizes the sixteen benchmark suites in the CI/CD architecture monograph.
+- [Performance Benchmarks Index](README.md): Indexes this workload catalog as the canonical inventory of benchmark scenarios.
+- [Benchmark Runner Harness (`solix_bench.py`)](harness.md): References these workload definitions and `RESULT:<value>` checksums for `verify` and `run`.
+- [Cross-Language & PR Baseline Reporting](comparison.md): Aggregates per-workload results into comparison tables and geometric mean summaries.
+- [CICD Architecture](../../../architecture/cicd.md): Summarizes the sixteen benchmark suites in the CI/CD architecture monograph.

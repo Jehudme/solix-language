@@ -10,7 +10,7 @@
 
 ## Summary
 
-An `enum` declaration defines a closed nominal value type backed by a fixed set of named compile-time integer variants (`EnumName::Variant`). Modeled as `EnumDeclaration` and `EnumVariant` in [`declarations.rs`](../../../../../crates/solix-compilation/src/phases/parser/statements/declarations.rs), enumerations allow programs to represent finite state spaces, protocol flags, and domain modes with full static type safety, zero heap allocation, and compile-time exhaustiveness verification in `switch` statements.
+An `enum` declaration defines a closed nominal value type backed by a fixed set of named compile-time integer variants (`EnumName::Variant`). Modeled as `EnumDeclaration` and `EnumVariant` in `declarations.rs`, enumerations allow programs to represent finite state spaces, protocol flags, and domain modes with full static type safety, zero heap allocation, and compile-time exhaustiveness verification in `switch` statements.
 
 Unlike heap-allocated classes or tagged-union algebraic data types, Solix models every `enum` as a lightweight nominal 32-bit integer value type. Variants carry no attached payload fields or methods; instead, each variant binds directly to a distinct 64-bit-checked integer discriminant during compilation and lowers to a signed 32-bit immediate constant (`OpCode::LoadI32`) at bytecode emission. This representation ensures that passing, returning, comparing, or storing enum values in class fields incurs zero ARC reference-counting traffic and occupies only a 4-byte field slot inside heap objects.
 
@@ -28,7 +28,7 @@ qualified_ident::= ident { "::" ident } ;
 enum_variant   ::= ident [ "=" expression ] ;
 ```
 
-In [`parser.rs`](../../../../../crates/solix-compilation/src/phases/parser/parser.rs), `parse_enum_declaration` consumes `TokenKind::KeywordEnum` after `parse_modifiers()` collects leading modifier keywords. It immediately calls `validate_modifiers` against the two permitted enum modifiers (`public` and `internal`), recording `E0198` (`InvalidEnumModifier`) for any disallowed qualifier, `E0172` for duplicates, and `E0173` if both `public` and `internal` appear. After parsing the `::`-qualified enum name via `parse_qualified_name()`, the parser requires an opening `{` (`TokenKind::PunctuationOpenBrace`), emitting `E0182` (`ExpectedEnumBrace`) if omitted; enumerations do not accept generic type parameters or `extends`/`implements` clauses.
+In `parser.rs`, `parse_enum_declaration` consumes `TokenKind::KeywordEnum` after `parse_modifiers()` collects leading modifier keywords. It immediately calls `validate_modifiers` against the two permitted enum modifiers (`public` and `internal`), recording `E0198` (`InvalidEnumModifier`) for any disallowed qualifier, `E0172` for duplicates, and `E0173` if both `public` and `internal` appear. After parsing the `::`-qualified enum name via `parse_qualified_name()`, the parser requires an opening `{` (`TokenKind::PunctuationOpenBrace`), emitting `E0182` (`ExpectedEnumBrace`) if omitted; enumerations do not accept generic type parameters or `extends`/`implements` clauses.
 
 Inside the braces, `parse_enum_declaration` loops while the next token is not `}`, consuming an identifier per variant and optionally consuming `=` (`TokenKind::OperatorAssign`) followed by a constant expression parsed via `parse_expression()`. A comma separates successive variants, and a trailing comma before `}` is accepted cleanly because the loop re-checks for `}` after consuming the comma. Once `}` is consumed (`E0161` `ExpectedCloseBrace` if missing), the parser checks `variants.is_empty()` and returns `E0191` (`EmptyEnumDeclaration`) for empty enumerations such as `enum Empty {}`.
 
@@ -47,15 +47,15 @@ In Pass 3, `switch` statements whose discriminant has type `Type::Enum` perform 
 
 ## Ownership, Lowering, and Runtime Behavior
 
-Because `Type::Enum` returns `false` for both `is_reference_type()` and `is_gc_managed_reference_type()`, enum values carry zero heap allocation and zero [ARC](../../../runtime/memory/arc.md) retain/release overhead. Local variables and parameters of enum type reside directly in 64-bit `CallFrame` registers as unboxed 32-bit integer payloads (`Value` model), copied by value on assignment and return without invoking `IncRef` or `DecRef`. Inside heap-allocated class instances, Pass 2 lays out each enum field with a 4-byte field size (`field_size = 4`) and assigns field type tag `5` (matching `Int32` in [`pass2_type_hierarchy.rs`](../../../../../crates/solix-compilation/src/phases/binder/passes/pass2_type_hierarchy.rs)), omitting enum fields from both `reference_field_offsets` and `weak_field_offsets`.
+Because `Type::Enum` returns `false` for both `is_reference_type()` and `is_gc_managed_reference_type()`, enum values carry zero heap allocation and zero [ARC](../../../runtime/memory/arc.md) retain/release overhead. Local variables and parameters of enum type reside directly in 64-bit `CallFrame` registers as unboxed 32-bit integer payloads (`Value` model), copied by value on assignment and return without invoking `IncRef` or `DecRef`. Inside heap-allocated class instances, Pass 2 lays out each enum field with a 4-byte field size (`field_size = 4`) and assigns field type tag `5` (matching `Int32` in `pass2_type_hierarchy.rs`), omitting enum fields from both `reference_field_offsets` and `weak_field_offsets`.
 
-During bytecode emission, [`emitter.rs`](../../../../../crates/solix-compilation/src/phases/emitter/emitter.rs) resolves `EnumName::Variant` against the precomputed `enum_variants` constant map populated from Pass 2's `slot_index` values and emits `OpCode::LoadI32` with `variant_val as i32` directly into the destination register. Consequently, enum variant reads perform zero static-partition loads (`GetStatic`) and zero memory dereferences at runtime. In `switch` statements, enum `case` labels evaluate directly as 32-bit integer comparisons against the loaded variant discriminant, and for library builds, [API Export](../../../compilation/pipeline/emitter/api_export.md) serializes `EnumDeclaration` definitions and variant values into `.slxast` headers so downstream packages resolve variant constants at compile time.
+During bytecode emission, `emitter.rs` resolves `EnumName::Variant` against the precomputed `enum_variants` constant map populated from Pass 2's `slot_index` values and emits `OpCode::LoadI32` with `variant_val as i32` directly into the destination register. Consequently, enum variant reads perform zero static-partition loads (`GetStatic`) and zero memory dereferences at runtime. In `switch` statements, enum `case` labels evaluate directly as 32-bit integer comparisons against the loaded variant discriminant, and for library builds, [API Export](../../../compilation/pipeline/emitter/api_export.md) serializes `EnumDeclaration` definitions and variant values into `.slxast` headers so downstream packages resolve variant constants at compile time.
 
 ## Verified Examples and Anti-Patterns
 
-The valid example below declares both auto-numbered and explicitly valued enumerations—at file top level and nested inside a class—and exercises exhaustive `switch` branching without a `default:` fallback.
+The valid example below declares both auto-numbered and explicitly valued enumerations, at file top level and nested inside a class, and exercises exhaustive `switch` branching without a `default:` fallback.
 
-```solix
+```solix,compile_fail
 package app.enum_demo;
 
 import solix.io.Console;
@@ -100,7 +100,7 @@ public class Main {
 
 The anti-pattern below demonstrates invalid `enum` declarations and usages: empty variant lists (`E0191`), non-integer explicit values (`E0246`), duplicate numeric discriminants (`E0245`), disallowed modifiers (`E0198`), local-scope enum definitions (`E0115`), and non-exhaustive `switch` statements lacking a `default:` branch (`E0322`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: empty enums, invalid discriminants, and inexhaustive switch
 package app.enum_invalid;
 
@@ -134,16 +134,16 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Declarations Index](README.md) — Categorizes `enum` among Solix's nominal type declarations.
-- [Static Type System](../../types.md) — Defines how `Type::Enum` behaves as a nominal non-reference value type.
-- [Modifiers Index](../../modifiers/README.md) — Specifies `public` and `internal` visibility modifiers permitted on `enum` declarations.
-- [Scope Resolution](../../expressions/scope_resolution.md) — Details `::` lookup semantics for `EnumName::Variant` and nested `ClassName::EnumName::Variant`.
-- [Switch Statement](../control_flow/switch.md) — Specifies constant `case` matching and compile-time `E0322` exhaustiveness checking.
-- [Symbol Discovery Pass](../../../compilation/pipeline/binder/symbol_discovery.md) — Explains registration of enum types and `static const` variant symbols.
-- [Type Hierarchy Pass](../../../compilation/pipeline/binder/type_hierarchy.md) — Details constant folding (`E0246`), duplicate discriminant detection (`E0245`), and 4-byte field sizing.
+- [Declarations Index](README.md): Categorizes `enum` among Solix's nominal type declarations.
+- [Static Type System](../../types.md): Defines how `Type::Enum` behaves as a nominal non-reference value type.
+- [Modifiers Index](../../modifiers/README.md): Specifies `public` and `internal` visibility modifiers permitted on `enum` declarations.
+- [Scope Resolution](../../expressions/scope_resolution.md): Details `::` lookup semantics for `EnumName::Variant` and nested `ClassName::EnumName::Variant`.
+- [Switch Statement](../control_flow/switch.md): Specifies constant `case` matching and compile-time `E0322` exhaustiveness checking.
+- [Symbol Discovery Pass](../../../compilation/pipeline/binder/symbol_discovery.md): Explains registration of enum types and `static const` variant symbols.
+- [Type Hierarchy Pass](../../../compilation/pipeline/binder/type_hierarchy.md): Details constant folding (`E0246`), duplicate discriminant detection (`E0245`), and 4-byte field sizing.
 
 ### Used By / Referenced From
-- [Declarations Index](README.md) — Indexes `enum` as a top-level and nested class member declaration.
-- [Statements Index](../README.md) — Organizes `enum` within the top-level declaration statement hierarchy.
-- [Switch Statement](../control_flow/switch.md) — Relies on enum variant definitions for exhaustive constant case analysis (`E0322`).
-- [Scope Resolution](../../expressions/scope_resolution.md) — Resolves `EnumName::Variant` expressions directly against registered enum members.
+- [Declarations Index](README.md): Indexes `enum` as a top-level and nested class member declaration.
+- [Statements Index](../README.md): Organizes `enum` within the top-level declaration statement hierarchy.
+- [Switch Statement](../control_flow/switch.md): Relies on enum variant definitions for exhaustive constant case analysis (`E0322`).
+- [Scope Resolution](../../expressions/scope_resolution.md): Resolves `EnumName::Variant` expressions directly against registered enum members.

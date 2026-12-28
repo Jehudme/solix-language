@@ -83,7 +83,7 @@ solix --version
 ```
 
 > [!TIP]
-> See [Installation Guide](docs/guide/01_installation.md) for nightly `dev` builds and offline installation options, then build your first app with [Hello World](docs/guide/03_hello_world.md).
+> See [Installation Guide](docs/guide/01_installation.md) for nightly `dev` builds and offline installation options, then build your first app with [Hello World](docs/guide/02_hello_world.md).
 
 ---
 
@@ -98,7 +98,7 @@ solix --version
 | `solix test` | Run project `test_*` suites | [test](docs/spec/toolchain/commands/test.md) |
 | `solix wiki` | Open the bundled offline HTML docs portal | [wiki](docs/spec/toolchain/commands/wiki.md) |
 
-See [CLI Overview Guide](docs/guide/02_cli_overview.md) for everyday CLI workflows or inspect all 19 commands in [CLI Commands Spec](docs/spec/toolchain/commands/README.md).
+See [CLI Overview Guide](docs/guide/03_cli_overview.md) for everyday CLI workflows or inspect all 19 commands in [CLI Commands Spec](docs/spec/toolchain/commands/README.md).
 
 ---
 

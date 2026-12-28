@@ -4,7 +4,7 @@
 
 use crate::cli::BuildArgs;
 use crate::commands::build::execute_build;
-use crate::commands::pkg::install_package_artifact_with_options;
+use crate::commands::pkg::{install_package_artifact_with_options, validate_safe_store_segment};
 use crate::process::create_process_command;
 use crate::registry::PackageRecord;
 use anyhow::{Context, Result, bail};
@@ -109,14 +109,61 @@ fn github_api_base_url() -> String {
     "https://api.github.com".to_string()
 }
 
+fn file_url_to_path(url: &str) -> Option<PathBuf> {
+    let raw = url.strip_prefix("file://")?;
+    let decoded = percent_decode_path(raw);
+    let normalized =
+        if cfg!(windows) && decoded.starts_with('/') && decoded.as_bytes().get(2) == Some(&b':') {
+            &decoded[1..]
+        } else {
+            decoded.as_str()
+        };
+    Some(PathBuf::from(normalized))
+}
+
+fn percent_decode_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%'
+            && idx + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (hex_val(bytes[idx + 1]), hex_val(bytes[idx + 2]))
+        {
+            out.push((high << 4) | low);
+            idx += 3;
+            continue;
+        }
+        out.push(bytes[idx]);
+        idx += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn download_url_bytes(url: &str) -> Result<Vec<u8>> {
-    if let Some(local_path) = url.strip_prefix("file://") {
-        let path = Path::new(local_path);
-        return fs::read(path)
+    if let Some(path) = file_url_to_path(url) {
+        return fs::read(&path)
             .with_context(|| format!("Failed to read local mock URL '{}'", path.display()));
     }
     let mut cmd = create_process_command(Path::new("curl"));
-    cmd.args(["-fsSL", url]);
+    cmd.arg("-fsSL")
+        .arg("--proto")
+        .arg("=https,http")
+        .arg("--proto-redir")
+        .arg("=https,http")
+        .arg("--max-filesize")
+        .arg("16777216")
+        .arg("--")
+        .arg(url);
     let output = cmd
         .output()
         .with_context(|| format!("Failed to invoke curl for '{url}'"))?;
@@ -131,9 +178,8 @@ fn download_url_to_file(url: &str, dest_path: &Path) -> Result<()> {
     if let Some(parent) = dest_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    if let Some(local_path) = url.strip_prefix("file://") {
-        let src = Path::new(local_path);
-        fs::copy(src, dest_path).with_context(|| {
+    if let Some(src) = file_url_to_path(url) {
+        fs::copy(&src, dest_path).with_context(|| {
             format!(
                 "Failed to copy local mock asset '{}' to '{}'",
                 src.display(),
@@ -143,7 +189,17 @@ fn download_url_to_file(url: &str, dest_path: &Path) -> Result<()> {
         return Ok(());
     }
     let mut cmd = create_process_command(Path::new("curl"));
-    cmd.arg("-fsSL").arg("-o").arg(dest_path).arg(url);
+    cmd.arg("-fsSL")
+        .arg("--proto")
+        .arg("=https,http")
+        .arg("--proto-redir")
+        .arg("=https,http")
+        .arg("--max-filesize")
+        .arg("268435456")
+        .arg("-o")
+        .arg(dest_path)
+        .arg("--")
+        .arg(url);
     let output = cmd
         .output()
         .with_context(|| format!("Failed to invoke curl for '{url}'"))?;
@@ -263,7 +319,7 @@ fn find_extracted_project_root(extract_dir: &Path) -> Result<PathBuf> {
     for entry in fs::read_dir(extract_dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.is_dir() {
+        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_dir()) {
             subdirs.push(path);
         }
     }
@@ -292,9 +348,14 @@ pub fn install_from_github(
     force: bool,
     pkg_dir: Option<&Path>,
 ) -> Result<PackageRecord> {
+    validate_safe_store_segment(owner, "owner")?;
+    validate_safe_store_segment(repo, "repo")?;
     let version = resolve_github_version(owner, repo, version_req)?;
     let base_url = github_base_url();
     let pkg_hint = expected_package_name.unwrap_or(repo);
+    validate_safe_store_segment(pkg_hint, "package")?;
+    validate_safe_store_segment(profile, "profile")?;
+    validate_safe_store_segment(&version, "version")?;
 
     println!("  [github] Resolving {owner}/{repo}@{version} (profile: {profile})...");
 
@@ -332,8 +393,29 @@ pub fn install_from_github(
     let src_cache_dir = resolve_src_cache_dir(pkg_dir);
     let tarball_path = src_cache_dir.join(format!("{owner}_{repo}-{version}.tar.gz"));
     if !tarball_path.exists() || force {
-        download_url_to_file(&tarball_url, &tarball_path).with_context(|| {
+        if let Some(parent) = tarball_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let temp_tarball_guard = tempfile::Builder::new()
+            .prefix(&format!(".{owner}_{repo}-{version}."))
+            .suffix(".tar.gz.part")
+            .tempfile_in(&src_cache_dir)
+            .with_context(|| {
+                format!(
+                    "Failed to create staging file inside '{}'",
+                    src_cache_dir.display()
+                )
+            })?;
+        let temp_tarball = temp_tarball_guard.path().to_path_buf();
+        download_url_to_file(&tarball_url, &temp_tarball).with_context(|| {
             format!("Failed to download GitHub source tarball from '{tarball_url}'")
+        })?;
+        temp_tarball_guard.persist(&tarball_path).map_err(|err| {
+            anyhow::anyhow!(
+                "Failed to atomically move downloaded tarball to '{}': {}",
+                tarball_path.display(),
+                err.error
+            )
         })?;
     }
 
@@ -388,6 +470,10 @@ pub fn install_from_github(
         no_embed_ast: false,
         strip_dead_code: false,
         no_strip_dead_code: false,
+        docs: false,
+        no_docs: false,
+        thread_mode: None,
+        heap_size: None,
         disasm: false,
         log_level: None,
         log_file: None,

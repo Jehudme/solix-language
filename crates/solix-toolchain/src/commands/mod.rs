@@ -15,6 +15,7 @@ pub mod new;
 pub mod pkg;
 pub mod run;
 pub mod wiki;
+pub mod wiki_pkg;
 pub mod workflow;
 
 pub use build::{

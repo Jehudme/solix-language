@@ -84,7 +84,8 @@ impl PackageResolver for InstalledPackageResolver {
         import_span: SourceSpan,
     ) -> Result<Option<SolvedPackage>, Vec<CompilationDiagnostic>> {
         let result = if let Some(req) = self.overrides.get(package_name) {
-            self.solver.resolve_compatible(&req.name, req.version)
+            self.solver
+                .resolve_constraint(&req.name, req.version, req.constraint_kind)
         } else {
             self.solver.resolve_latest(package_name)
         };

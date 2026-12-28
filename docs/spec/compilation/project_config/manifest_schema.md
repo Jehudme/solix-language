@@ -39,7 +39,7 @@ The `supported_platforms:` root key stores a list of verified platform identifie
 
 ## Profile-Scoped Hooks, Dependencies, and Natives
 
-Each entry under `profiles.<name>` deserializes into `ProfileConfig` (`#[serde(deny_unknown_fields)]`). Alongside compilation flags (`entrypoint`, `kind`, `embed_ast`, `strip_dead_code`, `optimization_level` aliased as `opt_level`, `inline_threshold`, `debug_symbols`, `static`, `emit_disassembly`, `jit_mode`, `verify_checksum`, `flags`, `log_level`, `log_output` aliased as `log_file`, `log_format`, `deny_warnings`, `sources`, and `platforms`), a profile declares lifecycle hooks, Solix package dependencies, and native subprojects.
+Each entry under `profiles.<name>` deserializes into `ProfileConfig` (`#[serde(deny_unknown_fields)]`). Alongside compilation flags (`entrypoint`, `kind`, `embed_ast`, `strip_dead_code`, `docs`, `optimization_level` aliased as `opt_level`, `inline_threshold`, `debug_symbols`, `static`, `emit_disassembly`, `jit_mode`, `thread_mode`, `heap_size`, `verify_checksum`, `flags`, `log_level`, `log_output` aliased as `log_file`, `log_format`, `deny_warnings`, `sources`, and `platforms`), a profile declares lifecycle hooks, Solix package dependencies, and native subprojects. `profiles.<name>.docs` defaults to `false` across all baseline profiles (project templates emitted by `solix new` / `solix init` enable `docs: true` on `release` and `docs: false` on `debug` and `test`). `profiles.<name>.thread_mode` (`"os"` or `"fiber"`, default `"os"`) stamps the preferred guest `new Thread()` execution mode into emitted `.slxb` headers (`FLAG_THREAD_MODE_FIBER`). When running multiple packages without an explicit runtime override, `Fiber` takes precedence over `Os`. `profiles.<name>.heap_size` (e.g. `"64MB"`, `"256MB"`, `"1GB"`) stamps the recommended dynamic heap size hint into emitted SLXB 1.6+ headers; `solix run --heap-size` always overrides it, and when running multiple packages without an override the largest value wins.
 
 Compilation flags listed in `profiles.<name>.flags:` (`Vec<String>`) activate [`@Conditional`](../../language/attributes/builtins.md) declarations and can be extended via repeatable `-D` / `--flag <NAME>` CLI options; Solix also automatically injects `__<PROFILE>_PROFILE` (for example `__DEBUG_PROFILE` or `__RELEASE_PROFILE`). Setting `log_format` to `text` or `json` writes the structured compilation log alongside console output when `log_output` / `log_file` is configured.
 
@@ -51,35 +51,81 @@ Native CMake or Cargo subprojects are declared under `profiles.<name>.natives:` 
 
 ## Canonical Manifest Example
 
+The example below includes every supported manifest field across `ProjectManifest`, `ProjectConfiguration`, `ProfileConfig`, `DependencySpec`, and `NativeTargetConfig`:
+
 ```yaml
+manifest_version: 1
+
 configuration:
   name: my_app
   version: "0.1.0"
   description: "Sample Solix project"
   license: "Apache-2.0"
   authors: ["Solix Contributor"]
+  docs: "docs" # bool (true/false) or relative docs directory path
+  # entrypoint: "Main::main" # legacy; prefer profiles.<name>.entrypoint
 
 vars:
   opt_default: 3
+  common_sources: &common_sources ["src"]
 
 profiles:
   release:
-    kind: executable
     entrypoint: "Main::main"
-    optimization_level: *opt_default
-    sources: ["src"]
+    kind: executable # executable | library
+    embed_ast: false
+    strip_dead_code: true
+    docs: false
+    optimization_level: *opt_default # 0..=3 (alias: opt_level)
+    inline_threshold: 16
+    debug_symbols: false
+    static: true
+    emit_disassembly: false
+    jit_mode: tiered # off | tiered | eager
+    thread_mode: os # os | fiber (multi-package merge prefers fiber)
+    heap_size: "64MB" # e.g. 32MB, 64MB, 1GB (multi-package merge uses max; overridden by --heap-size)
+    verify_checksum: false
+    log_level: warn # off | error | warn | info | debug | trace
+    log_output: "build/release.log" # alias: log_file
+    log_format: text # text | json
+    deny_warnings: false
+    flags: ["RELEASE_FAST"]
+    sources: *common_sources
     platforms: ["universal"]
     pre_compile: []
     post_compile: []
+    dynamic_libraries: []
+    libraries: []
     dependencies:
-      solixlib: { version: "^3.3.0", profile: "release", visibility: "private" }
+      solixlib:
+        version: "^3.3.0"
+        profile: "release"
+        visibility: "private" # private | public
+      local_helper:
+        version: "*"
+        path: "../local_helper"
+        profile: "release"
+        visibility: "public"
+      github_pkg:
+        version: "4.0.2"
+        github: "Jehudme/solix-standart"
+        profile: "release"
+        visibility: "private"
     natives:
       audio_bridge:
         path: "natives/audio_bridge"
+        profile: "release"
         platforms: ["linux", "macos", "windows"]
+        flags: []
+        strategy: "docker" # host | zigbuild | docker | container
         docker: true
+        docker_image: "ghcr.io/example/solix-builder:latest"
 
+supported_platforms: ["linux", "macos", "windows"]
+dynamic_libraries: []
 native_library_checksums: {}
+x-custom:
+  owner: "platform-team"
 ```
 
 ---
@@ -87,15 +133,15 @@ native_library_checksums: {}
 ## References
 
 ### Uses / Redirects To
-- [Project Config Index](README.md) — Parent category overview organizing manifest schema, profiles, target kinds, presets, visibility, and manifest diagnostics.
-- [Self-Contained Build Profiles](profiles.md) — Details how `ProfileConfig` entries resolve into independent `ResolvedProfile` instances without inheritance.
-- [Manifest Validation Errors (`E0401`–`E0405`)](manifest_errors.md) — Documents every diagnostic emitted by `ProjectManifest` parsing and root-field validation.
-- [Compilation Options](../inputs/compilation_options.md) — Specifies the programmatic compiler input struct populated from a resolved manifest profile.
-- [Project Builder](../bundling/project_builder.md) — Documents how `solix build` executes `pre_compile:`, `natives:`, Solix compilation, and `post_compile:` hooks.
+- [Project Config Index](README.md): Parent category overview organizing manifest schema, profiles, target kinds, presets, visibility, and manifest diagnostics.
+- [Self-Contained Build Profiles](profiles.md): Details how `ProfileConfig` entries resolve into independent `ResolvedProfile` instances without inheritance.
+- [Manifest Validation Errors (`E0401`–`E0406`)](manifest_errors.md): Documents every diagnostic emitted by `ProjectManifest` parsing and root-field validation.
+- [Compilation Options](../inputs/compilation_options.md): Specifies the programmatic compiler input struct populated from a resolved manifest profile.
+- [Project Builder](../bundling/project_builder.md): Documents how `solix build` executes `pre_compile:`, `natives:`, Solix compilation, and `post_compile:` hooks.
 
 ### Used By / Referenced From
-- [Project Config Index](README.md) — Parent configuration category indexing this schema specification.
-- [Toolchain Add Command](../../toolchain/commands/add.md) — Modifies `profiles.<name>.dependencies` in `manifest.yaml` when adding packages.
-- [Toolchain Check Command](../../toolchain/commands/check.md) — Parses and validates `manifest.yaml` profiles prior to semantic checking.
-- [Toolchain Compile Command](../../toolchain/commands/compile.md) — Resolves `profiles.<name>` settings from `manifest.yaml` for standalone compilation.
-- [Toolchain Build Command](../../toolchain/commands/build.md) — Reads `configuration:`, `profiles:`, `natives:`, and `native_library_checksums:` to assemble `.slxp` packages.
+- [Project Config Index](README.md): Parent configuration category indexing this schema specification.
+- [Toolchain Add Command](../../toolchain/commands/add.md): Modifies `profiles.<name>.dependencies` in `manifest.yaml` when adding packages.
+- [Toolchain Check Command](../../toolchain/commands/check.md): Parses and validates `manifest.yaml` profiles prior to semantic checking.
+- [Toolchain Compile Command](../../toolchain/commands/compile.md): Resolves `profiles.<name>` settings from `manifest.yaml` for standalone compilation.
+- [Toolchain Build Command](../../toolchain/commands/build.md): Reads `configuration:`, `profiles:`, `natives:`, and `native_library_checksums:` to assemble `.slxp` packages.

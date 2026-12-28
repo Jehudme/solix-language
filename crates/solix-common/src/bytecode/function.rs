@@ -44,6 +44,49 @@ impl JitMode {
     }
 }
 
+/// Execution mode for VM threads and host script entries.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThreadMode {
+    /// Real OS-backed threads (`std::thread::spawn`).
+    #[default]
+    Os = 0,
+    /// Cooperative/preemptive stackful fibers (`corosensei`) multiplexed on a single OS thread.
+    Fiber = 1,
+}
+
+impl ThreadMode {
+    /// Converts a serialized 1-byte tag into a [`ThreadMode`].
+    #[must_use]
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Os),
+            1 => Some(Self::Fiber),
+            _ => None,
+        }
+    }
+
+    /// Parses a case-insensitive CLI or manifest thread mode string (`"os"`, `"fiber"`).
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "os" => Some(Self::Os),
+            "fiber" => Some(Self::Fiber),
+            _ => None,
+        }
+    }
+
+    /// Returns the canonical lowercase name (`"os"` or `"fiber"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Os => "os",
+            Self::Fiber => "fiber",
+        }
+    }
+}
+
 /// Zero-cost exception handler table entry defining PC ranges and catch/finally targets.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ExceptionHandlerEntry {

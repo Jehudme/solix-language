@@ -106,11 +106,11 @@ Bits `26..28` of `tag_and_ref` store the 2-bit `GcColor` state used by the [Sync
 ## References
 
 ### Uses / Redirects To
-- [Virtual Heap (`VirtualHeap`)](virtual_heap.md) — Reads and writes `BlockHeader` bytes immediately preceding every dynamic payload address.
-- [Deterministic Automatic Reference Counting (ARC)](arc.md) — Uses `ref_count`, `MAX_REF_COUNT`, and `BlockTag::ObjectPod` to drive immediate destruction and POD fast paths.
-- [Synchronous Bacon-Rajan Cycle Collector](cycle_collector.md) — Mutates `GcColor` bits (`Black`, `Gray`, `White`, `Purple`) and calls `can_contain_references` during trial deletion.
-- [Runtime Traps](../errors/runtime_traps.md) — Documents `TypeMismatch` on reference-count overflow and `NullReferenceAccess` on freed `BlockTag::Raw` blocks.
+- [Virtual Heap (`VirtualHeap`)](virtual_heap.md): Reads and writes `BlockHeader` bytes immediately preceding every dynamic payload address.
+- [Deterministic Automatic Reference Counting (ARC)](arc.md): Uses `ref_count`, `MAX_REF_COUNT`, and `BlockTag::ObjectPod` to drive immediate destruction and POD fast paths.
+- [Synchronous Bacon-Rajan Cycle Collector](cycle_collector.md): Mutates `GcColor` bits (`Black`, `Gray`, `White`, `Purple`) and calls `can_contain_references` during trial deletion.
+- [Runtime Traps](../errors/runtime_traps.md): Documents `TypeMismatch` on reference-count overflow and `NullReferenceAccess` on freed `BlockTag::Raw` blocks.
 
 ### Used By / Referenced From
-- [Memory & ARC Management Index](README.md) — Summarizes `BlockHeader` alignment and metadata tagging across the memory subsystem.
-- [Objects & Vtables](../execution/objects_and_vtables.md) — Details the internal field layout of `BlockTag::Object` payloads following the 8-byte `BlockHeader`.
+- [Memory & ARC Management Index](README.md): Summarizes `BlockHeader` alignment and metadata tagging across the memory subsystem.
+- [Objects & Vtables](../execution/objects_and_vtables.md): Details the internal field layout of `BlockTag::Object` payloads following the 8-byte `BlockHeader`.

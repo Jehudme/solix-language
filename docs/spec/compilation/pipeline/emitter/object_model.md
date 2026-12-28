@@ -25,7 +25,7 @@ For runtime reflection, debugging, and cycle-collector traversal, `compile_class
 
 ## Object Allocation, Constructor Chaining & Weak Fields
 
-When lowering `Expression::NewInstance` in `emitter.rs`, the emitter checks whether a local `ClassLayout` exists with `!layout.is_extern` and both the vtable ID and instance size fit their 16-bit `AllocObject` operands. If so, it emits `OpCode::AllocObject` (`Format A`) with the exact operands. Otherwise—including local classes larger than `65,535` bytes—it mangles the class symbol via [External Mangler](external_mangler.md), interns the string in [ConstantPoolBuilder](constant_pool.md), and emits `OpCode::AllocObjectExtern` (`Format B`) so runtime metadata supplies the full-width size.
+When lowering `Expression::NewInstance` in `emitter.rs`, the emitter checks whether a local `ClassLayout` exists with `!layout.is_extern` and both the vtable ID and instance size fit their 16-bit `AllocObject` operands. If so, it emits `OpCode::AllocObject` (`Format A`) with the exact operands. Otherwise, including local classes larger than `65,535` bytes, it mangles the class symbol via [External Mangler](external_mangler.md), interns the string in [ConstantPoolBuilder](constant_pool.md), and emits `OpCode::AllocObjectExtern` (`Format B`) so runtime metadata supplies the full-width size.
 
 Immediately after allocation, the emitter reserves a contiguous argument window of size `1 + arguments.len()` via [RegisterAllocator](register_allocator.md), moves the newly allocated object pointer `dst` into `arg_base` (slot `0`, representing `this`), and evaluates each constructor argument directly into `arg_base + 1 + index` before invoking the constructor. Both synthesized default constructors and explicit user-defined constructors chain to the base constructor (`: super(...)` or implicit zero-arg `super()`), then execute all non-static inline instance field initializers via `emit_instance_field_initializers` before running the constructor body.
 
@@ -44,14 +44,14 @@ Method calls on object receivers resolve through `direct_method_targets` and `re
 ## References
 
 ### Uses / Redirects To
-- [Emitter Index](README.md) — Places object model emission within the bytecode emitter subsystem.
-- [Bytecode Emitter Driver](bytecode_emitter.md) — Invokes `compile_class_layout` during `emit_context` and lowers `NewInstance`, `ArrayCreation`, `TupleCreation`, and method calls.
-- [Register Allocator](register_allocator.md) — Provides contiguous call windows for constructor and method invocations.
-- [Constant Pool](constant_pool.md) — Interns mangled external class symbols for `AllocObjectExtern`.
-- [External Mangler](external_mangler.md) — Produces content-addressed `<pkg>#<sha256_16>::<Class>` names for external classes.
-- [Static Linker](static_linker.md) — Rewrites and compacts `AllocObject`, `AllocArray`, and `CallInterface` IDs when merging static dependencies.
-- [Runtime Objects & VTables](../../../runtime/execution/objects_and_vtables.md) — Defines the runtime memory layout and dispatch mechanics for `CompiledClass`.
+- [Emitter Index](README.md): Places object model emission within the bytecode emitter subsystem.
+- [Bytecode Emitter Driver](bytecode_emitter.md): Invokes `compile_class_layout` during `emit_context` and lowers `NewInstance`, `ArrayCreation`, `TupleCreation`, and method calls.
+- [Register Allocator](register_allocator.md): Provides contiguous call windows for constructor and method invocations.
+- [Constant Pool](constant_pool.md): Interns mangled external class symbols for `AllocObjectExtern`.
+- [External Mangler](external_mangler.md): Produces content-addressed `<pkg>#<sha256_16>::<Class>` names for external classes.
+- [Static Linker](static_linker.md): Rewrites and compacts `AllocObject`, `AllocArray`, and `CallInterface` IDs when merging static dependencies.
+- [Runtime Objects & VTables](../../../runtime/execution/objects_and_vtables.md): Defines the runtime memory layout and dispatch mechanics for `CompiledClass`.
 
 ### Used By / Referenced From
-- [Emitter Index](README.md) — Indexes this specification as the object model lowering module.
-- [Bytecode Emitter Driver](bytecode_emitter.md) — Delegates `ClassLayout` translation to `compile_class_layout`.
+- [Emitter Index](README.md): Indexes this specification as the object model lowering module.
+- [Bytecode Emitter Driver](bytecode_emitter.md): Delegates `ClassLayout` translation to `compile_class_layout`.

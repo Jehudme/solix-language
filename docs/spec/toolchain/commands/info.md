@@ -1,4 +1,4 @@
-# `solix info` — Container, Disassembly & API Inspection
+# `solix info`
 
 | Field | Value |
 | :--- | :--- |
@@ -100,14 +100,14 @@ Info written to app.slxasm
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Lists `solix info` alongside peer CLI subcommands in the toolchain command catalog.
-- [CLI Dispatcher](../cli/dispatcher.md) — Defines global CLI routing, `--version`, and clap argument parsing for `InfoArgs`.
-- [Package Registry](../store/registry.md) — Governs `registry.json` lookup when `<TARGET>` is given as an installed package name.
-- [Package Cache](../store/package_cache.md) — Defines the SHA-256-verified extraction cache under `~/.solix/cache/` reported in archive cache status.
-- [`.slxb` Bytecode Container Format](../../compilation/outputs/slxb_format.md) — Specifies the binary header, sections, and `ExportManifest` decoded by `solix info`.
-- [`.slxasm` Disassembly](../../compilation/outputs/slxasm_disassembly.md) — Specifies the human-readable bytecode disassembly syntax emitted by `--disasm`.
-- [`SLXAST01` Metadata](../../compilation/outputs/slxast_metadata.md) — Specifies the embedded export AST and API manifest format rendered by `--api`.
+- [Commands Index](README.md): Lists `solix info` alongside peer CLI subcommands in the toolchain command catalog.
+- [CLI Dispatcher](../cli/dispatcher.md): Defines global CLI routing, `--version`, and clap argument parsing for `InfoArgs`.
+- [Package Registry](../store/registry.md): Governs `registry.json` lookup when `<TARGET>` is given as an installed package name.
+- [Package Cache](../store/package_cache.md): Defines the SHA-256-verified extraction cache under `~/.solix/cache/` reported in archive cache status.
+- [`.slxb` Bytecode Container Format](../../compilation/outputs/slxb_format.md): Specifies the binary header, sections, and `ExportManifest` decoded by `solix info`.
+- [`.slxasm` Disassembly](../../compilation/outputs/slxasm_disassembly.md): Specifies the human-readable bytecode disassembly syntax emitted by `--disasm`.
+- [`SLXAST01` Metadata](../../compilation/outputs/slxast_metadata.md): Specifies the embedded export AST and API manifest format rendered by `--api`.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Indexes `solix info` as the primary artifact and package inspection command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introduces `solix info` in the user-facing CLI walkthrough.
+- [Commands Index](README.md): Indexes `solix info` as the primary artifact and package inspection command.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md): Introduces `solix info` in the user-facing CLI walkthrough.

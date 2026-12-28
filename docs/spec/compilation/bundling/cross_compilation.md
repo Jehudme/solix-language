@@ -105,12 +105,12 @@ In the Python build engine (`crates/solix-toolchain/assets/scripts/solix_build.p
 ## References
 
 ### Uses / Redirects To
-- [Bundling Index](README.md) — Parent bundling category overview indexing cross-compilation and packaging contracts.
-- [Project Builder (`solix build` Phase 0–6 Orchestrator)](project_builder.md) — Invokes Phase 0 Docker verification and drives per-triple native compilation in Phase 2.
-- [Native Cargo (`solix-ffi`) & CMake (`solix::ffi`) Auto-Detection](native_builders.md) — Consumes resolved target triples, `Cross.toml` configs, and Docker/OSXCross images during Cargo and CMake builds.
-- [`.slxp` Package Container Format](slxp_container.md) — Stores cross-compiled shared libraries under `bin/<target_triple>/` and records `supported_platforms`.
-- [Manifest Schema](../project_config/manifest_schema.md) — Defines `platforms` and `natives.<name>.docker_image` fields in `manifest.yaml`.
+- [Bundling Index](README.md): Parent bundling category overview indexing cross-compilation and packaging contracts.
+- [Project Builder (`solix build` Phase 0–6 Orchestrator)](project_builder.md): Invokes Phase 0 Docker verification and drives per-triple native compilation in Phase 2.
+- [Native Cargo (`solix-ffi`) & CMake (`solix::ffi`) Auto-Detection](native_builders.md): Consumes resolved target triples, `Cross.toml` configs, and Docker/OSXCross images during Cargo and CMake builds.
+- [`.slxp` Package Container Format](slxp_container.md): Stores cross-compiled shared libraries under `bin/<target_triple>/` and records `supported_platforms`.
+- [Manifest Schema](../project_config/manifest_schema.md): Defines `platforms` and `natives.<name>.docker_image` fields in `manifest.yaml`.
 
 ### Used By / Referenced From
-- [Bundling Index](README.md) — Lists this specification as the normative platform expansion and container matrix contract.
-- [Toolchain Build Command](../../toolchain/commands/build.md) — References this specification for `--platform`, `--target`, and Docker container execution behavior.
+- [Bundling Index](README.md): Lists this specification as the normative platform expansion and container matrix contract.
+- [Toolchain Build Command](../../toolchain/commands/build.md): References this specification for `--platform`, `--target`, and Docker container execution behavior.

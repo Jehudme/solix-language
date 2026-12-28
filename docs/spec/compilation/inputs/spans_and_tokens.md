@@ -50,18 +50,18 @@ pub struct Token {
 
 `TokenKind` partitions every terminal symbol in the Solix grammar into six categories. Special and unknown sentinels cover `Eof` and `Unknown`. Literals and identifiers cover `Identifier`, `Number`, `String`, and `Char`. The 14 primitive type keywords cover `void`, `bool`, `int8`, `int16`, `int32`, `int64`, `uint8`, `uint16`, `uint32`, `uint64`, `float32`, `float64`, `char`, and `tuple`. The 44 language keywords cover control flow (`if`, `else`, `for`, `while`, `do`, `return`, `break`, `continue`, `switch`, `case`, `default`), exception handling (`try`, `catch`, `finally`, `throw`), declarations and modifiers (`const`, `class`, `enum`, `final`, `static`, `inline`, `alias`, `import`, `public`, `native`, `protected`, `private`, `internal`, `package`, `operator`, `extends`, `virtual`, `override`, `weak`, `abstract`, `interface`, `implements`, `extern`), and built-in expressions or statements (`new`, `super`, `instanceof`, `sizeof`, `assert`, `exit`). Operators cover arithmetic, compound assignment, increment/decrement, relational, logical, bitwise, shift, ternary `?`, and lambda `=>`. Punctuation covers `;`, `,`, `.`, `:`, `::`, parentheses, braces, brackets, `[]`, `&`, and `...`. Comments cover `CommentSingleLine` (`//`) and `CommentMultiLine` (`/* */`).
 
-`TokenKind` provides `const fn` category predicates—`is_keyword`, `is_primitive`, `is_operator`, `is_punctuation`, and `is_comment`—where `is_keyword` returns `true` for both primitive types and language keywords. `as_static_str` and `Display` return the canonical textual representation for every variant (such as `"<EOF>"`, `"int32"`, `"=>"`, or `"::"`).
+`TokenKind` provides `const fn` category predicates, `is_keyword`, `is_primitive`, `is_operator`, `is_punctuation`, and `is_comment`, where `is_keyword` returns `true` for both primitive types and language keywords. `as_static_str` and `Display` return the canonical textual representation for every variant (such as `"<EOF>"`, `"int32"`, `"=>"`, or `"::"`).
 
 ---
 
 ## References
 
 ### Uses / Redirects To
-- [Inputs Index](README.md) — Parent category overview indexing all compiler input and context contracts.
-- [Source File Mapping & Diagnostics Origin](source_mapping.md) — Explains how `Span.id` resolves to `CompilationContext::sources` and how external AST spans are remapped.
-- [Pipeline Index](../pipeline/README.md) — Documents `LexerPhase` and `ParserPhase` that produce and consume `Vec<Token>`.
+- [Inputs Index](README.md): Parent category overview indexing all compiler input and context contracts.
+- [Source File Mapping & Diagnostics Origin](source_mapping.md): Explains how `Span.id` resolves to `CompilationContext::sources` and how external AST spans are remapped.
+- [Pipeline Index](../pipeline/README.md): Documents `LexerPhase` and `ParserPhase` that produce and consume `Vec<Token>`.
 
 ### Used By / Referenced From
-- [Inputs Index](README.md) — Indexes this specification as the normative reference for `Span`, `Token`, and `TokenKind`.
-- [Toolchain Check Command](../../toolchain/commands/check.md) — Reports diagnostics anchored by `Span` coordinates during semantic checks.
-- [Toolchain Compile Command](../../toolchain/commands/compile.md) — Emits source maps derived from `Span` coordinates when `debug_symbols` is enabled.
+- [Inputs Index](README.md): Indexes this specification as the normative reference for `Span`, `Token`, and `TokenKind`.
+- [Toolchain Check Command](../../toolchain/commands/check.md): Reports diagnostics anchored by `Span` coordinates during semantic checks.
+- [Toolchain Compile Command](../../toolchain/commands/compile.md): Emits source maps derived from `Span` coordinates when `debug_symbols` is enabled.

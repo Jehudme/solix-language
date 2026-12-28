@@ -73,30 +73,30 @@ Solix evaluates expression operators across `15` precedence tiers ordered below 
 ## References
 
 ### Uses / Redirects To
-- [Literal Expressions](literal.md) — Numeric, `string`, `char`, `bool`, and `null` constant parsing, contextual narrowing, and default typing.
-- [Identifier Expression](identifier.md) — Unqualified symbol resolution and definite assignment checks.
-- [Unary Expressions](unary.md) — Prefix and postfix unary operator precedence, numeric boundary rules, and mutation contracts.
-- [Binary Expressions](binary.md) — Precedence-ordered arithmetic, bitwise, comparison, and short-circuit logical operations.
-- [Assignment Expressions](assignment.md) — Right-associative simple and compound assignments with mutability and ARC rules.
-- [Ternary Conditional Expression](ternary.md) — Short-circuit conditional evaluation and branch type reconciliation.
-- [Explicit Cast Expression](cast.md) — Scalar conversion and runtime-checked reference downcasting semantics.
-- [Instanceof Expression](instanceof.md) — Dynamic nominal subtyping predicate semantics.
-- [Sizeof Expression](sizeof.md) — Compile-time byte-size evaluation for Solix types.
-- [Default Value Expression](default.md) — Canonical zero and `null` default value synthesis.
-- [Function & Method Call Expression](call.md) — Overload resolution, generic call instantiation, virtual dispatch, and callable invocation.
-- [Instance Member Access (`.`)](member_access.md) — Instance field, `.length`, tuple slot, and method lookup semantics.
-- [Static Scope Resolution (`::`)](scope_resolution.md) — Namespace, static member, `const` field, and enum variant resolution.
-- [Object Instantiation (`new Class(args)`)](instantiation.md) — Heap allocation, reference-count initialization, and constructor dispatch.
-- [`this` Receiver Expression](this.md) — Active instance receiver binding in constructors, destructors, instance methods, and operators.
-- [`super` Base Class Reference](super.md) — Superclass constructor chaining and non-virtual base method dispatch.
-- [Array Creation Expression (`new Type[len]`)](array_creation.md) — Dynamic heap array allocation and length validation.
-- [Array Literal Expression (`[first, second, third]`)](array_literal.md) — Inline homogeneous array allocation and element inference.
-- [Array & String Indexing (`array[index]`)](array_access.md) — Indexed element read/write access across arrays, tuples, and strings.
-- [Function Pointer Expression](function_pointer.md) — Uncaptured callable pointer typing and structural variance.
-- [Lambda & Closure Expression](lambda.md) — Explicit-capture closure syntax, type inference, and lifetime rules.
-- [Static Type System](../types.md) — Defines expression result typing, implicit widening, and assignability contracts.
+- [Literal Expressions](literal.md): Numeric, `string`, `char`, `bool`, and `null` constant parsing, contextual narrowing, and default typing.
+- [Identifier Expression](identifier.md): Unqualified symbol resolution and definite assignment checks.
+- [Unary Expressions](unary.md): Prefix and postfix unary operator precedence, numeric boundary rules, and mutation contracts.
+- [Binary Expressions](binary.md): Precedence-ordered arithmetic, bitwise, comparison, and short-circuit logical operations.
+- [Assignment Expressions](assignment.md): Right-associative simple and compound assignments with mutability and ARC rules.
+- [Ternary Conditional Expression](ternary.md): Short-circuit conditional evaluation and branch type reconciliation.
+- [Explicit Cast Expression](cast.md): Scalar conversion and runtime-checked reference downcasting semantics.
+- [Instanceof Expression](instanceof.md): Dynamic nominal subtyping predicate semantics.
+- [Sizeof Expression](sizeof.md): Compile-time byte-size evaluation for Solix types.
+- [Default Value Expression](default.md): Canonical zero and `null` default value synthesis.
+- [Function & Method Call Expression](call.md): Overload resolution, generic call instantiation, virtual dispatch, and callable invocation.
+- [Instance Member Access (`.`)](member_access.md): Instance field, `.length`, tuple slot, and method lookup semantics.
+- [Static Scope Resolution (`::`)](scope_resolution.md): Namespace, static member, `const` field, and enum variant resolution.
+- [Object Instantiation (`new Class(args)`)](instantiation.md): Heap allocation, reference-count initialization, and constructor dispatch.
+- [`this` Receiver Expression](this.md): Active instance receiver binding in constructors, destructors, instance methods, and operators.
+- [`super` Base Class Reference](super.md): Superclass constructor chaining and non-virtual base method dispatch.
+- [Array Creation Expression (`new Type[len]`)](array_creation.md) - Dynamic heap array allocation and length validation.
+- [Array Literal Expression (`[first, second, third]`)](array_literal.md) - Inline homogeneous array allocation and element inference.
+- [Array & String Indexing (`array[index]`)](array_access.md) - Indexed element read/write access across arrays, tuples, and strings.
+- [Function Pointer Expression](function_pointer.md): Uncaptured callable pointer typing and structural variance.
+- [Lambda & Closure Expression](lambda.md): Explicit-capture closure syntax, type inference, and lifetime rules.
+- [Static Type System](../types.md): Defines expression result typing, implicit widening, and assignability contracts.
 
 ### Used By / Referenced From
-- [Language Specifications Index](../README.md) — Indexes expressions as one of the core normative divisions of the language specification.
-- [Expression Statement](../statements/expression_statement.md) — Evaluates side-effecting expression forms and enforces `E0324` statement validity.
-- [Control Flow Index](../statements/control_flow/README.md) — Consumes boolean predicates and value subexpressions inside branches, loops, switches, and returns.
+- [Language Specifications Index](../README.md): Indexes expressions as one of the core normative divisions of the language specification.
+- [Expression Statement](../statements/expression_statement.md): Evaluates side-effecting expression forms and enforces `E0324` statement validity.
+- [Control Flow Index](../statements/control_flow/README.md): Consumes boolean predicates and value subexpressions inside branches, loops, switches, and returns.

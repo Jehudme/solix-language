@@ -8,8 +8,9 @@ repository.workspace = true
 documentation.workspace = true
 
 [features]
-default = ["jit"]
+default = ["jit", "fibers"]
 jit = []
+fibers = []
 
 [dependencies]
 solix-common.workspace = true
@@ -27,6 +28,7 @@ cranelift-frontend.workspace = true
 cranelift-jit.workspace = true
 cranelift-module.workspace = true
 cranelift-native.workspace = true
+corosensei.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

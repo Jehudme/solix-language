@@ -69,7 +69,13 @@ pub(crate) fn collect_slx_sources_recursively(
     entries.sort();
 
     for child_path in entries {
-        if child_path.is_dir() {
+        let Ok(meta) = fs::symlink_metadata(&child_path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
             collect_slx_sources_recursively(&child_path, collected_sources)?;
         } else if child_path
             .extension()
@@ -151,11 +157,15 @@ pub fn execute_compile(args: CompileArgs) -> Result<()> {
         force: args.force,
         no_verify: args.no_verify,
         jit: args.jit,
+        thread_mode: args.thread_mode,
+        heap_size: args.heap_size,
         kind: args.kind,
         embed_ast: args.embed_ast,
         no_embed_ast: args.no_embed_ast,
         strip_dead_code: args.strip_dead_code,
         no_strip_dead_code: args.no_strip_dead_code,
+        docs: args.docs,
+        no_docs: args.no_docs,
         disasm: args.disasm,
         log_level: args.log_level,
         log_file: args.log_file,
@@ -309,7 +319,9 @@ pub(crate) fn execute_compile_source_with_resolved(
             .with_inline_threshold(resolved_prof.inline_threshold)
             .with_debug_symbols(resolved_prof.debug_symbols)
             .with_bytecode_optimization(resolved_prof.bytecode_optimization)
-            .with_jit_mode(resolved_prof.jit_mode);
+            .with_jit_mode(resolved_prof.jit_mode)
+            .with_thread_mode(resolved_prof.thread_mode)
+            .with_heap_size(resolved_prof.heap_size);
     }
 
     let (resolved_log_level, resolved_log_output, resolved_log_format) =
@@ -413,16 +425,42 @@ pub(crate) fn execute_compile_source_with_resolved(
             && matches!(profile, solix_compilation::BuildProfile::Release)
     };
 
+    let effective_docs = if args.docs {
+        true
+    } else if args.no_docs {
+        false
+    } else if let Some(resolved) = effective_resolved_profile {
+        resolved.docs
+    } else {
+        false
+    };
+
     options = options
         .with_target_kind(effective_target_kind)
         .with_emit_export_metadata(effective_embed_ast)
-        .with_strip_dead_code(effective_strip_dead_code);
+        .with_strip_dead_code(effective_strip_dead_code)
+        .with_docs(effective_docs);
 
     if let Some(jit_str) = args.jit.as_deref() {
         let parsed_jit = solix_common::JitMode::parse_str(jit_str).ok_or_else(|| {
             anyhow::anyhow!("Invalid JIT mode '{jit_str}': expected 'off', 'tiered', or 'eager'")
         })?;
         options = options.with_jit_mode(parsed_jit);
+    }
+    if let Some(thread_str) = args.thread_mode.as_deref() {
+        let parsed_thread_mode =
+            solix_common::ThreadMode::parse_str(thread_str).ok_or_else(|| {
+                anyhow::anyhow!("Invalid thread mode '{thread_str}': expected 'os' or 'fiber'")
+            })?;
+        options = options.with_thread_mode(parsed_thread_mode);
+    }
+    if let Some(heap_size_str) = args.heap_size.as_deref() {
+        let parsed_heap_size = solix_common::parse_byte_size(heap_size_str)
+            .map_err(|reason| anyhow::anyhow!("Invalid heap size '{heap_size_str}': {reason}"))?;
+        if parsed_heap_size == 0 {
+            anyhow::bail!("Invalid heap size '{heap_size_str}': must be greater than 0 bytes");
+        }
+        options = options.with_heap_size(Some(parsed_heap_size));
     }
 
     let emit_disassembly =
@@ -505,14 +543,17 @@ pub(crate) fn execute_compile_source_with_resolved(
                     "Failed to create temporary directory for package extraction: {error}"
                 )
             })?;
-        let loaded_archive =
-            solix_common::project::SlxpPackage::extract_and_load(package_path, temp_dir.path())
-                .map_err(|load_error| {
-                    anyhow::anyhow!(
-                        "Failed to extract dependency package '{}': {load_error}",
-                        package_path.display()
-                    )
-                })?;
+        let loaded_archive = solix_common::project::SlxpPackage::extract_and_load_with_options(
+            package_path,
+            temp_dir.path(),
+            !args.no_verify,
+        )
+        .map_err(|load_error| {
+            anyhow::anyhow!(
+                "Failed to extract dependency package '{}': {load_error}",
+                package_path.display()
+            )
+        })?;
         for binary_program in loaded_archive.binaries {
             options = options.with_dependency_binary(binary_program);
         }
@@ -567,14 +608,17 @@ pub(crate) fn execute_compile_source_with_resolved(
                         "Failed to create temporary directory for archive extraction: {error}"
                     )
                 })?;
-            let loaded_archive =
-                solix_common::project::SlxpPackage::extract_and_load(lib_path, temp_dir.path())
-                    .map_err(|load_error| {
-                        anyhow::anyhow!(
-                            "Failed to extract dependency archive '{}': {load_error}",
-                            lib_path.display()
-                        )
-                    })?;
+            let loaded_archive = solix_common::project::SlxpPackage::extract_and_load_with_options(
+                lib_path,
+                temp_dir.path(),
+                !args.no_verify,
+            )
+            .map_err(|load_error| {
+                anyhow::anyhow!(
+                    "Failed to extract dependency archive '{}': {load_error}",
+                    lib_path.display()
+                )
+            })?;
             for binary_program in loaded_archive.binaries {
                 options = options.with_dependency_binary(binary_program);
             }
@@ -1068,6 +1112,10 @@ fn execute_compile_package_to_output_with_overrides(
             no_embed_ast: no_embed_ast_flag,
             strip_dead_code: strip_dead_code_flag,
             no_strip_dead_code: no_strip_dead_code_flag,
+            docs: false,
+            no_docs: false,
+            thread_mode: None,
+            heap_size: None,
             disasm: disasm_override,
             log_level: None,
             log_file: None,
@@ -1125,6 +1173,10 @@ mod tests {
             no_embed_ast: false,
             strip_dead_code: false,
             no_strip_dead_code: false,
+            docs: false,
+            no_docs: false,
+            thread_mode: None,
+            heap_size: None,
             disasm: false,
             log_level: None,
             log_file: None,

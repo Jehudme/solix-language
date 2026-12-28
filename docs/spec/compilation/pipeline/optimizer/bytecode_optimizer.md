@@ -15,7 +15,7 @@
 To avoid thread-pool startup overhead on small modules, `BytecodeOptimizerPhase::run`, `EscapeFunctionSummaries::from_functions`, and `build_leaf_inline_candidates` execute sequentially when `functions.len() < 16` (`PARALLEL_OPTIMIZE_THRESHOLD`) and switch to Rayon parallel iteration (`par_iter` / `par_iter_mut`) at `16` or more functions. Every function first passes through `optimize_function`, followed by up to three rounds of cross-function leaf inlining, a final [loop optimization](loop_optimization.md) and peephole convergence pass, and tail-call and primitive-field specialization.
 
 > [!NOTE]
-> `elide_borrowed_local_arc_ops` and `eliminate_dead_pack_closures` iterate over each instruction's read operands via `for_each_read_reg` (O(1) per instruction) rather than scanning `0..num_registers`. Loop-specific transformations inside `bytecode_optimizer.rs`—including loop rotation, invariant hoisting, array-fill marking, and binary additive self-recursion lowering—are specified in [Loop Invariant Motion & Scalar Loop Specialization](loop_optimization.md).
+> `elide_borrowed_local_arc_ops` and `eliminate_dead_pack_closures` iterate over each instruction's read operands via `for_each_read_reg` (O(1) per instruction) rather than scanning `0..num_registers`. Loop-specific transformations inside `bytecode_optimizer.rs`, including loop rotation, invariant hoisting, array-fill marking, and binary additive self-recursion lowering, are specified in [Loop Invariant Motion & Scalar Loop Specialization](loop_optimization.md).
 
 ## Function-Level Pass Pipeline & Peephole Convergence
 
@@ -97,7 +97,7 @@ For an arithmetic-and-compare snippet (`if ((x + 1) % 7 < limit) { ... }`) plus 
 
 ## Leaf Inlining, Closure Specialization & Tail Passes
 
-After initial per-function optimization, if the program contains both `CallDirect` sites and eligible leaf functions (`exception_handlers.is_empty()`, `param_count > 0`, `1..=8` instructions, and either a constructor symbol or—when `inline_threshold > 0`—a pure reference-free non-`main` function), `BytecodeOptimizerPhase` runs up to `3` rounds of `build_leaf_inline_candidates` and `inline_leaf_functions`, re-running `optimize_function` on any modified caller.
+After initial per-function optimization, if the program contains both `CallDirect` sites and eligible leaf functions (`exception_handlers.is_empty()`, `param_count > 0`, `1..=8` instructions, and either a constructor symbol or, when `inline_threshold > 0`, a pure reference-free non-`main` function), `BytecodeOptimizerPhase` runs up to `3` rounds of `build_leaf_inline_candidates` and `inline_leaf_functions`, re-running `optimize_function` on any modified caller.
 
 Following the final loop and peephole convergence passes, `BytecodeOptimizerPhase` executes three tail passes across all functions: `mark_array_fill_loops`, `lower_tail_calls` (converting eligible tail `CallDirect` + `Return`/`ReturnValue` pairs into `TailCallDirect` using `func_has_refs`), and `specialize_primitive_field_accesses` (lowering generic `GetField`/`SetField` on known `int32` and `float64` fields to `GetFieldI32`, `GetFieldF64`, `SetFieldI32`, and `SetFieldF64`). For executable binaries (`TargetKind::Executable` with `entry_point_id`), `prune_dead_functions_post_opt` then removes helpers, constructors, lambdas, and unused `vtable`/`itable` methods orphaned by scalar replacement, inlining, or dead-closure elimination (marking pruned slots as `u32::MAX` and preserving live destructors and invoked virtual/interface slots). When `emit_export_metadata` is enabled, `functions_by_source` is synchronized with the optimized `program.functions`.
 
@@ -109,11 +109,11 @@ Following the final loop and peephole convergence passes, `BytecodeOptimizerPhas
 ## References
 
 ### Uses / Redirects To
-- [Optimizer Index](README.md) — Places `BytecodeOptimizerPhase` as the post-emission bytecode optimization stage.
-- [ARC Escape Analysis (`escape_analysis.rs`)](escape_analysis.md) — Specifies `apply_scalar_replacement` and `apply_arc_elision` invoked at the start of `optimize_function`.
-- [Loop Invariant Motion & Scalar Loop Specialization](loop_optimization.md) — Specifies the loop rotation, LICM, array-fill, and additive recursion passes executed by `BytecodeOptimizerPhase`.
-- [Optimization Presets](../../project_config/optimization_presets.md) — Controls `bytecode_optimization` and `inline_threshold` defaults.
+- [Optimizer Index](README.md): Places `BytecodeOptimizerPhase` as the post-emission bytecode optimization stage.
+- [ARC Escape Analysis (`escape_analysis.rs`)](escape_analysis.md): Specifies `apply_scalar_replacement` and `apply_arc_elision` invoked at the start of `optimize_function`.
+- [Loop Invariant Motion & Scalar Loop Specialization](loop_optimization.md): Specifies the loop rotation, LICM, array-fill, and additive recursion passes executed by `BytecodeOptimizerPhase`.
+- [Optimization Presets](../../project_config/optimization_presets.md): Controls `bytecode_optimization` and `inline_threshold` defaults.
 
 ### Used By / Referenced From
-- [Optimizer Index](README.md) — Indexes `bytecode_optimizer.rs` as the post-emission bytecode optimizer.
-- [Pipeline Index](../README.md) — Documents `BytecodeOptimizerPhase` execution after `EmitterPhase`.
+- [Optimizer Index](README.md): Indexes `bytecode_optimizer.rs` as the post-emission bytecode optimizer.
+- [Pipeline Index](../README.md): Documents `BytecodeOptimizerPhase` execution after `EmitterPhase`.

@@ -83,13 +83,9 @@ impl NormalizerScopes {
 
 /// Helper function to extract a string slice from source text given a coordinate span.
 fn extract_identifier(source_text: &str, span: Span) -> &str {
-    let start_offset = span.start as usize;
-    let end_offset = span.end as usize;
-    if end_offset <= source_text.len() && start_offset <= end_offset {
-        &source_text[start_offset..end_offset]
-    } else {
-        ""
-    }
+    source_text
+        .get(span.start as usize..span.end as usize)
+        .unwrap_or("")
 }
 
 fn extract_type_name(annotation: &TypeAnnotation, source_text: &str) -> Option<String> {

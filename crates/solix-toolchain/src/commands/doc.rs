@@ -631,22 +631,17 @@ fn format_parameters(source_content: &str, parameters: &[Parameter]) -> String {
 }
 
 fn get_span_string(source: &str, span: Span) -> String {
-    let start_index = span.start as usize;
-    let end_index = span.end as usize;
-    if start_index <= end_index && end_index <= source.len() {
-        source[start_index..end_index].to_string()
-    } else {
-        String::new()
-    }
+    source
+        .get(span.start as usize..span.end as usize)
+        .unwrap_or("")
+        .to_string()
 }
 
 fn extract_preceding_doc_comment(source_text: &str, span: Span) -> String {
     let start_offset = span.start as usize;
-    if start_offset > source_text.len() {
+    let Some(prefix) = source_text.get(..start_offset) else {
         return String::new();
-    }
-
-    let prefix = &source_text[..start_offset];
+    };
     let lines: Vec<&str> = prefix.lines().collect();
     if lines.is_empty() {
         return String::new();
@@ -1129,10 +1124,16 @@ th {
             escape_html(pkg_name)
         ));
         for (doc_type, file_name) in pkg_types {
+            let badge_label = doc_type
+                .kind
+                .chars()
+                .next()
+                .map(|ch| ch.to_string())
+                .unwrap_or_default();
             sidebar_html.push_str(&format!(
                 "<li><a href=\"{file_name}\"><span class=\"badge badge-{}\">{}</span>{}</a></li>",
                 escape_html(&doc_type.kind),
-                escape_html(&doc_type.kind[..1]),
+                escape_html(&badge_label),
                 escape_html(&doc_type.name)
             ));
         }

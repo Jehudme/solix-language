@@ -42,11 +42,7 @@ pub fn resolve_type_annotation(
                 .map(|span| {
                     let start = span.start as usize;
                     let end = span.end as usize;
-                    if end <= source_text.len() {
-                        &source_text[start..end]
-                    } else {
-                        ""
-                    }
+                    source_text.get(start..end).unwrap_or("")
                 })
                 .collect();
             let qualified_name = segments.join(".");
@@ -130,10 +126,61 @@ pub fn resolve_type_annotation(
                     symbol_name,
                     type_arguments: resolved_args,
                 },
-                Type::Alias { alias_name, .. } => Type::Class {
-                    symbol_name: alias_name,
-                    type_arguments: resolved_args,
-                },
+                Type::Alias {
+                    alias_name,
+                    target_type,
+                    ..
+                } => {
+                    let alias_params: Vec<String> = symbol_table
+                        .resolve_symbol(source_id, &alias_name)
+                        .and_then(|sym_id| symbol_table.get_symbol(sym_id))
+                        .map(|entry| entry.parameter_names.clone())
+                        .unwrap_or_default();
+                    let instantiate_alias_args = |target_args: &[Type]| -> Vec<Type> {
+                        if alias_params.is_empty()
+                            || target_args.is_empty()
+                            || alias_params.len() != resolved_args.len()
+                        {
+                            return resolved_args.clone();
+                        }
+                        target_args
+                            .iter()
+                            .map(|arg| match arg {
+                                Type::Unresolved(name) | Type::GenericParameter { name, .. } => {
+                                    if let Some(param_idx) =
+                                        alias_params.iter().position(|param| param == name)
+                                        && let Some(replacement) = resolved_args.get(param_idx)
+                                    {
+                                        replacement.clone()
+                                    } else {
+                                        arg.clone()
+                                    }
+                                }
+                                _ => arg.clone(),
+                            })
+                            .collect()
+                    };
+                    match target_type.unwrap_alias() {
+                        Type::Class {
+                            symbol_name,
+                            type_arguments,
+                        } => Type::Class {
+                            symbol_name: symbol_name.clone(),
+                            type_arguments: instantiate_alias_args(type_arguments),
+                        },
+                        Type::Interface {
+                            symbol_name,
+                            type_arguments,
+                        } => Type::Interface {
+                            symbol_name: symbol_name.clone(),
+                            type_arguments: instantiate_alias_args(type_arguments),
+                        },
+                        _ => Type::Class {
+                            symbol_name: alias_name,
+                            type_arguments: resolved_args,
+                        },
+                    }
+                }
                 Type::Unresolved(name) => Type::Unresolved(name),
                 other => other,
             }

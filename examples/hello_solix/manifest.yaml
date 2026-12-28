@@ -1,0 +1,38 @@
+configuration:
+  name: hello_solix
+  version: "1.0.0"
+  description: Minimal pure-Solix runnable example
+  license: Apache-2.0
+  authors:
+    - Solix Contributors
+
+profiles:
+  release:
+    entrypoint: Main::main
+    optimization_level: 3
+    inline_threshold: 8
+    debug_symbols: false
+    static: true
+    sources:
+      - src
+    platforms:
+      - all
+    dependencies:
+      solix:
+        version: "4.0.2"
+        profile: release
+
+  debug:
+    entrypoint: Main::main
+    optimization_level: 0
+    inline_threshold: 8
+    debug_symbols: true
+    static: false
+    sources:
+      - src
+    platforms:
+      - host
+    dependencies:
+      solix:
+        version: "4.0.2"
+        profile: release

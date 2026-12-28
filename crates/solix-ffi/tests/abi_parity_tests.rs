@@ -100,6 +100,10 @@ fn test_solix_vm_context_c_header_parity_and_offsets() {
         "read_field_u64_by_offset",
         "write_field_u64_by_offset",
         "is_stop_requested",
+        "is_fiber_mode",
+        "fiber_yield",
+        "fiber_sleep_ms",
+        "run_blocking",
     ];
     assert_eq!(
         c_fields, expected_rust_fields,
@@ -117,8 +121,13 @@ fn test_solix_vm_context_c_header_parity_and_offsets() {
     assert_eq!(offset_of!(SolixVmContext, vm_ptr), 16);
     assert_eq!(
         size_of::<SolixVmContext>(),
-        size_of::<u64>() * 2 + size_of::<*const c_void>() * 27
+        size_of::<u64>() * 2 + size_of::<*const c_void>() * 31
     );
+    assert_eq!(offset_of!(SolixVmContext, is_stop_requested), 224);
+    assert_eq!(offset_of!(SolixVmContext, is_fiber_mode), 232);
+    assert_eq!(offset_of!(SolixVmContext, fiber_yield), 240);
+    assert_eq!(offset_of!(SolixVmContext, fiber_sleep_ms), 248);
+    assert_eq!(offset_of!(SolixVmContext, run_blocking), 256);
 }
 
 #[test]
@@ -163,6 +172,14 @@ fn test_negative_vm_context_rejects_bad_abi_version_or_undersized_struct() {
     extern "C" fn stub_stop(_: *mut c_void) -> i32 {
         0
     }
+    extern "C" fn stub_yield(_: *mut c_void) {}
+    extern "C" fn stub_sleep(_: *mut c_void, _: u64) {}
+    extern "C" fn stub_run_blocking(
+        _: *mut c_void,
+        _: unsafe extern "C" fn(*mut c_void),
+        _: *mut c_void,
+    ) {
+    }
 
     let mut dummy_vm = 1u8;
     let mut ctx = SolixVmContext {
@@ -196,6 +213,10 @@ fn test_negative_vm_context_rejects_bad_abi_version_or_undersized_struct() {
         read_field_u64_by_offset: stub_read_u64,
         write_field_u64_by_offset: stub_write_u64,
         is_stop_requested: stub_stop,
+        is_fiber_mode: stub_stop,
+        fiber_yield: stub_yield,
+        fiber_sleep_ms: stub_sleep,
+        run_blocking: stub_run_blocking,
     };
 
     assert!(

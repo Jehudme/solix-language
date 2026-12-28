@@ -324,18 +324,16 @@ def render_markdown_to_html(
                 code_lines.append(lines[line_idx])
                 line_idx += 1
             line_idx += 1
-            escaped_code = html.escape("\n".join(code_lines))
+            raw_code = "\n".join(code_lines)
             lang_label = html.escape(lang or "text")
             if lang == "mermaid":
-                blocks.append(
-                    f'<div class="code-card"><div class="code-header"><span>mermaid diagram</span></div>'
-                    f'<pre class="mermaid"><code>{escaped_code}</code></pre></div>'
-                )
+                blocks.append(render_mermaid_block(raw_code))
             else:
+                highlighted = highlight_code(raw_code, lang)
                 blocks.append(
                     f'<div class="code-card"><div class="code-header"><span>{lang_label}</span>'
                     f'<button type="button" class="copy-btn" onclick="copyCodeBlock(this)">Copy</button></div>'
-                    f'<pre><code class="language-{lang_label}">{escaped_code}</code></pre></div>'
+                    f'<pre><code class="language-{lang_label}">{highlighted}</code></pre></div>'
                 )
             continue
 
@@ -499,12 +497,744 @@ def asset_prefix_for(out_rel_path: str) -> str:
     return "../" * depth
 
 
+HIGHLIGHT_RULES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
+    "solix": [
+        ("com", re.compile(r"//[^\n]*|/\*[\s\S]*?\*/")),
+        ("str", re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')),
+        ("kw", re.compile(r"\b(?:package|import|public|private|protected|internal|static|const|class|interface|enum|extends|implements|virtual|override|abstract|weak|new|return|if|else|switch|case|default|for|while|do|break|continue|try|catch|finally|throw|assert|super|this|true|false|null|cast|sizeof|native|extern|inline)\b")),
+        ("ty", re.compile(r"\b(?:void|bool|char|string|int8|int16|int32|int64|uint8|uint16|uint32|uint64|float32|float64)\b")),
+        ("num", re.compile(r"\b0[xX][0-9a-fA-F_]+|\b\d[\d_]*(?:\.\d[\d_]*)?[fFlLuU]?\b")),
+    ],
+    "rust": [
+        ("com", re.compile(r"//[^\n]*|/\*[\s\S]*?\*/")),
+        ("str", re.compile(r'"(?:\\.|[^"\\])*"')),
+        ("kw", re.compile(r"\b(?:pub|fn|let|mut|const|struct|enum|impl|trait|for|in|while|loop|if|else|match|return|use|mod|crate|as|where|unsafe|extern|ref|move|async|await|true|false|self|Self)\b")),
+        ("ty", re.compile(r"\b(?:bool|char|str|String|usize|isize|u8|u16|u32|u64|i8|i16|i32|i64|f32|f64|Option|Result|Vec|Box)\b")),
+        ("num", re.compile(r"\b0[xX][0-9a-fA-F_]+|\b\d[\d_]*(?:\.\d[\d_]*)?\b")),
+    ],
+    "c": [
+        ("com", re.compile(r"//[^\n]*|/\*[\s\S]*?\*/")),
+        ("str", re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')),
+        ("kw", re.compile(r"\b(?:include|define|if|else|for|while|do|switch|case|default|break|continue|return|typedef|struct|enum|union|const|static|inline|extern|sizeof|NULL)\b")),
+        ("ty", re.compile(r"\b(?:void|char|short|int|long|float|double|unsigned|signed|size_t|uint8_t|uint16_t|uint32_t|uint64_t|int8_t|int16_t|int32_t|int64_t|bool)\b")),
+        ("num", re.compile(r"\b0[xX][0-9a-fA-F]+|\b\d+(?:\.\d+)?[uUlLfF]?\b")),
+    ],
+    "yaml": [
+        ("com", re.compile(r"#[^\n]*")),
+        ("str", re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')),
+        ("kw", re.compile(r"^\s*[A-Za-z0-9_.-]+(?=\s*:)", re.M)),
+        ("num", re.compile(r"\b(?:true|false|null|\d+(?:\.\d+)?)\b")),
+    ],
+    "json": [
+        ("str", re.compile(r'"(?:\\.|[^"\\])*"(?=\s*:)')),
+        ("com", re.compile(r'"(?:\\.|[^"\\])*"')),
+        ("kw", re.compile(r"\b(?:true|false|null)\b")),
+        ("num", re.compile(r"-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b")),
+    ],
+    "bash": [
+        ("com", re.compile(r"#[^\n]*")),
+        ("str", re.compile(r'"(?:\\.|[^"\\])*"|\'[^\']*\'')),
+        ("kw", re.compile(r"\b(?:solix|cargo|python3|git|cd|export|if|then|else|fi|for|do|done|echo|mkdir|cp|rm|curl)\b")),
+    ],
+    "ebnf": [
+        ("com", re.compile(r"\(\*[\s\S]*?\*\)")),
+        ("str", re.compile(r'"[^"]*"|\'[^\']*\'')),
+        ("kw", re.compile(r"<[A-Za-z0-9_-]+>")),
+        ("op", re.compile(r"::=|\||\*|\+|\?")),
+    ],
+}
+HIGHLIGHT_ALIASES = {"sh": "bash", "shell": "bash", "yml": "yaml", "cpp": "c", "c++": "c", "bnf": "ebnf", "rs": "rust"}
+
+
+def highlight_code(raw_code: str, lang: str) -> str:
+    """Apply lightweight offline syntax highlighting without external dependencies."""
+    base_lang = lang.split(",", 1)[0].strip().lower()
+    canonical = HIGHLIGHT_ALIASES.get(base_lang, base_lang)
+    rules = HIGHLIGHT_RULES.get(canonical)
+    if not rules:
+        return html.escape(raw_code)
+    combined = re.compile("|".join(f"(?P<{name}_{idx}>{pat.pattern})" for idx, (name, pat) in enumerate(rules)), re.M)
+    out: list[str] = []
+    cursor = 0
+    for match in combined.finditer(raw_code):
+        if match.start() > cursor:
+            out.append(html.escape(raw_code[cursor:match.start()]))
+        group_name = match.lastgroup or ""
+        token_kind = group_name.split("_", 1)[0]
+        if canonical == "json" and token_kind == "com":
+            token_kind = "str"
+        elif canonical == "json" and token_kind == "str":
+            token_kind = "kw"
+        out.append(f'<span class="tok-{token_kind}">{html.escape(match.group(0))}</span>')
+        cursor = match.end()
+    if cursor < len(raw_code):
+        out.append(html.escape(raw_code[cursor:]))
+    return "".join(out)
+
+
+def _break_long_token(token: str, max_chars: int) -> list[str]:
+    """Split an unbroken path/symbol token at natural delimiters so it never overflows a box."""
+    if len(token) <= max_chars:
+        return [token]
+    parts = re.split(r"(?<=[/:\-.,_])", token)
+    chunks: list[str] = []
+    current = ""
+    for part in parts:
+        if not part:
+            continue
+        if len(current) + len(part) <= max_chars:
+            current += part
+        else:
+            if current:
+                chunks.append(current)
+            if len(part) <= max_chars:
+                current = part
+            else:
+                for start in range(0, len(part), max_chars):
+                    piece = part[start : start + max_chars]
+                    if start + max_chars < len(part):
+                        chunks.append(piece)
+                    else:
+                        current = piece
+    if current:
+        chunks.append(current)
+    return chunks or [token]
+
+
+def _wrap_svg_label(text: str, max_chars: int = 24) -> list[str]:
+    """Wrap a Mermaid node/edge label cleanly at word boundaries or delimiters without overflow."""
+    normalized = text.replace("\\n", "\n").replace("<br/>", "\n").replace("<br>", "\n")
+    wrapped: list[str] = []
+    for paragraph in normalized.splitlines():
+        words = paragraph.split()
+        if not words:
+            continue
+        expanded: list[str] = []
+        for word in words:
+            expanded.extend(_break_long_token(word, max_chars))
+        current = expanded[0]
+        for word in expanded[1:]:
+            if len(current) + 1 + len(word) <= max_chars:
+                current = f"{current} {word}"
+            else:
+                wrapped.append(current)
+                current = word
+        wrapped.append(current)
+    return wrapped or [""]
+
+
+def _render_layered_graph_svg(
+    nodes: dict[str, tuple[str, str]],
+    edges: list[tuple[str, str, str, bool]],
+    *,
+    horizontal: bool,
+) -> str:
+    """Render a layered DAG/state diagram SVG with natural sizing and non-truncated labels."""
+    node_ids = list(nodes.keys())
+    in_degree: dict[str, int] = {nid: 0 for nid in node_ids}
+    outgoing: dict[str, list[str]] = {nid: [] for nid in node_ids}
+    for src_id, dst_id, _, _ in edges:
+        if src_id in outgoing and dst_id in in_degree and src_id != dst_id:
+            outgoing[src_id].append(dst_id)
+            in_degree[dst_id] += 1
+
+    # Longest-path layer assignment (cycle-safe fallback)
+    layer: dict[str, int] = {nid: 0 for nid in node_ids}
+    queue = [nid for nid in node_ids if in_degree[nid] == 0]
+    visited: set[str] = set()
+    while queue:
+        curr = queue.pop(0)
+        visited.add(curr)
+        for nxt in outgoing[curr]:
+            if nxt not in visited:
+                layer[nxt] = max(layer[nxt], layer[curr] + 1)
+            in_degree[nxt] -= 1
+            if in_degree[nxt] == 0:
+                queue.append(nxt)
+    # Place any cycle-only nodes on layer after their earliest visited predecessor
+    for nid in node_ids:
+        if nid not in visited:
+            preds = [src for src, dst, _, _ in edges if dst == nid and src != nid and src in visited]
+            layer[nid] = (max(layer[p] for p in preds) + 1) if preds else 0
+
+    layers: dict[int, list[str]] = {}
+    for nid in node_ids:
+        layers.setdefault(layer[nid], []).append(nid)
+    sorted_layer_keys = sorted(layers.keys())
+
+    # Barycenter sweep (forward + backward) to minimize edge crossings between adjacent layers
+    preds_map: dict[str, list[str]] = {nid: [] for nid in node_ids}
+    succs_map: dict[str, list[str]] = {nid: [] for nid in node_ids}
+    for src_id, dst_id, _, _ in edges:
+        if src_id in succs_map and dst_id in preds_map and src_id != dst_id:
+            preds_map[dst_id].append(src_id)
+            succs_map[src_id].append(dst_id)
+
+    for _ in range(4):
+        for lk in sorted_layer_keys[1:]:
+            prev_keys = [k for k in sorted_layer_keys if k < lk]
+            pos_index = {
+                nid: idx
+                for prev_lk in prev_keys
+                for idx, nid in enumerate(layers[prev_lk])
+            }
+            cur_order = {nid: idx for idx, nid in enumerate(layers[lk])}
+            layers[lk].sort(
+                key=lambda nid: (
+                    sum(pos_index[p] for p in preds_map[nid] if p in pos_index)
+                    / max(1, sum(1 for p in preds_map[nid] if p in pos_index))
+                    if any(p in pos_index for p in preds_map[nid])
+                    else cur_order[nid]
+                )
+            )
+        for lk in reversed(sorted_layer_keys[:-1]):
+            next_keys = [k for k in sorted_layer_keys if k > lk]
+            pos_index = {
+                nid: idx
+                for next_lk in next_keys
+                for idx, nid in enumerate(layers[next_lk])
+            }
+            cur_order = {nid: idx for idx, nid in enumerate(layers[lk])}
+            layers[lk].sort(
+                key=lambda nid: (
+                    sum(pos_index[s] for s in succs_map[nid] if s in pos_index)
+                    / max(1, sum(1 for s in succs_map[nid] if s in pos_index))
+                    if any(s in pos_index for s in succs_map[nid])
+                    else cur_order[nid]
+                )
+            )
+
+    pad = 36
+    has_edge_labels = any(bool(lbl) for _, _, lbl, _ in edges)
+    layer_gap = (152 if has_edge_labels else 78) if horizontal else (96 if has_edge_labels else 62)
+    item_gap = 34 if horizontal else 38
+
+    # Auto-flip wide horizontal flowcharts to vertical layout so they never scroll or shrink tiny
+    if horizontal:
+        est_layers = max(layer.values(), default=0) + 1
+        est_w = est_layers * (180 + layer_gap) + pad * 2
+        if est_w > 940:
+            return _render_layered_graph_svg(nodes, edges, horizontal=False)
+
+    # Size each node from its wrapped label
+    box_sizes: dict[str, tuple[int, int, list[str]]] = {}
+    for nid in node_ids:
+        raw_label, shape = nodes[nid]
+        if shape == "dot":
+            box_sizes[nid] = (18, 18, [])
+            continue
+        lines = _wrap_svg_label(raw_label, max_chars=24)
+        longest = max((len(ln) for ln in lines), default=4)
+        w = max(124, min(260, int(longest * 7.2) + 34))
+        h = max(38, len(lines) * 16 + 18)
+        if shape == "diamond":
+            w = max(w + 18, 136)
+            h = max(h + 10, 48)
+        box_sizes[nid] = (w, h, lines)
+
+    positions: dict[str, tuple[int, int]] = {}
+    if horizontal:
+        layer_widths = [max(box_sizes[nid][0] for nid in layers[lk]) for lk in sorted_layer_keys]
+        layer_heights = [
+            sum(box_sizes[nid][1] for nid in layers[lk]) + item_gap * (len(layers[lk]) - 1)
+            for lk in sorted_layer_keys
+        ]
+        total_h = max(layer_heights, default=60) + pad * 2
+        cur_x = pad
+        for idx, lk in enumerate(sorted_layer_keys):
+            col_w = layer_widths[idx]
+            col_h = layer_heights[idx]
+            cur_y = (total_h - col_h) // 2
+            for nid in layers[lk]:
+                bw, bh, _ = box_sizes[nid]
+                positions[nid] = (cur_x + (col_w - bw) // 2, cur_y)
+                cur_y += bh + item_gap
+            cur_x += col_w + layer_gap
+        max_x = cur_x - layer_gap + pad
+        max_y = total_h
+    else:
+        layer_heights = [max(box_sizes[nid][1] for nid in layers[lk]) for lk in sorted_layer_keys]
+        layer_widths = [
+            sum(box_sizes[nid][0] for nid in layers[lk]) + item_gap * (len(layers[lk]) - 1)
+            for lk in sorted_layer_keys
+        ]
+        total_w = max(layer_widths, default=200) + pad * 2
+        cur_y = pad
+        for idx, lk in enumerate(sorted_layer_keys):
+            row_h = layer_heights[idx]
+            row_w = layer_widths[idx]
+            cur_x = (total_w - row_w) // 2
+            for nid in layers[lk]:
+                bw, bh, _ = box_sizes[nid]
+                positions[nid] = (cur_x, cur_y + (row_h - bh) // 2)
+                cur_x += bw + item_gap
+            cur_y += row_h + layer_gap
+        max_x = total_w
+        max_y = cur_y - layer_gap + pad
+
+    def clip_point(src_id: str, dst_id: str) -> tuple[float, float, float, float]:
+        sx, sy = positions[src_id]
+        sw, sh, _ = box_sizes[src_id]
+        dx, dy = positions[dst_id]
+        dw, dh, _ = box_sizes[dst_id]
+        scx, scy = sx + sw / 2.0, sy + sh / 2.0
+        dcx, dcy = dx + dw / 2.0, dy + dh / 2.0
+        if src_id == dst_id:
+            return sx + sw, sy + sh * 0.35, sx + sw, sy + sh * 0.65
+        if horizontal:
+            if dcx >= scx:
+                return sx + sw, scy, dx, dcy
+            return sx, scy, dx + dw, dcy
+        if dcy >= scy:
+            return scx, sy + sh, dcx, dy
+        return scx, sy, dcx, dy + dh
+
+    svg_parts = [
+        f'<svg class="mermaid-svg" viewBox="0 0 {int(max_x)} {int(max_y)}" '
+        f'width="{int(max_x)}" height="{int(max_y)}" '
+        f'style="max-width:100%;height:auto;" role="img" aria-label="Mermaid diagram">',
+        '<defs>'
+        '<marker id="solix-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+        '<path d="M 0 1 L 9 5 L 0 9 z" fill="var(--accent)"/></marker>'
+        '</defs>',
+    ]
+
+    edge_label_items: list[dict[str, object]] = []
+    for src_id, dst_id, edge_lbl, bidir in edges:
+        if src_id not in positions or dst_id not in positions:
+            continue
+        x1, y1, x2, y2 = clip_point(src_id, dst_id)
+        marker_start = ' marker-start="url(#solix-arrow)"' if bidir else ""
+        if src_id == dst_id:
+            loop_x = x1 + 42
+            path_d = f"M {x1:.1f} {y1:.1f} C {loop_x:.1f} {y1:.1f}, {loop_x:.1f} {y2:.1f}, {x2:.1f} {y2:.1f}"
+            lx, ly = loop_x + 10, (y1 + y2) / 2.0
+        elif horizontal:
+            mid_x = (x1 + x2) / 2.0
+            path_d = f"M {x1:.1f} {y1:.1f} C {mid_x:.1f} {y1:.1f}, {mid_x:.1f} {y2:.1f}, {x2:.1f} {y2:.1f}"
+            lx, ly = mid_x, (y1 + y2) / 2.0
+        else:
+            mid_y = (y1 + y2) / 2.0
+            path_d = f"M {x1:.1f} {y1:.1f} C {x1:.1f} {mid_y:.1f}, {x2:.1f} {mid_y:.1f}, {x2:.1f} {y2:.1f}"
+            lx, ly = (x1 + x2) / 2.0, mid_y
+        svg_parts.append(
+            f'<path d="{path_d}" fill="none" stroke="var(--accent)" stroke-width="1.6" '
+            f'stroke-linecap="round"{marker_start} marker-end="url(#solix-arrow)" opacity="0.88"/>'
+        )
+        if edge_lbl:
+            lbl_lines = _wrap_svg_label(edge_lbl, max_chars=22)
+            if len(lbl_lines) > 2:
+                lbl_lines = [lbl_lines[0], lbl_lines[1][:21] + "…"]
+            pw = max(38, max(len(ln) for ln in lbl_lines) * 6.0 + 14)
+            ph = len(lbl_lines) * 13 + 7
+            edge_label_items.append(
+                {
+                    "x": lx,
+                    "y": ly,
+                    "orig_y": ly,
+                    "w": pw,
+                    "h": ph,
+                    "lines": lbl_lines,
+                }
+            )
+
+    # De-overlap edge label pills against each other and against node boxes (clamped near origin)
+    node_rects = [(px, py, box_sizes[nid][0], box_sizes[nid][1]) for nid, (px, py) in positions.items()]
+    for _ in range(18):
+        moved = False
+        for i in range(len(edge_label_items)):
+            a = edge_label_items[i]
+            ax1, ay1 = a["x"] - a["w"] / 2, a["y"] - a["h"] / 2
+            ax2, ay2 = ax1 + a["w"], ay1 + a["h"]
+            # Push away from overlapping nodes (max +/- 28px drift from edge midpoint)
+            for nx, ny, nw, nh in node_rects:
+                if ax1 < nx + nw + 4 and ax2 > nx - 4 and ay1 < ny + nh + 4 and ay2 > ny - 4:
+                    push_up = ay2 - (ny - 4)
+                    push_dn = (ny + nh + 4) - ay1
+                    delta = -min(push_up, 10) if push_up < push_dn else min(push_dn, 10)
+                    cand_y = a["y"] + delta
+                    if abs(cand_y - a["orig_y"]) <= 28:
+                        a["y"] = cand_y
+                        moved = True
+            # Push away from other pills
+            for j in range(i + 1, len(edge_label_items)):
+                b = edge_label_items[j]
+                bx1, by1 = b["x"] - b["w"] / 2, b["y"] - b["h"] / 2
+                bx2, by2 = bx1 + b["w"], by1 + b["h"]
+                if ax1 < bx2 + 6 and ax2 > bx1 - 6 and ay1 < by2 + 4 and ay2 > by1 - 4:
+                    overlap_y = min(ay2, by2) - max(ay1, by1) + 5
+                    step = max(overlap_y / 2.0, 4.0)
+                    if a["y"] <= b["y"]:
+                        if abs((a["y"] - step) - a["orig_y"]) <= 36:
+                            a["y"] -= step
+                        if abs((b["y"] + step) - b["orig_y"]) <= 36:
+                            b["y"] += step
+                    else:
+                        if abs((a["y"] + step) - a["orig_y"]) <= 36:
+                            a["y"] += step
+                        if abs((b["y"] - step) - b["orig_y"]) <= 36:
+                            b["y"] -= step
+                    moved = True
+        if not moved:
+            break
+
+    # Expand viewBox bounds if any pill nudged near/past the edge
+    min_x, min_y = 0.0, 0.0
+    for item in edge_label_items:
+        min_x = min(min_x, item["x"] - item["w"] / 2 - 12)
+        min_y = min(min_y, item["y"] - item["h"] / 2 - 12)
+        max_x = max(max_x, item["x"] + item["w"] / 2 + 12)
+        max_y = max(max_y, item["y"] + item["h"] / 2 + 12)
+
+    if min_x < 0 or min_y < 0:
+        vx, vy = int(min_x), int(min_y)
+        vw, vh = int(max_x - min_x), int(max_y - min_y)
+    else:
+        vx, vy = 0, 0
+        vw, vh = int(max_x), int(max_y)
+    # Always fit inside the reading column with no horizontal scrollbar
+    svg_style = f"width:100%;max-width:{vw}px;height:auto;"
+    svg_parts[0] = (
+        f'<svg class="mermaid-svg" viewBox="{vx} {vy} {vw} {vh}" '
+        f'style="{svg_style}" role="img" aria-label="Mermaid diagram">'
+    )
+
+    edge_labels_svg: list[str] = []
+    for item in edge_label_items:
+        lx, ly, pw, ph, lbl_lines = item["x"], item["y"], item["w"], item["h"], item["lines"]
+        edge_labels_svg.append(
+            f'<rect x="{lx - pw / 2:.1f}" y="{ly - ph / 2:.1f}" width="{pw:.1f}" height="{ph:.1f}" rx="4" '
+            f'fill="var(--code-bg)" stroke="var(--border)" stroke-width="0.9"/>'
+        )
+        start_ly = ly - (len(lbl_lines) - 1) * 6.5 + 3.5
+        for idx, line in enumerate(lbl_lines):
+            edge_labels_svg.append(
+                f'<text x="{lx:.1f}" y="{start_ly + idx * 13:.1f}" text-anchor="middle" fill="var(--muted)" '
+                f'font-size="10" font-family="ui-sans-serif, system-ui, sans-serif">{html.escape(line)}</text>'
+            )
+
+    for nid in node_ids:
+        px, py = positions[nid]
+        bw, bh, lines = box_sizes[nid]
+        _, shape = nodes[nid]
+        if shape == "dot":
+            cx, cy = px + bw / 2.0, py + bh / 2.0
+            svg_parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="7" fill="var(--accent)" stroke="var(--text)" stroke-width="1.4"/>')
+            continue
+        if shape == "diamond":
+            cx, cy = px + bw / 2.0, py + bh / 2.0
+            svg_parts.append(
+                f'<polygon points="{cx:.1f},{py} {px + bw},{cy:.1f} {cx:.1f},{py + bh} {px},{cy:.1f}" '
+                f'fill="var(--surface-alt)" stroke="var(--accent)" stroke-width="1.3"/>'
+            )
+        else:
+            rx = "18" if shape == "pill" else "8"
+            svg_parts.append(
+                f'<rect x="{px}" y="{py}" width="{bw}" height="{bh}" rx="{rx}" '
+                f'fill="var(--surface-alt)" stroke="var(--border)" stroke-width="1.3"/>'
+            )
+        start_y = py + (bh - (len(lines) - 1) * 15) / 2.0 + 4
+        for idx, line in enumerate(lines):
+            svg_parts.append(
+                f'<text x="{px + bw / 2.0:.1f}" y="{start_y + idx * 15:.1f}" text-anchor="middle" '
+                f'fill="var(--text)" font-size="11.5" font-family="ui-sans-serif, system-ui, sans-serif">{html.escape(line)}</text>'
+            )
+
+    svg_parts.extend(edge_labels_svg)
+    svg_parts.append("</svg>")
+    return "".join(svg_parts)
+
+
+def _render_sequence_svg(lines: list[str]) -> str | None:
+    """Render a Mermaid sequenceDiagram as an offline inline SVG."""
+    participants: list[str] = []
+    labels: dict[str, str] = {}
+    events: list[tuple[str, str, str, str, bool]] = []
+    part_re = re.compile(r'^(?:participant|actor)\s+([A-Za-z0-9_]+)(?:\s+as\s+(.+))?$')
+    msg_re = re.compile(r'^([A-Za-z0-9_]+)\s*(-->>|->>|-->|->|-x)\s*([A-Za-z0-9_]+)\s*:\s*(.+)$')
+    note_re = re.compile(r'^Note\s+(over|left of|right of)\s+([A-Za-z0-9_,\s]+?)\s*:\s*(.+)$', re.IGNORECASE)
+
+    def ensure_part(pid: str, label: str | None = None) -> None:
+        if pid not in labels:
+            participants.append(pid)
+            labels[pid] = (label or pid).strip().strip('"')
+
+    for ln in lines[1:]:
+        pm = part_re.match(ln)
+        if pm:
+            ensure_part(pm.group(1), pm.group(2))
+            continue
+        mm = msg_re.match(ln)
+        if mm:
+            src, arrow, dst, msg = mm.groups()
+            ensure_part(src)
+            ensure_part(dst)
+            events.append(("msg", src, dst, msg.strip().strip('"'), arrow.startswith("--")))
+            continue
+        nm = note_re.match(ln)
+        if nm:
+            _, targets, note_txt = nm.groups()
+            target_ids = [t.strip() for t in targets.split(",") if t.strip()]
+            for tid in target_ids:
+                ensure_part(tid)
+            events.append(("note", target_ids[0], target_ids[-1], note_txt.strip().strip('"'), False))
+
+    if not participants or not events:
+        return None
+
+    col_w = 260
+    pad_x = 40
+    header_h = 52
+    top_y = 20
+    centers = {pid: pad_x + idx * col_w + col_w // 2 for idx, pid in enumerate(participants)}
+
+    # Pre-wrap every event label and compute dynamic row heights so nothing overflows
+    prepared: list[tuple[str, str, str, list[str], bool, int]] = []
+    for kind, src, dst, text, dashed in events:
+        if kind == "note":
+            wrapped = _wrap_svg_label(text, max_chars=42)
+            rh = max(46, len(wrapped) * 14 + 26)
+        else:
+            span = max(1, abs(participants.index(dst) - participants.index(src)))
+            max_ch = max(28, span * 34)
+            wrapped = _wrap_svg_label(text, max_chars=max_ch)
+            rh = max(48, len(wrapped) * 14 + 32)
+        prepared.append((kind, src, dst, wrapped, dashed, rh))
+
+    max_x = pad_x * 2 + len(participants) * col_w
+    max_y = top_y + header_h + 24 + sum(item[5] for item in prepared) + 28
+
+    seq_style = f"width:100%;max-width:{max_x}px;height:auto;"
+    svg_parts = [
+        f'<svg class="mermaid-svg" viewBox="0 0 {max_x} {max_y}" '
+        f'style="{seq_style}" role="img" aria-label="Mermaid sequence diagram">',
+        '<defs>'
+        '<marker id="solix-seq-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">'
+        '<path d="M 0 1 L 9 5 L 0 9 z" fill="var(--accent)"/></marker>'
+        '</defs>',
+    ]
+
+    for pid in participants:
+        cx = centers[pid]
+        lines_lbl = _wrap_svg_label(labels[pid], max_chars=26)
+        bw = max(136, min(col_w - 22, max(len(ln) for ln in lines_lbl) * 7 + 26))
+        bh = max(38, len(lines_lbl) * 15 + 16)
+        svg_parts.append(
+            f'<line x1="{cx}" y1="{top_y + bh}" x2="{cx}" y2="{max_y - 16}" '
+            f'stroke="var(--border)" stroke-width="1.3" stroke-dasharray="5 4"/>'
+            f'<rect x="{cx - bw // 2}" y="{top_y}" width="{bw}" height="{bh}" rx="7" '
+            f'fill="var(--surface-alt)" stroke="var(--accent)" stroke-width="1.3"/>'
+        )
+        sy = top_y + (bh - (len(lines_lbl) - 1) * 14) / 2.0 + 4
+        for idx, line in enumerate(lines_lbl):
+            svg_parts.append(
+                f'<text x="{cx}" y="{sy + idx * 14:.1f}" text-anchor="middle" fill="var(--text)" '
+                f'font-size="11.5" font-weight="600" font-family="ui-sans-serif, system-ui, sans-serif">{html.escape(line)}</text>'
+            )
+
+    cur_y = top_y + header_h + 24
+    for kind, src, dst, wrapped, dashed, rh in prepared:
+        mid_y = cur_y + rh / 2.0
+        if kind == "note":
+            longest = max((len(ln) for ln in wrapped), default=8)
+            nw = max(190, min(max_x - 32, longest * 6.5 + 32))
+            nh = len(wrapped) * 14 + 16
+            cx_note = (centers[src] + centers[dst]) / 2.0
+            nx = max(16.0, min(max_x - nw - 16.0, cx_note - nw / 2.0))
+            ny = mid_y - nh / 2.0
+            svg_parts.append(
+                f'<rect x="{nx:.1f}" y="{ny:.1f}" width="{nw:.1f}" height="{nh:.1f}" rx="6" '
+                f'fill="var(--surface)" stroke="var(--border)" stroke-width="1.1"/>'
+            )
+            sy = ny + 18
+            for idx, line in enumerate(wrapped):
+                svg_parts.append(
+                    f'<text x="{nx + nw / 2:.1f}" y="{sy + idx * 14:.1f}" text-anchor="middle" fill="var(--muted)" '
+                    f'font-size="10.5" font-family="ui-sans-serif, system-ui, sans-serif">{html.escape(line)}</text>'
+                )
+        else:
+            x1, x2 = centers[src], centers[dst]
+            dash_attr = ' stroke-dasharray="5 4"' if dashed else ""
+            if src == dst:
+                arrow_y = cur_y + rh - 16
+                svg_parts.append(
+                    f'<path d="M {x1} {arrow_y - 10} C {x1 + 52} {arrow_y - 10}, {x1 + 52} {arrow_y + 10}, {x1} {arrow_y + 10}" '
+                    f'fill="none" stroke="var(--accent)" stroke-width="1.5"{dash_attr} marker-end="url(#solix-seq-arrow)"/>'
+                )
+                sy = arrow_y - 14 - (len(wrapped) - 1) * 13
+                for idx, line in enumerate(wrapped):
+                    svg_parts.append(
+                        f'<text x="{x1 + 8}" y="{sy + idx * 13:.1f}" text-anchor="start" fill="var(--text)" '
+                        f'font-size="10.5" font-family="ui-sans-serif, system-ui, sans-serif">{html.escape(line)}</text>'
+                    )
+            else:
+                arrow_y = cur_y + rh - 14
+                lbl_x = (x1 + x2) / 2.0
+                sy = arrow_y - 8 - (len(wrapped) - 1) * 13
+                svg_parts.append(
+                    f'<line x1="{x1}" y1="{arrow_y}" x2="{x2}" y2="{arrow_y}" stroke="var(--accent)" '
+                    f'stroke-width="1.6"{dash_attr} marker-end="url(#solix-seq-arrow)"/>'
+                )
+                for idx, line in enumerate(wrapped):
+                    svg_parts.append(
+                        f'<text x="{lbl_x:.1f}" y="{sy + idx * 13:.1f}" text-anchor="middle" fill="var(--text)" '
+                        f'font-size="10.5" font-family="ui-sans-serif, system-ui, sans-serif">{html.escape(line)}</text>'
+                    )
+        cur_y += rh
+
+    svg_parts.append("</svg>")
+    return "".join(svg_parts)
+
+
+def render_mermaid_block(raw_mermaid: str) -> str:
+    """Render Mermaid flowcharts, stateDiagram-v2, and sequenceDiagrams to offline inline SVG."""
+    escaped_source = html.escape(raw_mermaid)
+    lines = [ln.strip() for ln in raw_mermaid.splitlines() if ln.strip() and not ln.strip().startswith("%%")]
+    header = lines[0].lower() if lines else ""
+    svg_out: str | None = None
+
+    if header.startswith(("flowchart", "graph")):
+        node_tok = r'([A-Za-z0-9_]+)(?:\["([^"]+)"\]|\[([^\]]+)\]|\{"([^"]+)"\}|\{([^}]+)\}|\("([^"]+)"\)|\(([^)]+)\))?'
+        edge_re = re.compile(
+            rf'{node_tok}\s*(<-->|-->|==>|\-\.\->|--\s+"?([^"]+)"?\s+-->)\s*(?:\|"?([^"|]+)"?\|)?\s*{node_tok}'
+        )
+        nodes: dict[str, tuple[str, str]] = {}
+        edges: list[tuple[str, str, str, bool]] = []
+
+        def record_node(nid: str, groups: tuple[str | None, ...]) -> None:
+            b_q, b_u, d_q, d_u, p_q, p_u = groups
+            lbl = b_q or b_u or d_q or d_u or p_q or p_u
+            shape = "diamond" if (d_q or d_u) else ("pill" if (p_q or p_u) else "rect")
+            if nid not in nodes:
+                nodes[nid] = ((lbl or nid).strip(), shape)
+            elif lbl:
+                nodes[nid] = (lbl.strip(), shape)
+
+        for ln in lines[1:]:
+            if ln.startswith(("subgraph ", "end", "classDef ", "class ", "style ")):
+                continue
+            match = edge_re.search(ln)
+            if not match:
+                continue
+            groups = match.groups()
+            src_id = groups[0]
+            op = groups[7]
+            inline_lbl = groups[8] or groups[9] or ""
+            dst_id = groups[10]
+            record_node(src_id, groups[1:7])
+            record_node(dst_id, groups[11:17])
+            edges.append((src_id, dst_id, inline_lbl.strip(), op.startswith("<")))
+        if nodes and edges:
+            svg_out = _render_layered_graph_svg(nodes, edges, horizontal=("lr" in header or "rl" in header))
+
+    elif header.startswith("statediagram"):
+        state_re = re.compile(r'^(\[\*\]|[A-Za-z0-9_]+)\s*-->\s*(\[\*\]|[A-Za-z0-9_]+)(?:\s*:\s*(.+))?$')
+        nodes = {}
+        edges = []
+        for ln in lines[1:]:
+            sm = state_re.match(ln)
+            if not sm:
+                continue
+            src_raw, dst_raw, lbl = sm.groups()
+            src_id = "__start__" if src_raw == "[*]" else src_raw
+            dst_id = "__end__" if dst_raw == "[*]" else dst_raw
+            if src_id == "__start__":
+                nodes.setdefault(src_id, ("", "dot"))
+            else:
+                nodes.setdefault(src_id, (src_raw, "pill"))
+            if dst_id == "__end__":
+                nodes.setdefault(dst_id, ("", "dot"))
+            else:
+                nodes.setdefault(dst_id, (dst_raw, "pill"))
+            edges.append((src_id, dst_id, (lbl or "").strip().strip('"'), False))
+        if nodes and edges:
+            svg_out = _render_layered_graph_svg(nodes, edges, horizontal=False)
+
+    elif header.startswith("sequencediagram"):
+        svg_out = _render_sequence_svg(lines)
+
+    if svg_out:
+        return (
+            '<div class="code-card mermaid-card"><div class="code-header"><span>mermaid diagram</span></div>'
+            f'<div class="mermaid-svg-wrap">{svg_out}</div>'
+            f'<details class="mermaid-source"><summary>View source</summary><pre class="mermaid"><code>{escaped_source}</code></pre></details></div>'
+        )
+    return (
+        '<div class="code-card mermaid-card"><div class="code-header"><span>mermaid diagram</span></div>'
+        f'<pre class="mermaid"><code>{escaped_source}</code></pre></div>'
+    )
+
+
+def shorten_sidebar_title(raw_title: str) -> str:
+    """Produce a short, single-line sidebar label from a full page H1 title."""
+    cleaned = raw_title.replace("`", "").strip()
+    # Keep only the primary title before a dash subtitle ("solix check - Semantic...")
+    cleaned = re.split(r"\s+[–—-]\s+", cleaned, maxsplit=1)[0].strip()
+    # Remove trailing parentheticals like "(CompilationOptions)" or "(github.rs)"
+    cleaned = re.sub(r"\s*\([^)]*\)\s*$", "", cleaned).strip()
+    # Remove redundant leading "Solix "
+    if cleaned.startswith("Solix ") and len(cleaned) > 10:
+        cleaned = cleaned[len("Solix "):].strip()
+    # Remove redundant trailing qualifiers when another noun remains
+    for suffix in (
+        " Specification",
+        " Specifications",
+        " Reference",
+        " Workflow",
+        " Architecture",
+        " Subcommand",
+        " Subscriber",
+        " Diagnostics",
+        " Verifiers",
+        " Verifier",
+        " Modifier",
+        " Primitive",
+        " Guide",
+        " Index",
+    ):
+        if cleaned.endswith(suffix) and len(cleaned) > len(suffix) + 1:
+            cleaned = cleaned[: -len(suffix)].strip()
+    for prefix in ("Modifier: ", "Primitive: ", "Primitive Type: "):
+        if cleaned.startswith(prefix) and len(cleaned) > len(prefix) + 1:
+            cleaned = cleaned[len(prefix):].strip()
+    # Strip trailing punctuation left over
+    cleaned = cleaned.rstrip(" :-–—").strip()
+    return cleaned or raw_title.strip()
+
+
+def compute_backlinks(
+    pages: list[DocPage],
+    user_page_map: dict[Path, str],
+) -> dict[str, list[tuple[str, str]]]:
+    """Compute reverse Markdown link graph (target out_rel_path -> list of (title, source out_rel_path))."""
+    page_by_out: dict[str, DocPage] = {page.out_rel_path: page for page in pages}
+    incoming: dict[str, dict[str, str]] = {}
+    md_link_re = re.compile(r"\]\(([^)#]+)(?:#[^)]*)?\)")
+    for page in pages:
+        if page.section == "api":
+            continue
+        for match in md_link_re.finditer(page.markdown_text):
+            raw_target = match.group(1).strip()
+            if not raw_target or raw_target.startswith(("http://", "https://", "mailto:", "file:")):
+                continue
+            resolved = (page.source_path.parent / raw_target).resolve()
+            target_out = user_page_map.get(resolved)
+            if not target_out or target_out == page.out_rel_path or target_out not in page_by_out:
+                continue
+            incoming.setdefault(target_out, {})[page.out_rel_path] = page.title
+    return {
+        target_out: sorted(((title, src_out) for src_out, title in srcs.items()), key=lambda item: item[0].lower())
+        for target_out, srcs in incoming.items()
+    }
+
+
 def build_page_html(
     page: DocPage,
     version: str,
     user_page_map: dict[Path, str],
     docs_root: Path,
     repo_root: Path,
+    backlinks: list[tuple[str, str]] | None = None,
 ) -> str:
     """Renders a complete standalone HTML page for `page`."""
     prefix = asset_prefix_for(page.out_rel_path)
@@ -520,7 +1250,21 @@ def build_page_html(
             version,
         )
 
+    backlinks_html = ""
+    if backlinks:
+        items_html = "".join(
+            f'<li><a href="{html.escape(prefix + src_out, quote=True)}">{html.escape(src_title)}</a></li>'
+            for src_title, src_out in backlinks[:20]
+        )
+        backlinks_html = (
+            '<section class="backlinks-section">'
+            "<h2>Referenced By</h2>"
+            f'<ul class="backlinks-list">{items_html}</ul>'
+            "</section>"
+        )
+
     article_html, toc_entries = render_markdown_to_html(page.markdown_text, link_rewriter=rewrite)
+    article_html = article_html + "\n" + backlinks_html
 
     toc_html = ""
     if toc_entries:
@@ -610,6 +1354,24 @@ SITE_CSS = """\
   --warning: #d29922;
   --caution: #f85149;
 }
+
+.tok-kw { color: #ff7b72; font-weight: 600; }
+.tok-ty { color: #79c0ff; }
+.tok-str { color: #a5d6ff; }
+.tok-num { color: #79c0ff; }
+.tok-com { color: #8b949e; font-style: italic; }
+.tok-op { color: #d2a8ff; }
+body.light-theme .tok-kw { color: #cf222e; }
+body.light-theme .tok-ty { color: #0550ae; }
+body.light-theme .tok-str { color: #0a3069; }
+body.light-theme .tok-num { color: #0550ae; }
+body.light-theme .tok-com { color: #6e7781; }
+body.light-theme .tok-op { color: #8250df; }
+.mermaid-svg-wrap { padding: 18px; overflow-x: auto; background: var(--code-bg); text-align: center; }
+.mermaid-svg { max-width: 100%; height: auto; display: inline-block; vertical-align: middle; }
+.mermaid-source summary { cursor: pointer; padding: 6px 14px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); }
+.backlinks-section { margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); }
+.backlinks-list { columns: 2 220px; gap: 16px; padding-left: 20px; }
 
 body.light-theme {
   --bg: #ffffff;
@@ -781,6 +1543,9 @@ a:hover { text-decoration: underline; }
   border-radius: 5px;
   font-size: 0.86rem;
   color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .nav-link:hover { background: var(--surface-alt); color: var(--text); text-decoration: none; }
 .nav-link.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
@@ -1057,6 +1822,8 @@ SITE_JS = """\
       architecture: "Architectures",
       spec: "Specifications",
       api: "Library API Docs",
+      solix_language: "Solix Language",
+      dependencies: "Dependencies",
       language: "Language",
       compilation: "Compilation",
       runtime: "Runtime VM",
@@ -1166,9 +1933,10 @@ SITE_JS = """\
       var item = treeNode.leaves[leafIdx];
       var leafActive = item.path === currentPath;
       var leafCls = leafActive ? "nav-link active" : "nav-link";
+      var navLabel = item.navTitle || item.title;
       bodyParts.push(
-        '<li><a class="' + leafCls + '" href="' + escapeHtml(rootPrefix + item.path) + '">' +
-        escapeHtml(item.title) + '</a></li>'
+        '<li><a class="' + leafCls + '" title="' + escapeHtml(item.title) + '" href="' + escapeHtml(rootPrefix + item.path) + '">' +
+        escapeHtml(navLabel) + '</a></li>'
       );
     }
 
@@ -1211,13 +1979,15 @@ SITE_JS = """\
       }
       var topKey = segments[0];
       if (!roots[topKey]) {
-        roots[topKey] = createTreeNode(entry.sectionLabel || formatFolderLabel(topKey));
+        var topLabel = (topKey === "dependencies" || topKey === "solix_language") ? formatFolderLabel(topKey) : (entry.sectionLabel || formatFolderLabel(topKey));
+        roots[topKey] = createTreeNode(topLabel);
       }
       var cursor = roots[topKey];
       for (var segIdx = 1; segIdx < segments.length - 1; segIdx += 1) {
         var folderKey = segments[segIdx];
         if (!cursor.children[folderKey]) {
-          cursor.children[folderKey] = createTreeNode(formatFolderLabel(folderKey));
+          var folderLabel = (topKey === "dependencies" && segIdx === 1 && entry.sectionLabel) ? entry.sectionLabel : formatFolderLabel(folderKey);
+          cursor.children[folderKey] = createTreeNode(folderLabel);
         }
         cursor = cursor.children[folderKey];
       }
@@ -1237,13 +2007,24 @@ SITE_JS = """\
       );
     }
 
-    for (var sIdx = 0; sIdx < sectionOrder.length; sIdx += 1) {
-      var sec = sectionOrder[sIdx];
+    var extraKeys = Object.keys(roots).filter(function (key) {
+      return sectionOrder.indexOf(key) === -1 && key !== "solix_language" && key !== "dependencies";
+    }).sort();
+    var orderedKeys = sectionOrder.concat(extraKeys);
+    if (roots.solix_language) {
+      orderedKeys.push("solix_language");
+    }
+    if (roots.dependencies) {
+      orderedKeys.push("dependencies");
+    }
+
+    for (var sIdx = 0; sIdx < orderedKeys.length; sIdx += 1) {
+      var sec = orderedKeys[sIdx];
       var treeRoot = roots[sec];
       if (!treeRoot) {
         continue;
       }
-      var openByDefault = (currentPath === "index.html" && (sec === "guide" || sec === "architecture"));
+      var openByDefault = currentPath === "index.html" && (sec === "guide" || sec === "architecture" || sec === "dependencies");
       navHtml.push(renderTreeBranch(treeRoot, currentPath, true, openByDefault));
     }
     sidebar.innerHTML = navHtml.join("");
@@ -1377,6 +2158,7 @@ def build_site(
     index_payload = [
         {
             "title": page.title,
+            "navTitle": shorten_sidebar_title(page.title),
             "path": page.out_rel_path,
             "section": page.section,
             "sectionLabel": SECTION_TITLES.get(page.section, page.section.title()),
@@ -1388,6 +2170,9 @@ def build_site(
     search_js = "window.SOLIX_DOCS_INDEX = " + json.dumps(index_payload, ensure_ascii=False) + ";\n"
     (assets_out / "search_index.js").write_text(search_js, encoding="utf-8")
 
+    # Compute automatic reverse-link backlinks across documentation pages
+    backlink_map = compute_backlinks(pages, user_page_map)
+
     # Render Markdown pages to HTML (preserve prebuilt `api/` HTML pages untouched)
     rendered_count = 0
     for page in pages:
@@ -1395,7 +2180,14 @@ def build_site(
             continue
         out_path = output_dir / page.out_rel_path
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        rendered = build_page_html(page, version, user_page_map, docs_root, repo_root)
+        rendered = build_page_html(
+            page,
+            version,
+            user_page_map,
+            docs_root,
+            repo_root,
+            backlinks=backlink_map.get(page.out_rel_path),
+        )
         out_path.write_text(rendered, encoding="utf-8")
         rendered_count += 1
 

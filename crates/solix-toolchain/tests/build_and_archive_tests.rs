@@ -118,7 +118,6 @@ static = true
 sources = ["src"]
 
 [profiles.test]
-inherits = "release"
 entrypoint = "DemoTest::main"
 sources = ["tests"]
 "#;
@@ -987,14 +986,12 @@ static = true
 sources = ["src"]
 
 [profiles.debug]
-inherits = "release"
 optimization_level = 0
 inline_threshold = 8
 debug_symbols = true
 static = false
 
 [profiles.test]
-inherits = "debug"
 entrypoint = "TestRunner::test"
 sources = ["tests"]
 "#;
@@ -1358,14 +1355,12 @@ sources = ["src"]
 dependencies = { widget_dep = { version = "0.1.0", profile = "release" } }
 
 [profiles.debug]
-inherits = "release"
 optimization_level = 0
 inline_threshold = 8
 debug_symbols = true
 static = false
 
 [profiles.test]
-inherits = "debug"
 entrypoint = "TestRunner::test"
 sources = ["tests"]
 "#;
@@ -1659,18 +1654,14 @@ version = "0.2.0"
 sources = ["src"]
 
 [profiles.debug]
-inherits = "release"
 
 [profiles.test]
-inherits = "debug"
 sources = ["tests"]
 
 [profiles.win_only]
-inherits = "release"
 platforms = ["windows-x86_64"]
 
 [profiles.pure]
-inherits = "release"
 platforms = ["universal"]
 "#;
 
@@ -3390,6 +3381,10 @@ profiles:
         no_embed_ast: false,
         strip_dead_code: false,
         no_strip_dead_code: false,
+        docs: false,
+        no_docs: false,
+        thread_mode: None,
+        heap_size: None,
         disasm: false,
         log_level: None,
         log_file: None,

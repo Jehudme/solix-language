@@ -47,28 +47,28 @@ Every subcommand shares a consistent operational model: project-oriented command
 ## References
 
 ### Uses / Redirects To
-- [`solix new`](new.md) — Documents project and dual-mode native subproject scaffolding.
-- [`solix init`](init.md) — Documents non-destructive `manifest.yaml` initialization in existing directories.
-- [`solix add`](add.md) — Documents dependency resolution and `manifest.yaml` registration.
-- [`solix check`](check.md) — Documents semantic and dependency verification without bytecode emission.
-- [`solix compile`](compile.md) — Documents direct `.slxb` bytecode compilation for sources and packages.
-- [`solix build`](build.md) — Documents declarative project builds, native compilation, and `.slxp` packaging.
-- [`solix run`](run.md) — Documents virtual machine and Cranelift JIT execution for binaries, packages, and sources.
-- [`solix test`](test.md) — Documents test discovery and execution under the `test` profile.
-- [`solix clean`](clean.md) — Documents build artifact and intermediate cache cleanup.
-- [`solix install`](install.md) — Documents local store, bundled stdlib, and VS Code extension installation.
-- [`solix uninstall`](uninstall.md) — Documents exact package and binary removal from the local store.
-- [`solix export`](export.md) — Documents exporting `.slxp` packages and `.slxb` binaries.
-- [`solix list`](list.md) — Documents local package store inventory, filtering, and sorting.
-- [`solix info`](info.md) — Documents binary container inspection, API extraction, and disassembly.
-- [`solix fmt`](fmt.md) — Documents official Solix source code formatting.
-- [`solix doc`](doc.md) — Documents static HTML and Markdown API documentation generation.
-- [`solix wiki`](wiki.md) — Documents launching and exporting the bundled offline documentation portal.
-- [`solix lsp`](lsp.md) — Documents the Language Server Protocol daemon.
-- [`solix dap`](dap.md) — Documents the Debug Adapter Protocol server.
-- [CLI Dispatcher](../cli/dispatcher.md) — Specifies top-level `clap` parsing and command dispatch.
+- [`solix new`](new.md): Documents project and dual-mode native subproject scaffolding.
+- [`solix init`](init.md): Documents non-destructive `manifest.yaml` initialization in existing directories.
+- [`solix add`](add.md): Documents dependency resolution and `manifest.yaml` registration.
+- [`solix check`](check.md): Documents semantic and dependency verification without bytecode emission.
+- [`solix compile`](compile.md): Documents direct `.slxb` bytecode compilation for sources and packages.
+- [`solix build`](build.md): Documents declarative project builds, native compilation, and `.slxp` packaging.
+- [`solix run`](run.md): Documents virtual machine and Cranelift JIT execution for binaries, packages, and sources.
+- [`solix test`](test.md): Documents test discovery and execution under the `test` profile.
+- [`solix clean`](clean.md): Documents build artifact and intermediate cache cleanup.
+- [`solix install`](install.md): Documents local store, bundled stdlib, and VS Code extension installation.
+- [`solix uninstall`](uninstall.md): Documents exact package and binary removal from the local store.
+- [`solix export`](export.md): Documents exporting `.slxp` packages and `.slxb` binaries.
+- [`solix list`](list.md): Documents local package store inventory, filtering, and sorting.
+- [`solix info`](info.md): Documents binary container inspection, API extraction, and disassembly.
+- [`solix fmt`](fmt.md): Documents official Solix source code formatting.
+- [`solix doc`](doc.md): Documents static HTML and Markdown API documentation generation.
+- [`solix wiki`](wiki.md): Documents launching and exporting the bundled offline documentation portal.
+- [`solix lsp`](lsp.md): Documents the Language Server Protocol daemon.
+- [`solix dap`](dap.md): Documents the Debug Adapter Protocol server.
+- [CLI Dispatcher](../cli/dispatcher.md): Specifies top-level `clap` parsing and command dispatch.
 
 ### Used By / Referenced From
-- [Toolchain Index](../README.md) — Parent toolchain specification directory linking to the command reference.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introductory user guide introducing the core CLI workflow.
-- [CLI Lifecycle Runner](../../cicd/verification/cli_lifecycle_runner.md) — End-to-end CI verification harness exercising these subcommands.
+- [Toolchain Index](../README.md): Parent toolchain specification directory linking to the command reference.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md): Introductory user guide introducing the core CLI workflow.
+- [CLI Lifecycle Runner](../../cicd/verification/cli_lifecycle_runner.md): End-to-end CI verification harness exercising these subcommands.

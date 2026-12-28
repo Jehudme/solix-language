@@ -70,8 +70,8 @@ flowchart LR
 
 | Job | Runner | Needs | Condition | Key Artifacts / Secrets |
 | :--- | :--- | :--- | :--- | :--- |
-| `pr-risk-audit` | `ubuntu-latest` | — | `pull_request` targeting `dev` | Uploads `pr-risk-audit`; `github.token` (`pull-requests: write`, `issues: write`) |
-| `security-audit` | `ubuntu-latest` | — | `schedule`, `workflow_dispatch`, or `pull_request` targeting `dev` | Cache `~/.cache/solix-ci-tools`; `contents: read` |
+| `pr-risk-audit` | `ubuntu-latest` | - | `pull_request` targeting `dev` | Uploads `pr-risk-audit`; `github.token` (`pull-requests: write`, `issues: write`) |
+| `security-audit` | `ubuntu-latest` | - | `schedule`, `workflow_dispatch`, or `pull_request` targeting `dev` | Cache `~/.cache/solix-ci-tools`; `contents: read` |
 | `codeql` | `ubuntu-latest` (`actions`, `python`) | `pr-risk-audit` | `!cancelled()` and (`schedule`, `workflow_dispatch`, or `has_codeql_changes == 'true'`) | SARIF upload (`security-events: write`) |
 | `lint-and-docs` | `ubuntu-latest` | `pr-risk-audit` | `workflow_dispatch` or `pull_request` targeting `dev` | Uploads `staged-offline-docs`; `contents: read` |
 | `test-matrix` | `ubuntu-latest`, `macos-latest`, `windows-latest` | `pr-risk-audit`, `lint-and-docs` | `lint-and-docs == 'success'` and (`workflow_dispatch` or `docs_only != 'true'`) | Downloads `staged-offline-docs`; restores `solix-bundled` cache |
@@ -141,13 +141,13 @@ Sticky comment updates on same-repo PRs wrap `gh api` calls in error-handling gu
 ## References
 
 ### Uses / Redirects To
-- [Workflows Index](README.md) — Parent category index for all GitHub Actions workflows.
-- [Composite Setup Action (`solix-setup`)](solix_setup.md) — Shared composite action invoked by `pr-risk-audit`, `lint-and-docs`, `test-matrix`, `coverage`, and `pr-benchmark`.
-- [Verification Index](../verification/README.md) — Detailed specifications for `pr_risk_audit.py`, `detect_changed_subsystems.py`, `doc_sync_check.py`, `verify_docs.py`, `verify_doc_links.py`, `render_coverage_summary.py`, and test runners.
-- [Benchmarks Index](../benchmarks/README.md) — Detailed specifications for `solix_bench.py` verification and same-host PR comparison.
-- [Docs Site Builder](../publishing/docs_site_builder.md) — Offline HTML portal builder run in `lint-and-docs` and verified in `test-matrix`.
+- [Workflows Index](README.md): Parent category index for all GitHub Actions workflows.
+- [Composite Setup Action (`solix-setup`)](solix_setup.md): Shared composite action invoked by `pr-risk-audit`, `lint-and-docs`, `test-matrix`, `coverage`, and `pr-benchmark`.
+- [Verification Index](../verification/README.md): Detailed specifications for `pr_risk_audit.py`, `detect_changed_subsystems.py`, `doc_sync_check.py`, `verify_docs.py`, `verify_doc_links.py`, `render_coverage_summary.py`, and test runners.
+- [Benchmarks Index](../benchmarks/README.md): Detailed specifications for `solix_bench.py` verification and same-host PR comparison.
+- [Docs Site Builder](../publishing/docs_site_builder.md): Offline HTML portal builder run in `lint-and-docs` and verified in `test-matrix`.
 
 ### Used By / Referenced From
-- [Workflows Index](README.md) — Lists `ci.yml` as the primary repository validation workflow.
-- [Dependabot Auto-Merge Workflow (`dependabot-auto-merge.yml`)](dependabot_auto_merge.md) — Triggers on `workflow_run` completion of `Solix Continuous Integration`.
-- [Production Release Workflow (`release.yml`)](production_release.md) — Verifies that `ci.yml` check runs succeeded on `origin/dev` before promoting to `master`.
+- [Workflows Index](README.md): Lists `ci.yml` as the primary repository validation workflow.
+- [Dependabot Auto-Merge Workflow (`dependabot-auto-merge.yml`)](dependabot_auto_merge.md): Triggers on `workflow_run` completion of `Solix Continuous Integration`.
+- [Production Release Workflow (`release.yml`)](production_release.md): Verifies that `ci.yml` check runs succeeded on `origin/dev` before promoting to `master`.

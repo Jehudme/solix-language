@@ -65,13 +65,13 @@ After extraction completes, `validate_archive_host_compatibility` checks `manife
 ## References
 
 ### Uses / Redirects To
-- [Bundling Index](README.md) — Parent bundling category overview indexing all container and build specifications.
-- [Project Builder (`solix build` Phase 0–6 Orchestrator)](project_builder.md) — Details how staging directories, slim manifests, checksums, and `.slxp` archives are produced during a build.
-- [Packaged Resources & `res://` URI Model](resource_staging.md) — Specifies Zip-Slip path validation (`validate_archive_relative_path`) and `resources/` extraction rules.
-- [Manifest Schema](../project_config/manifest_schema.md) — Defines `ProjectManifest`, `ProfileConfig`, and `supported_platforms` / `native_library_checksums` serialization.
-- [SLXB Binary Format](../outputs/slxb_format.md) — Documents the `BinaryProgram` binary encoding stored in `binaries.slxb`.
-- [Runtime FFI Native Loader](../../runtime/ffi/native_loader.md) — Explains how the VM loads extracted host shared libraries from `LoadedSlxp::native_libraries`.
+- [Bundling Index](README.md): Parent bundling category overview indexing all container and build specifications.
+- [Project Builder (`solix build` Phase 0–6 Orchestrator)](project_builder.md): Details how staging directories, slim manifests, checksums, and `.slxp` archives are produced during a build.
+- [Packaged Resources & `res://` URI Model](resource_staging.md): Specifies Zip-Slip path validation (`validate_archive_relative_path`) and `resources/` extraction rules.
+- [Manifest Schema](../project_config/manifest_schema.md): Defines `ProjectManifest`, `ProfileConfig`, and `supported_platforms` / `native_library_checksums` serialization.
+- [SLXB Binary Format](../outputs/slxb_format.md): Documents the `BinaryProgram` binary encoding stored in `binaries.slxb`.
+- [Runtime FFI Native Loader](../../runtime/ffi/native_loader.md): Explains how the VM loads extracted host shared libraries from `LoadedSlxp::native_libraries`.
 
 ### Used By / Referenced From
-- [Bundling Index](README.md) — Lists this specification as the normative `.slxp` ZIP container contract.
-- [Toolchain Build Command](../../toolchain/commands/build.md) — References this specification for the packaged `.slxp` / `.slxarc` output format emitted by `solix build`.
+- [Bundling Index](README.md): Lists this specification as the normative `.slxp` ZIP container contract.
+- [Toolchain Build Command](../../toolchain/commands/build.md): References this specification for the packaged `.slxp` / `.slxarc` output format emitted by `solix build`.

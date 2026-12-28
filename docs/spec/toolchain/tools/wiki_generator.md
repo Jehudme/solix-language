@@ -17,7 +17,7 @@ To keep repository governance separate from end-user documentation, `collect_use
 > [!NOTE]
 > CLI flags for viewing or exporting the portal (`[TOPIC]`, `--search`, `--no-open`, `--output`, `--path`) are specified in [`solix wiki`](../commands/wiki.md). Compile-time packing into `EMBEDDED_WIKI_DOCS_PACK` and runtime extraction into `$SOLIX_HOME/cache/` are detailed in [Embedded Assets](../cli/embedded_assets.md).
 
-Relative `.md` links between user-facing pages are rewritten into relative `.html` links (mapping `README.md` to `index.html`), while links pointing outside the portal—such as Rust source files or `docs/guidelines/`—are rewritten to versioned GitHub `blob/v<version>/...` URLs so every link remains valid when opened from a local `file://` URI.
+Relative `.md` links between user-facing pages are rewritten into relative `.html` links (mapping `README.md` to `index.html`), while links pointing outside the portal, such as Rust source files or `docs/guidelines/`, are rewritten to versioned GitHub `blob/v<version>/...` URLs so every link remains valid when opened from a local `file://` URI.
 
 ## Source Collection, Exclusions & Staging Layout
 
@@ -45,13 +45,13 @@ At view time, `assets/app.js` renders the collapsible left navigation tree from 
 ## References
 
 ### Uses / Redirects To
-- [Tools Index](README.md) — Parent Developer Tools specification group indexing the Offline HTML Portal Generator.
-- [`solix wiki`](../commands/wiki.md) — Documents CLI flags, export behavior, and browser launch options for `execute_wiki`.
-- [Embedded Assets](../cli/embedded_assets.md) — Specifies how `crates/solix-toolchain/assets/docs/` is packed at compile time and materialized into `$SOLIX_HOME/cache/`.
-- [API Documentation Extractor](doc_generator.md) — Produces HTML API references that can be integrated into the portal via `--api-dir`.
-- [Docs Site CI Builder](../../cicd/publishing/docs_site_builder.md) — Documents CI automation that invokes `build_docs_site.py` during release staging.
+- [Tools Index](README.md): Parent Developer Tools specification group indexing the Offline HTML Portal Generator.
+- [`solix wiki`](../commands/wiki.md): Documents CLI flags, export behavior, and browser launch options for `execute_wiki`.
+- [Embedded Assets](../cli/embedded_assets.md): Specifies how `crates/solix-toolchain/assets/docs/` is packed at compile time and materialized into `$SOLIX_HOME/cache/`.
+- [API Documentation Extractor](doc_generator.md): Produces HTML API references that can be integrated into the portal via `--api-dir`.
+- [Docs Site CI Builder](../../cicd/publishing/docs_site_builder.md): Documents CI automation that invokes `build_docs_site.py` during release staging.
 
 ### Used By / Referenced From
-- [Tools Index](README.md) — Indexes the Offline HTML Portal Generator as the `build_docs_site.py` and `solix wiki` engine specification.
-- [`solix wiki`](../commands/wiki.md) — Delegates static HTML generation, `docs/guidelines/` exclusion, and `search_index.js` format details to this page.
-- [Embedded Assets](../cli/embedded_assets.md) — References this specification for how the embedded wiki HTML portal is constructed prior to packing.
+- [Tools Index](README.md): Indexes the Offline HTML Portal Generator as the `build_docs_site.py` and `solix wiki` engine specification.
+- [`solix wiki`](../commands/wiki.md): Delegates static HTML generation, `docs/guidelines/` exclusion, and `search_index.js` format details to this page.
+- [Embedded Assets](../cli/embedded_assets.md): References this specification for how the embedded wiki HTML portal is constructed prior to packing.

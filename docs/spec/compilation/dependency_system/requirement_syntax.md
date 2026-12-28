@@ -75,11 +75,11 @@ Malformed CLI specifiers, empty package names, invalid `:profile` suffixes, empt
 ## References
 
 ### Uses / Redirects To
-- [Dependency System Index](README.md) — Parent category overview summarizing how requirement syntax feeds into version solving and checksum verification.
-- [Package Solver](solver.md) — Consumes parsed `DependencyRequirement` structs to resolve compatible package versions and expand transitive graphs.
-- [Visibility Rules](../project_config/visibility_rules.md) — Enforces `private` and `public` re-export boundaries on resolved dependencies during semantic binding.
+- [Dependency System Index](README.md): Parent category overview summarizing how requirement syntax feeds into version solving and checksum verification.
+- [Package Solver](solver.md): Consumes parsed `DependencyRequirement` structs to resolve compatible package versions and expand transitive graphs.
+- [Visibility Rules](../project_config/visibility_rules.md): Enforces `private` and `public` re-export boundaries on resolved dependencies during semantic binding.
 
 ### Used By / Referenced From
-- [Dependency System Index](README.md) — Indexes this specification as the entry point for dependency declaration rules.
-- [Toolchain Add Command](../../toolchain/commands/add.md) — Parses CLI dependency specifiers when adding packages to `manifest.yaml`.
-- [Toolchain Compile Command](../../toolchain/commands/compile.md) — Parses `--deps` requirement strings passed directly on the command line.
+- [Dependency System Index](README.md): Indexes this specification as the entry point for dependency declaration rules.
+- [Toolchain Add Command](../../toolchain/commands/add.md): Parses CLI dependency specifiers when adding packages to `manifest.yaml`.
+- [Toolchain Compile Command](../../toolchain/commands/compile.md): Parses `--deps` requirement strings passed directly on the command line.

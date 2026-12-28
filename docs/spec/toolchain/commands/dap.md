@@ -1,4 +1,4 @@
-# `solix dap` — Debug Adapter Protocol Server
+# `solix dap`
 
 | Field | Value |
 | :--- | :--- |
@@ -10,7 +10,7 @@
 
 ## Summary
 
-The `solix dap` subcommand starts the Solix Debug Adapter Protocol (DAP) server over stdio or TCP, enabling interactive source-level debugging—line/conditional/hit-count/logpoint breakpoints, statement stepping, call-stack inspection, ARC object traversal, and Watch expression evaluation—in VS Code and other DAP-compliant IDEs.
+The `solix dap` subcommand starts the Solix Debug Adapter Protocol (DAP) server over stdio or TCP, enabling interactive source-level debugging, line/conditional/hit-count/logpoint breakpoints, statement stepping, call-stack inspection, ARC object traversal, and Watch expression evaluation, in VS Code and other DAP-compliant IDEs.
 
 > [!NOTE]
 > `solix dap` is spawned automatically by IDE debug extensions rather than invoked manually. For the full DAP lifecycle, launch schema, and VM debug hook protocol, see [DAP Protocol Index](../services/dap/README.md).
@@ -64,9 +64,9 @@ Solix DAP server listening on 127.0.0.1:4711
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Lists `solix dap` alongside peer CLI subcommands in the toolchain command catalog.
-- [CLI Dispatcher](../cli/dispatcher.md) — Defines global CLI routing and clap argument parsing for `DapArgs`.
-- [DAP Protocol Index](../services/dap/README.md) — Specifies DAP protocol handlers, breakpoint controller state, and VM debug hooks in `solix-dap`.
+- [Commands Index](README.md): Lists `solix dap` alongside peer CLI subcommands in the toolchain command catalog.
+- [CLI Dispatcher](../cli/dispatcher.md): Defines global CLI routing and clap argument parsing for `DapArgs`.
+- [DAP Protocol Index](../services/dap/README.md): Specifies DAP protocol handlers, breakpoint controller state, and VM debug hooks in `solix-dap`.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Indexes `solix dap` as the Debug Adapter Protocol server command.
+- [Commands Index](README.md): Indexes `solix dap` as the Debug Adapter Protocol server command.

@@ -109,12 +109,18 @@ pub struct CompilationOptions {
     pub debug_symbols: bool,
     /// Compile-time JIT policy stamped onto emitted functions (`Off`, `Tiered`, or `Eager`).
     pub jit_mode: solix_common::JitMode,
+    /// Preferred guest thread execution mode stamped into emitted `.slxb` binaries (`Os` or `Fiber`).
+    pub thread_mode: solix_common::ThreadMode,
+    /// Optional recommended dynamic heap size hint (in bytes) stamped into emitted `.slxb` binaries.
+    pub heap_size: Option<u64>,
     /// Whether to generate and serialize exported API header AST bytes and per-source disassembly snapshots (default true; false for executables unless overridden).
     pub emit_export_metadata: bool,
     /// Explicit compilation target kind (`Executable` or `Library`). Defaults to `Library` in raw compiler options; CLI/manifest resolution defaults to `Executable`.
     pub target_kind: solix_common::TargetKind,
     /// Whether unreachable local declarations are stripped prior to bytecode emission when an entrypoint exists.
     pub strip_dead_code: bool,
+    /// Whether package documentation (`docs/`) is enabled for bundling (default false).
+    pub docs: bool,
     /// Declared dynamic shared library dependencies required by this compilation.
     pub dynamic_libraries: Vec<String>,
     /// Whether `dependency_binaries` are treated as implicitly linked CLI packages (default true).
@@ -160,9 +166,12 @@ impl CompilationOptions {
             verify_checksums: true,
             debug_symbols: true,
             jit_mode: solix_common::JitMode::Tiered,
+            thread_mode: solix_common::ThreadMode::Os,
+            heap_size: None,
             emit_export_metadata: true,
             target_kind: solix_common::TargetKind::Library,
             strip_dead_code: false,
+            docs: false,
             dynamic_libraries: Vec::new(),
             implicit_link_dependency_binaries: true,
             log_level: solix_common::LogLevel::Warn,
@@ -238,6 +247,20 @@ impl CompilationOptions {
         self
     }
 
+    /// Sets the preferred guest thread mode stamped into emitted `.slxb` binaries.
+    #[must_use]
+    pub fn with_thread_mode(mut self, thread_mode: solix_common::ThreadMode) -> Self {
+        self.thread_mode = thread_mode;
+        self
+    }
+
+    /// Sets the optional recommended dynamic heap size hint (in bytes) stamped into emitted `.slxb` binaries.
+    #[must_use]
+    pub fn with_heap_size(mut self, heap_size: Option<u64>) -> Self {
+        self.heap_size = heap_size;
+        self
+    }
+
     /// Sets whether to generate and serialize exported API header AST bytes and per-source snapshots.
     #[must_use]
     pub fn with_emit_export_metadata(mut self, emit: bool) -> Self {
@@ -256,6 +279,13 @@ impl CompilationOptions {
     #[must_use]
     pub fn with_strip_dead_code(mut self, strip_dead_code: bool) -> Self {
         self.strip_dead_code = strip_dead_code;
+        self
+    }
+
+    /// Sets whether package documentation (`docs/`) is enabled for bundling.
+    #[must_use]
+    pub fn with_docs(mut self, docs: bool) -> Self {
+        self.docs = docs;
         self
     }
 
@@ -586,8 +616,12 @@ impl CompilationContext {
     /// Resolves the exact string slice from the source code corresponding to a token span.
     #[must_use]
     pub fn get_lexeme(&self, span: Span) -> &str {
-        let source = &self.sources[span.id as usize];
-        &source[span.start as usize..span.end as usize]
+        let Some(source) = self.sources.get(span.id as usize) else {
+            return "";
+        };
+        let start = span.start as usize;
+        let end = span.end as usize;
+        source.get(start..end).unwrap_or("")
     }
 
     /// Returns the source file name/path associated with a given `source_id`.
@@ -624,6 +658,9 @@ impl CompilationContext {
             self.ast[index] = None;
             self.binding_artifacts = None;
             self.emission_artifacts = None;
+            self.warnings.retain(|item| item.source_id != source_id);
+            self.binding_errors.retain(|(id, _)| *id != source_id);
+            self.clear_dependencies_for(source_id);
         }
     }
 
@@ -728,7 +765,9 @@ impl CompilationContext {
     /// Returns lexing errors if unrecognized tokens were encountered in the specified source file.
     pub fn lex_source(&mut self, source_id: u16) -> Result<(), Vec<LexingError>> {
         let index = source_id as usize;
-        let source_text = &self.sources[index];
+        let Some(source_text) = self.sources.get(index) else {
+            return Err(Vec::new());
+        };
         match crate::phases::lexing::lex_source(source_id, source_text) {
             Ok(tokens) => {
                 self.tokens[index] = tokens;
@@ -747,8 +786,10 @@ impl CompilationContext {
     /// Returns parsing errors if syntax violations were encountered in the specified source file.
     pub fn parse_source(&mut self, source_id: u16) -> Result<(), Vec<ParsingError>> {
         let index = source_id as usize;
-        let source_text = &self.sources[index];
-        let tokens = &self.tokens[index];
+        let (Some(source_text), Some(tokens)) = (self.sources.get(index), self.tokens.get(index))
+        else {
+            return Err(Vec::new());
+        };
         match crate::phases::parser::parse_source(source_id, tokens, source_text) {
             Ok(program_ast) => {
                 self.ast[index] = Some(program_ast);

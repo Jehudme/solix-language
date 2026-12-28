@@ -42,16 +42,16 @@ Setting `embed_ast = true` directs the emitter to serialize the package's `Publi
 ## References
 
 ### Uses / Redirects To
-- [Project Config Index](README.md) — Parent configuration category indexing target kinds alongside schema, profiles, presets, visibility, and errors.
-- [Self-Contained Build Profiles](profiles.md) — Explains how `resolve_profile` applies `apply_target_kind_defaults` and clears `entrypoint` for libraries.
-- [Optimization Level Presets (`0..=3`)](optimization_presets.md) — Explains how `opt_level >= 2` interacts with `strip_dead_code` for `executable` targets.
-- [Manifest Validation Errors (`E0401`–`E0405`)](manifest_errors.md) — Documents manifest-level schema errors when configuring `kind:` in `manifest.yaml`.
-- [Compilation Options](../inputs/compilation_options.md) — Carries `target_kind`, `embed_ast`, and `strip_dead_code` into the compiler pipeline.
-- [Project Builder](../bundling/project_builder.md) — Orchestrates packaging of `executable` and `library` targets into `.slxp` containers.
+- [Project Config Index](README.md): Parent configuration category indexing target kinds alongside schema, profiles, presets, visibility, and errors.
+- [Self-Contained Build Profiles](profiles.md): Explains how `resolve_profile` applies `apply_target_kind_defaults` and clears `entrypoint` for libraries.
+- [Optimization Level Presets (`0..=3`)](optimization_presets.md): Explains how `opt_level >= 2` interacts with `strip_dead_code` for `executable` targets.
+- [Manifest Validation Errors (`E0401`–`E0405`)](manifest_errors.md): Documents manifest-level schema errors when configuring `kind:` in `manifest.yaml`.
+- [Compilation Options](../inputs/compilation_options.md): Carries `target_kind`, `embed_ast`, and `strip_dead_code` into the compiler pipeline.
+- [Project Builder](../bundling/project_builder.md): Orchestrates packaging of `executable` and `library` targets into `.slxp` containers.
 
 ### Used By / Referenced From
-- [Project Config Index](README.md) — Parent configuration group.
-- [Toolchain Add Command](../../toolchain/commands/add.md) — Adds library dependencies whose `SLXAST01` exports are consumed during compilation.
-- [Toolchain Check Command](../../toolchain/commands/check.md) — Validates profile target kinds during manifest checking.
-- [Toolchain Compile Command](../../toolchain/commands/compile.md) — Accepts `--kind` overrides and resolves `TargetKind` defaults.
-- [Toolchain Build Command](../../toolchain/commands/build.md) — Produces `.slxp` archives configured as `executable` or `library`.
+- [Project Config Index](README.md): Parent configuration group.
+- [Toolchain Add Command](../../toolchain/commands/add.md): Adds library dependencies whose `SLXAST01` exports are consumed during compilation.
+- [Toolchain Check Command](../../toolchain/commands/check.md): Validates profile target kinds during manifest checking.
+- [Toolchain Compile Command](../../toolchain/commands/compile.md): Accepts `--kind` overrides and resolves `TargetKind` defaults.
+- [Toolchain Build Command](../../toolchain/commands/build.md): Produces `.slxp` archives configured as `executable` or `library`.

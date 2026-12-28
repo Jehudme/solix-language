@@ -73,7 +73,7 @@ public class Main {
 
 Omitting a `const` initializer, initializing a `const` binding with a runtime method call, or attempting to reassign a `const` variable or field triggers semantic diagnostics during Pass 3:
 
-```solix
+```solix,compile_fail
 package demo.invalid_const;
 
 public class Config {
@@ -111,17 +111,17 @@ In this counter-example, `uninitialized_port` and `dynamic_seed` fail constant-c
 ## References
 
 ### Uses / Redirects To
-- [Modifiers Index](README.md) — Parent modifiers overview comparing storage and immutability qualifiers.
-- [Modifier `static`](static.md) — Commonly paired with `const` (`public static const`) for shared module constants.
-- [Local Variable Declaration](../statements/declarations/variable.md) — Documents local `[const] Type name [= expr];` statement syntax and block scope.
-- [Field Declaration](../statements/declarations/field.md) — Documents class-level `const` fields and initializers.
-- [Assignment Expression](../expressions/assignment.md) — Details L-value assignment validation (`E0210`, `E0253`).
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Explains `is_constant_expression` validation (`E0287`) and immutability enforcement (`E0210`).
-- [Static Layout Emitter](../../compilation/pipeline/emitter/static_layout.md) — Explains how `static const` and top-level `const` fields are initialized in `@init`.
-- [Binder Diagnostics](../../compilation/diagnostics/binder_errors.md) — Catalogs `E0210`, `E0225`, `E0253`, `E0266`, `E0275`, `E0287`, and `E0328`.
+- [Modifiers Index](README.md): Parent modifiers overview comparing storage and immutability qualifiers.
+- [Modifier `static`](static.md): Commonly paired with `const` (`public static const`) for shared module constants.
+- [Local Variable Declaration](../statements/declarations/variable.md): Documents local `[const] Type name [= expr];` statement syntax and block scope.
+- [Field Declaration](../statements/declarations/field.md): Documents class-level `const` fields and initializers.
+- [Assignment Expression](../expressions/assignment.md): Details L-value assignment validation (`E0210`, `E0253`).
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Explains `is_constant_expression` validation (`E0287`) and immutability enforcement (`E0210`).
+- [Static Layout Emitter](../../compilation/pipeline/emitter/static_layout.md): Explains how `static const` and top-level `const` fields are initialized in `@init`.
+- [Binder Diagnostics](../../compilation/diagnostics/binder_errors.md): Catalogs `E0210`, `E0225`, `E0253`, `E0266`, `E0275`, `E0287`, and `E0328`.
 
 ### Used By / Referenced From
-- [Modifiers Index](README.md) — Lists `const` in the normative modifier matrix and navigation index.
-- [Local Variable Declaration](../statements/declarations/variable.md) — Delegates `const` local immutability rules to this specification.
-- [Field Declaration](../statements/declarations/field.md) — Delegates `const` field validation and write-protection rules to this specification.
-- [Static Layout Emitter](../../compilation/pipeline/emitter/static_layout.md) — Allocates static slots for top-level and `static const` fields.
+- [Modifiers Index](README.md): Lists `const` in the normative modifier matrix and navigation index.
+- [Local Variable Declaration](../statements/declarations/variable.md): Delegates `const` local immutability rules to this specification.
+- [Field Declaration](../statements/declarations/field.md): Delegates `const` field validation and write-protection rules to this specification.
+- [Static Layout Emitter](../../compilation/pipeline/emitter/static_layout.md): Allocates static slots for top-level and `static const` fields.

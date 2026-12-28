@@ -46,12 +46,12 @@ flowchart LR
 ## References
 
 ### Uses / Redirects To
-- [Language Architecture](language.md) — Explains Solix lexical structure, static nominal/structural types, modifiers, statements, expressions, and ownership semantics end-to-end.
-- [Compilation Architecture](compilation.md) — Explains `manifest.yaml` resolution, dependency graphs, `#![forbid(unsafe_code)]` compiler passes, native bridges, and binary packaging.
-- [Runtime VM Architecture](runtime.md) — Explains bytecode verification, relocation, register ISA dispatch, Cranelift JIT compilation, deterministic ARC memory, and C/Rust FFI bridges.
-- [Toolchain Architecture](toolchain.md) — Explains the CLI driver, local package store, 19 user subcommands, embedded portal builder, LSP 3.17, DAP, and VS Code integration.
-- [CICD Architecture](cicd.md) — Explains workflow orchestration, security and documentation parity gates, performance benchmarks, Dependabot automation, and production releases.
+- [Language Architecture](language.md): Explains Solix lexical structure, static nominal/structural types, modifiers, statements, expressions, and ownership semantics end-to-end.
+- [Compilation Architecture](compilation.md): Explains `manifest.yaml` resolution, dependency graphs, `#![forbid(unsafe_code)]` compiler passes, native bridges, and binary packaging.
+- [Runtime VM Architecture](runtime.md): Explains bytecode verification, relocation, register ISA dispatch, Cranelift JIT compilation, deterministic ARC memory, and C/Rust FFI bridges.
+- [Toolchain Architecture](toolchain.md): Explains the CLI driver, local package store, 19 user subcommands, embedded portal builder, LSP 3.17, DAP, and VS Code integration.
+- [CICD Architecture](cicd.md): Explains workflow orchestration, security and documentation parity gates, performance benchmarks, Dependabot automation, and production releases.
 
 ### Used By / Referenced From
-- [Master Documentation Hub](../README.md) — Routes contributors and readers from the documentation entry portal into all six domain architectures.
-- [Repository Root README](../../README.md) — Links repository visitors directly to the core architectural pillars.
+- [Master Documentation Hub](../README.md): Routes contributors and readers from the documentation entry portal into all five domain architectures.
+- [Repository Root README](../../README.md): Links repository visitors directly to the core architectural pillars.

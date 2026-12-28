@@ -33,7 +33,7 @@ The composite action exposes ten optional string inputs and one output (`bundled
 | `enable-node` | `"false"` | Provisions Node.js `22` with `npm` cache keyed on `editors/vscode/package-lock.json` |
 | `restore-bundled-libs` | `"false"` | Restores `crates/solix-toolchain/assets/packages` via `actions/cache` |
 | `bundled-libs-key-prefix` | `"solix-bundled"` | Prefix for `${{ prefix }}-${{ runner.os }}-${{ hashFiles('libraries/**', 'crates/solix-toolchain/assets/scripts/**', 'scripts/release/build_default_libraries.py') }}` |
-| **Output:** `bundled-libs-cache-hit` | — | Mirrors `steps.bundled-libs-cache.outputs.cache-hit` (`"true"` on cache hit) |
+| **Output:** `bundled-libs-cache-hit` | - | Mirrors `steps.bundled-libs-cache.outputs.cache-hit` (`"true"` on cache hit) |
 
 ```yaml
 - name: Set up Rust, Cargo cache, Python, Node.js, and bundled package cache
@@ -55,10 +55,10 @@ Because `rust-cache` and `actions/cache` evaluate `if:` conditions on string equ
 ## References
 
 ### Uses / Redirects To
-- [Workflows Index](README.md) — Parent category index documenting how workflows share `solix-setup`.
+- [Workflows Index](README.md): Parent category index documenting how workflows share `solix-setup`.
 
 ### Used By / Referenced From
-- [Workflows Index](README.md) — Lists `solix-setup` as the shared composite action.
-- [Continuous Integration Workflow (`ci.yml`)](ci.md) — Uses `solix-setup` across `pr-risk-audit`, `lint-and-docs`, `test-matrix`, `coverage`, and `pr-benchmark`.
-- [Rolling Dev Pre-Release Workflow (`dev-release.yml`)](dev_release.md) — Uses `solix-setup` with `llvm-tools-preview`, `ci-linux` shared cache, and `solix-bundled-dev-all`.
-- [Production Release Workflow (`release.yml`)](production_release.md) — Uses `solix-setup` in `prepare-release` and `sync-wiki`.
+- [Workflows Index](README.md): Lists `solix-setup` as the shared composite action.
+- [Continuous Integration Workflow (`ci.yml`)](ci.md): Uses `solix-setup` across `pr-risk-audit`, `lint-and-docs`, `test-matrix`, `coverage`, and `pr-benchmark`.
+- [Rolling Dev Pre-Release Workflow (`dev-release.yml`)](dev_release.md): Uses `solix-setup` with `llvm-tools-preview`, `ci-linux` shared cache, and `solix-bundled-dev-all`.
+- [Production Release Workflow (`release.yml`)](production_release.md): Uses `solix-setup` in `prepare-release` and `sync-wiki`.

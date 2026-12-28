@@ -10,7 +10,7 @@
 
 ## Summary
 
-`control_flow.rs` implements `Emitter::emit_statement` and lowers all structured imperative control flow—blocks, conditionals (`if`/`else`, `switch`), loops (`while`, `do..while`, `for`), non-local jumps (`break`, `continue`, `return`), exception blocks (`try`/`catch`/`finally`, `throw`), assertions (`assert`), and process termination (`exit`)—into linear 64-bit bytecode instructions.
+`control_flow.rs` implements `Emitter::emit_statement` and lowers all structured imperative control flow, blocks, conditionals (`if`/`else`, `switch`), loops (`while`, `do..while`, `for`), non-local jumps (`break`, `continue`, `return`), exception blocks (`try`/`catch`/`finally`, `throw`), assertions (`assert`), and process termination (`exit`), into linear 64-bit bytecode instructions.
 
 Because bytecode is emitted in a single forward pass over the AST, forward branch targets are not yet known when conditional or unconditional jump instructions are written. The emitter solves this with `patch_jump_offset` and a stack of `LoopContext` records that accumulate pending `break_patches` and `continue_patches` instruction indices until their target program counters (PCs) are reached.
 
@@ -64,13 +64,13 @@ For an `if`/`else` branch inside a `for` loop (`for (int32 i = 0; i < n; i++) { 
 ## References
 
 ### Uses / Redirects To
-- [Emitter Index](README.md) — Places control flow lowering within the bytecode emitter subsystem.
-- [Bytecode Emitter Driver](bytecode_emitter.md) — Calls `emit_statement` for function bodies and manages `finally_stack` and `reference_registers`.
-- [Register Allocator](register_allocator.md) — Provides `scope_depth`, `enter_scope`, `exit_scope`, and `scopes_allocated_from` for lexical lifetime tracking.
-- [ARC Insertion](arc_insertion.md) — Details `emit_block_exit_arc_cleanup` and `emit_return_arc_cleanup` semantics.
-- [Exception Tables](exception_tables.md) — Explains `try`/`catch`/`finally` handler table emission invoked by `emit_try_statement`.
-- [Emission Errors](../../diagnostics/emission_errors.md) — Documents `E0304` (`JumpOffsetOverflow`) for out-of-range branch offsets.
+- [Emitter Index](README.md): Places control flow lowering within the bytecode emitter subsystem.
+- [Bytecode Emitter Driver](bytecode_emitter.md): Calls `emit_statement` for function bodies and manages `finally_stack` and `reference_registers`.
+- [Register Allocator](register_allocator.md): Provides `scope_depth`, `enter_scope`, `exit_scope`, and `scopes_allocated_from` for lexical lifetime tracking.
+- [ARC Insertion](arc_insertion.md): Details `emit_block_exit_arc_cleanup` and `emit_return_arc_cleanup` semantics.
+- [Exception Tables](exception_tables.md): Explains `try`/`catch`/`finally` handler table emission invoked by `emit_try_statement`.
+- [Emission Errors](../../diagnostics/emission_errors.md): Documents `E0304` (`JumpOffsetOverflow`) for out-of-range branch offsets.
 
 ### Used By / Referenced From
-- [Emitter Index](README.md) — Indexes this specification as the control flow lowering module.
-- [Closures Lowering](closures.md) — Calls `emit_block_statement` with a fresh `LoopContext` stack when lowering block-bodied lambdas.
+- [Emitter Index](README.md): Indexes this specification as the control flow lowering module.
+- [Closures Lowering](closures.md): Calls `emit_block_statement` with a fresh `LoopContext` stack when lowering block-bodied lambdas.

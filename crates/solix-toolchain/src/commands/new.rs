@@ -533,6 +533,7 @@ fn render_project_manifest_yaml(spec: &ProjectManifestRenderSpec<'_>) -> String 
     }
     lines.extend([
         "    optimization_level: 3".to_string(),
+        "    docs: true".to_string(),
         "    sources: *sources".to_string(),
         "    platforms:".to_string(),
         if spec.native_key.is_some() {
@@ -564,6 +565,7 @@ fn render_project_manifest_yaml(spec: &ProjectManifestRenderSpec<'_>) -> String 
     }
     lines.extend([
         "    optimization_level: 0".to_string(),
+        "    docs: false".to_string(),
         "    sources: *sources".to_string(),
         "    platforms:".to_string(),
         "      - host".to_string(),
@@ -584,6 +586,7 @@ fn render_project_manifest_yaml(spec: &ProjectManifestRenderSpec<'_>) -> String 
     lines.extend([
         format!("    entrypoint: {}", yaml_quoted_scalar(spec.test_entry)),
         "    optimization_level: 0".to_string(),
+        "    docs: false".to_string(),
         "    sources:".to_string(),
         "      - src".to_string(),
         "      - tests".to_string(),

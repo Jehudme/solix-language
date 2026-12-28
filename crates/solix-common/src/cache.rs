@@ -201,7 +201,14 @@ impl PackageCache for InMemoryPackageCache {
         program: &BinaryProgram,
         raw_binary_bytes: &[u8],
     ) -> Result<(), EmissionError> {
-        let archive_sha256 = sha256_file(source_archive_path).unwrap_or_default();
+        let archive_sha256 = sha256_file(source_archive_path).map_err(|io_error| {
+            EmissionError::ContainerSerializationFailed {
+                reason: format!(
+                    "Failed to hash archive '{}' for in-memory cache: {io_error}",
+                    source_archive_path.display()
+                ),
+            }
+        })?;
 
         let mut write_guard = self.entries.write().map_err(|poison_error| {
             EmissionError::ContainerSerializationFailed {
@@ -255,6 +262,24 @@ impl FilesystemPackageCache {
         &self.cache_root
     }
 
+    fn safe_package_segment(package_name: &str) -> String {
+        let safe_name: String = package_name
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.' {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
+            "package".to_string()
+        } else {
+            safe_name
+        }
+    }
+
     fn package_entry_dir(
         &self,
         package_name: &str,
@@ -262,8 +287,9 @@ impl FilesystemPackageCache {
         source_archive_path: &Path,
     ) -> PathBuf {
         let discriminator = archive_cache_discriminator(source_archive_path);
+        let safe_name = Self::safe_package_segment(package_name);
         self.cache_root
-            .join(format!("{package_name}-{version}-{discriminator}"))
+            .join(format!("{safe_name}-{version}-{discriminator}"))
     }
 }
 
@@ -276,7 +302,8 @@ impl PackageCache for FilesystemPackageCache {
     ) -> Result<Option<BinaryProgram>, EmissionError> {
         let entry_dir = self.package_entry_dir(package_name, version, source_archive_path);
         let meta_file = entry_dir.join("meta.json");
-        let binary_file = entry_dir.join("bin").join(format!("{package_name}.slxb"));
+        let safe_name = Self::safe_package_segment(package_name);
+        let binary_file = entry_dir.join("bin").join(format!("{safe_name}.slxb"));
 
         if !meta_file.exists() || !binary_file.exists() {
             return Ok(None);
@@ -304,32 +331,26 @@ impl PackageCache for FilesystemPackageCache {
             return Ok(None);
         }
 
-        // Fast-path: if both size and modification timestamp match, skip re-hashing
-        // multi-MB archives and cached binaries on every compile.
-        let current_mtime_ns = file_mtime_ns(&source_metadata);
-        let fast_path_hit = cached_meta.source_archive_mtime_ns.is_some()
-            && current_mtime_ns == cached_meta.source_archive_mtime_ns;
+        // Always verify source archive cryptographic hash to prevent stale/corrupt hits
+        // on filesystems with coarse mtime resolution or same-size in-place edits.
+        let _ = file_mtime_ns(&source_metadata);
+        let actual_archive_sha256 = match sha256_file(source_archive_path) {
+            Ok(digest) => digest,
+            Err(_) => return Ok(None),
+        };
 
-        if !fast_path_hit {
-            // 3. Validate source archive cryptographic hash
-            let actual_archive_sha256 = match sha256_file(source_archive_path) {
-                Ok(digest) => digest,
-                Err(_) => return Ok(None),
-            };
-
-            if actual_archive_sha256 != cached_meta.source_archive_sha256 {
-                let _ = fs::remove_dir_all(&entry_dir);
-                return Ok(None);
-            }
+        if actual_archive_sha256 != cached_meta.source_archive_sha256 {
+            let _ = fs::remove_dir_all(&entry_dir);
+            return Ok(None);
         }
 
-        // 4. Read cached binary and verify its integrity when not on mtime fast-path
+        // 4. Read cached binary and verify its integrity
         let binary_bytes = match fs::read(&binary_file) {
             Ok(bytes) => bytes,
             Err(_) => return Ok(None),
         };
 
-        if !fast_path_hit {
+        {
             let actual_binary_sha256 = sha256_bytes(&binary_bytes);
             let formatted_actual_sha256 = crate::hash::format_hex_digest(&actual_binary_sha256);
             if formatted_actual_sha256 != cached_meta.cached_binary_sha256 {
@@ -399,9 +420,10 @@ impl PackageCache for FilesystemPackageCache {
 
         static CACHE_WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq_id = CACHE_WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let target_binary = bin_dir.join(format!("{package_name}.slxb"));
+        let safe_name = Self::safe_package_segment(package_name);
+        let target_binary = bin_dir.join(format!("{safe_name}.slxb"));
         let temp_binary = bin_dir.join(format!(
-            "{package_name}.slxb.{}.{}.tmp",
+            "{safe_name}.slxb.{}.{}.tmp",
             std::process::id(),
             seq_id
         ));
@@ -440,14 +462,12 @@ impl PackageCache for FilesystemPackageCache {
 
         if let Err(io_error) = fs::rename(&temp_binary, &target_binary) {
             let _ = fs::remove_file(&temp_binary);
-            if !target_binary.exists() {
-                return Err(EmissionError::ContainerSerializationFailed {
-                    reason: format!(
-                        "Failed to atomically rename cache file to '{}': {io_error}",
-                        target_binary.display()
-                    ),
-                });
-            }
+            return Err(EmissionError::ContainerSerializationFailed {
+                reason: format!(
+                    "Failed to atomically rename cache file to '{}': {io_error}",
+                    target_binary.display()
+                ),
+            });
         }
 
         // Write meta.json via atomic rename
@@ -472,14 +492,12 @@ impl PackageCache for FilesystemPackageCache {
 
         if let Err(io_error) = fs::rename(&meta_temp, &meta_target) {
             let _ = fs::remove_file(&meta_temp);
-            if !meta_target.exists() {
-                return Err(EmissionError::ContainerSerializationFailed {
-                    reason: format!(
-                        "Failed to atomically rename meta file to '{}': {io_error}",
-                        meta_target.display()
-                    ),
-                });
-            }
+            return Err(EmissionError::ContainerSerializationFailed {
+                reason: format!(
+                    "Failed to atomically rename meta file to '{}': {io_error}",
+                    meta_target.display()
+                ),
+            });
         }
 
         Ok(())

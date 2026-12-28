@@ -10,9 +10,9 @@
 
 ## Summary
 
-All Solix bytecode execution—both high-throughput production runs and single-instruction debugger stepping—converges on a single const-generic dispatch engine: `VirtualMachine::run_fast_trap<const SINGLE_STEP: bool, const TRACK_METRICS: bool>`. Rather than maintaining separate interpreter implementations that could drift semantically, `run_fast_internal<SINGLE_STEP>` monomorphizes `run_fast_trap` into three specialized machine-code loops: `<false, false>` for zero-overhead fast execution, `<false, true>` when telemetry counters are enabled, and `<true, true>` for `run_fast_step` debug stepping.
+All Solix bytecode execution, both high-throughput production runs and single-instruction debugger stepping, converges on a single const-generic dispatch engine: `VirtualMachine::run_fast_trap<const SINGLE_STEP: bool, const TRACK_METRICS: bool>`. Rather than maintaining separate interpreter implementations that could drift semantically, `run_fast_internal<SINGLE_STEP>` monomorphizes `run_fast_trap` into three specialized machine-code loops: `<false, false>` for zero-overhead fast execution, `<false, true>` when telemetry counters are enabled, and `<true, true>` for `run_fast_step` debug stepping.
 
-Inside `run_fast_trap`, the VM caches the active [Call Frame](call_frames.md)'s `inst_ptr`, `pc`, `reg_base`, `current_binary_id`, and `current_static_base` in local variables, eliminating repeated `Vec` indexing on every instruction. Error paths are outlined behind `VmTrap`—a `#[repr(transparent)]` 8-byte `Box<RuntimeError>` wrapper—so `Result<(), VmTrap>` fits in a single machine register and cold error-formatting code never pollutes the hot dispatch loop's instruction cache or register allocation. When an unhandled `UserException` unwinds `call_frames`, `throw_exception` snapshots the throwing stack into `last_exception_trace` so `VirtualMachine::format_runtime_error` always reports full call-stack frames.
+Inside `run_fast_trap`, the VM caches the active [Call Frame](call_frames.md)'s `inst_ptr`, `pc`, `reg_base`, `current_binary_id`, and `current_static_base` in local variables, eliminating repeated `Vec` indexing on every instruction. Error paths are outlined behind `VmTrap`, a `#[repr(transparent)]` 8-byte `Box<RuntimeError>` wrapper, so `Result<(), VmTrap>` fits in a single machine register and cold error-formatting code never pollutes the hot dispatch loop's instruction cache or register allocation. When an unhandled `UserException` unwinds `call_frames`, `throw_exception` snapshots the throwing stack into `last_exception_trace` so `VirtualMachine::format_runtime_error` always reports full call-stack frames.
 
 > [!IMPORTANT]
 > `vm/fast.rs` and `vm/engine.rs` enforce `#![deny(unsafe_op_in_unsafe_fn)]`. Unchecked pointer arithmetic on `inst_ptr` and `reg_base` is sound because the bytecode verifier guarantees valid `pc` bounds and `register_count` limits before execution begins.
@@ -46,15 +46,15 @@ At the public `VirtualMachine` boundary in `engine.rs`, `VirtualMachine::run()` 
 ## References
 
 ### Uses / Redirects To
-- [Execution Index](README.md) — Parent execution subsystem overview.
-- [VM ISA](isa.md) — Encoded 64-bit instructions dispatched by `run_fast_trap`.
-- [Value Model](value_model.md) — `Value` operands read and written in `register_stack`.
-- [Call Frames](call_frames.md) — `CallFrame` and `FunctionCodeSpan` structures cached by the loop.
-- [Inline Quickening](quickening.md) — In-place instruction patching triggered during dispatch.
-- [Cranelift JIT](jit/README.md) — Native machine-code fast path invoked when `!SINGLE_STEP`.
-- [Exception Unwinding](../memory/unwinding.md) — Stack unwinding invoked by `Throw`.
-- [Runtime Traps](../errors/runtime_traps.md) — Trap codes `R0000`–`R0027` surfaced by `VmTrap`.
+- [Execution Index](README.md): Parent execution subsystem overview.
+- [VM ISA](isa.md): Encoded 64-bit instructions dispatched by `run_fast_trap`.
+- [Value Model](value_model.md): `Value` operands read and written in `register_stack`.
+- [Call Frames](call_frames.md): `CallFrame` and `FunctionCodeSpan` structures cached by the loop.
+- [Inline Quickening](quickening.md): In-place instruction patching triggered during dispatch.
+- [Cranelift JIT](jit/README.md): Native machine-code fast path invoked when `!SINGLE_STEP`.
+- [Exception Unwinding](../memory/unwinding.md): Stack unwinding invoked by `Throw`.
+- [Runtime Traps](../errors/runtime_traps.md): Trap codes `R0000`–`R0027` surfaced by `VmTrap`.
 
 ### Used By / Referenced From
-- [Execution Index](README.md) — Parent execution group.
-- [Runtime Traps](../errors/runtime_traps.md) — Documents the `RuntimeErrorCode` variants wrapped by `VmTrap`.
+- [Execution Index](README.md): Parent execution group.
+- [Runtime Traps](../errors/runtime_traps.md): Documents the `RuntimeErrorCode` variants wrapped by `VmTrap`.

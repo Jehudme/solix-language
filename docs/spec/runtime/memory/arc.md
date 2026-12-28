@@ -56,19 +56,19 @@ release_reference(root_addr)  ──►  take self.release_worklist, push(root_a
 
 To break ownership cycles deterministically without relying solely on the cycle collector, Solix supports `weak` object fields ([`weak` modifier](../../language/modifiers/weak.md)). At the bytecode level, field instructions carry `solix_common::bytecode::instruction::FLAG_WEAK` (`1`) in their flags byte. Writing to a `weak` field bypasses `inc_ref` on the target object and registers the slot in `VirtualHeap::record_weak_slot(owner_addr, slot_addr, target_addr)`.
 
-`WeakTracker` assigns each live target address a unique, non-zero 64-bit generation counter (`next_generation`, wrapping safely with `.max(1)`). Reading a `weak` field invokes `VirtualHeap::validate_weak_slot(slot_addr, raw_target_addr)`. If the target object has already been freed—or even if its heap address was immediately recycled for a newly allocated object with a different generation token—`validate_weak_slot` returns `false`, clears the stale slot metadata, and the VM materializes `Value::Null` instead of a dangling reference.
+`WeakTracker` assigns each live target address a unique, non-zero 64-bit generation counter (`next_generation`, wrapping safely with `.max(1)`). Reading a `weak` field invokes `VirtualHeap::validate_weak_slot(slot_addr, raw_target_addr)`. If the target object has already been freed, or even if its heap address was immediately recycled for a newly allocated object with a different generation token, `validate_weak_slot` returns `false`, clears the stale slot metadata, and the VM materializes `Value::Null` instead of a dangling reference.
 
 ```text
 Weak Write (FLAG_WEAK):  owner.weak_field = target (addr = 0x0200)
   ├─ live_targets[0x0200]    := gen 42  (assigned from monotonic 64-bit next_generation, >= 1)
   └─ slot_generations[slot]  := (0x0200, gen 42)   [no inc_ref on target]
 
-Case A — Live Weak Read (validate_weak_slot(slot, 0x0200)):
+Case A - Live Weak Read (validate_weak_slot(slot, 0x0200)):
   slot_generations[slot] == (0x0200, 42)
   AND live_targets[0x0200] == Some(42)
   AND header(0x0200).tag != Raw && ref_count > 0  ──► VALID  ──► returns Value::Ref(0x0200)
 
-Case B — Freed Target or Recycled Address (ABA Prevention):
+Case B - Freed Target or Recycled Address (ABA Prevention):
   1. Target at 0x0200 freed     ──► invalidate_weak_on_free_cold removes live_targets[0x0200]
   2. (Optional) New object allocated at same 0x0200 ──► receives fresh gen 43 (or absent from live_targets)
   3. Weak read checks live_targets[0x0200] != Some(42) ──► MISMATCH
@@ -84,12 +84,12 @@ In Cranelift-compiled functions, `OpCode::IncRef` and `OpCode::DecRef` check `Ji
 ## References
 
 ### Uses / Redirects To
-- [Virtual Heap (`VirtualHeap`)](virtual_heap.md) — Provides `allocate`, `deallocate`, `deallocate_pod_fast`, `record_weak_slot`, and `validate_weak_slot`.
-- [8-Byte `BlockHeader` & Object Memory Layout](object_layout.md) — Defines `ref_count`, `MAX_REF_COUNT`, `GcColor`, and `BlockTag::ObjectPod`.
-- [Synchronous Bacon-Rajan Cycle Collector](cycle_collector.md) — Handles non-zero decrements buffered as `Purple` candidate roots when `purple_buffer` reaches `cycle_threshold`.
-- [Weak Modifier](../../language/modifiers/weak.md) — Specifies the surface Solix `weak` field syntax and compile-time rules that emit `FLAG_WEAK`.
-- [Destructor Declaration](../../language/statements/declarations/destructor.md) — Specifies `~ClassName()` language semantics invoked synchronously when `ref_count` hits zero.
+- [Virtual Heap (`VirtualHeap`)](virtual_heap.md): Provides `allocate`, `deallocate`, `deallocate_pod_fast`, `record_weak_slot`, and `validate_weak_slot`.
+- [8-Byte `BlockHeader` & Object Memory Layout](object_layout.md): Defines `ref_count`, `MAX_REF_COUNT`, `GcColor`, and `BlockTag::ObjectPod`.
+- [Synchronous Bacon-Rajan Cycle Collector](cycle_collector.md): Handles non-zero decrements buffered as `Purple` candidate roots when `purple_buffer` reaches `cycle_threshold`.
+- [Weak Modifier](../../language/modifiers/weak.md): Specifies the surface Solix `weak` field syntax and compile-time rules that emit `FLAG_WEAK`.
+- [Destructor Declaration](../../language/statements/declarations/destructor.md): Specifies `~ClassName()` language semantics invoked synchronously when `ref_count` hits zero.
 
 ### Used By / Referenced From
-- [Memory & ARC Management Index](README.md) — Summarizes deterministic ARC within the runtime memory subsystem.
-- [Table-Driven Zero-Cost Exception Unwinding](unwinding.md) — Calls `release_reference` on `try_ref_regs` and `reference_registers` during stack unwinding.
+- [Memory & ARC Management Index](README.md): Summarizes deterministic ARC within the runtime memory subsystem.
+- [Table-Driven Zero-Cost Exception Unwinding](unwinding.md): Calls `release_reference` on `try_ref_regs` and `reference_registers` during stack unwinding.

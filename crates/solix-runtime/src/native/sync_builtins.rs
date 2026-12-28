@@ -671,6 +671,29 @@ fn current_thread_id(vm: &VirtualMachine) -> u64 {
     vm.thread_handle.thread_id
 }
 
+fn wait_on_queue_fiber_or_os(
+    manager: &crate::vm::thread::ThreadManager,
+    queue: &Arc<crate::vm::thread::VmSyncWaitQueue>,
+    epoch: u64,
+    slice: Duration,
+    already_counted: bool,
+) -> bool {
+    if crate::vm::fiber::is_in_fiber() {
+        if queue.try_consume_signal(epoch) {
+            return true;
+        }
+        let deadline = Instant::now().checked_add(slice);
+        let _ = crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::WaitQueue {
+            queue: Arc::clone(queue),
+            epoch,
+            already_counted,
+            deadline,
+        });
+        return queue.try_consume_signal(epoch);
+    }
+    manager.wait_on_queue_slice(queue, epoch, slice)
+}
+
 fn poll_sync_safepoint(vm: &mut VirtualMachine, context_label: &str) -> Result<(), RuntimeError> {
     let handle = vm.thread_handle.clone();
     check_current_safepoint_for_blocking(vm, &handle, context_label)
@@ -738,7 +761,8 @@ fn acquire_read_lock_impl(
     let state_offset = mutex_addr as usize + MUTEX_STATE_OFFSET;
     let owner_offset = mutex_addr as usize + MUTEX_OWNER_OFFSET;
     let self_tid = current_thread_id(vm);
-    let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms.max(0) as u64));
+    let deadline = timeout_ms
+        .and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms.max(0) as u64)));
 
     loop {
         let state_atomic = vm.heap.buffer.atomic_u32_ref(state_offset)?;
@@ -792,12 +816,6 @@ fn acquire_read_lock_impl(
             continue;
         };
         let epoch = manager.current_broadcast_epoch(&queue);
-        let _ = state_atomic.compare_exchange(
-            current,
-            current | WAITER_BIT,
-            Ordering::AcqRel,
-            Ordering::Relaxed,
-        );
         let refreshed = state_atomic.load(Ordering::Acquire);
         if (refreshed & (WRITER_BIT | POISON_BIT)) == 0 && (refreshed & WAITER_BIT) == 0 {
             continue;
@@ -810,7 +828,7 @@ fn acquire_read_lock_impl(
         };
         set_thread_waiting_state(vm, true);
         let _active_queue_guard = ActiveSyncQueueGuard::register(vm, &queue);
-        let _ = manager.wait_on_queue_slice(&queue, epoch, slice);
+        let _ = wait_on_queue_fiber_or_os(&manager, &queue, epoch, slice, false);
         drop(_active_queue_guard);
         set_thread_waiting_state(vm, false);
         poll_sync_safepoint(vm, "Mutex::read_lock")?;
@@ -872,7 +890,8 @@ fn acquire_write_lock_impl(
     let state_offset = mutex_addr as usize + MUTEX_STATE_OFFSET;
     let owner_offset = mutex_addr as usize + MUTEX_OWNER_OFFSET;
     let self_tid = current_thread_id(vm);
-    let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms.max(0) as u64));
+    let deadline = timeout_ms
+        .and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms.max(0) as u64)));
     let mut wait_edge_guard = SyncJoinWaitGuard::new(vm.thread_manager.clone(), self_tid);
 
     // WAITER_BIT lifecycle: track active waiting writers via an RAII guard held across
@@ -888,11 +907,14 @@ fn acquire_write_lock_impl(
     impl Drop for WriterWaiterGuard {
         fn drop(&mut self) {
             if self.queue.waiting_writers.fetch_sub(1, Ordering::AcqRel) == 1
+                && self.queue.waiting_writers.load(Ordering::Acquire) == 0
                 && let Ok(state_atomic) = self.heap_buffer.atomic_u32_ref(self.state_offset)
             {
                 let mut current = state_atomic.load(Ordering::Acquire);
                 loop {
-                    if (current & (WRITER_BIT | WAITER_BIT)) != WAITER_BIT {
+                    if (current & (WRITER_BIT | WAITER_BIT)) != WAITER_BIT
+                        || self.queue.waiting_writers.load(Ordering::Acquire) > 0
+                    {
                         break;
                     }
                     if state_atomic
@@ -975,12 +997,7 @@ fn acquire_write_lock_impl(
             });
         }
         let epoch = manager.current_broadcast_epoch(&queue);
-        let _ = state_atomic.compare_exchange(
-            current,
-            current | WAITER_BIT,
-            Ordering::AcqRel,
-            Ordering::Relaxed,
-        );
+        state_atomic.fetch_or(WAITER_BIT, Ordering::AcqRel);
         let refreshed = state_atomic.load(Ordering::Acquire);
         if (refreshed & (WRITER_BIT | READER_MASK | POISON_BIT)) == 0 {
             continue;
@@ -1004,7 +1021,7 @@ fn acquire_write_lock_impl(
         };
         set_thread_waiting_state(vm, true);
         let _active_queue_guard = ActiveSyncQueueGuard::register(vm, &queue);
-        let _ = manager.wait_on_queue_slice(&queue, epoch, slice);
+        let _ = wait_on_queue_fiber_or_os(&manager, &queue, epoch, slice, false);
         drop(_active_queue_guard);
         set_thread_waiting_state(vm, false);
         poll_sync_safepoint(vm, "Mutex::write_lock")?;
@@ -1025,7 +1042,21 @@ fn release_read_lock_impl(vm: &VirtualMachine, mutex_addr: u32) -> Result<(), Ru
             });
         }
         let next = if readers == 1 && (current & WAITER_BIT) != 0 {
-            current.wrapping_sub(1) & !WAITER_BIT
+            let queue_id = vm
+                .heap
+                .buffer
+                .atomic_u64_ref(mutex_addr as usize + MUTEX_QUEUE_OFFSET)?
+                .load(Ordering::Acquire);
+            let keep_waiter = queue_id != 0
+                && vm
+                    .thread_manager
+                    .get_wait_queue(queue_id)
+                    .is_some_and(|queue| queue.waiting_writers.load(Ordering::Acquire) > 0);
+            if keep_waiter {
+                current.wrapping_sub(1)
+            } else {
+                current.wrapping_sub(1) & !WAITER_BIT
+            }
         } else {
             current.wrapping_sub(1)
         };
@@ -1079,20 +1110,37 @@ fn release_write_lock_impl(
                 reason: "Attempted to unlock WriteLock that is not held".to_string(),
             });
         }
-        let next = (current & !(WRITER_BIT | WAITER_BIT)) | poison_flag;
+        let next = if (current & WAITER_BIT) != 0 {
+            let queue_id = vm
+                .heap
+                .buffer
+                .atomic_u64_ref(mutex_addr as usize + MUTEX_QUEUE_OFFSET)?
+                .load(Ordering::Acquire);
+            let keep_waiter = queue_id != 0
+                && vm
+                    .thread_manager
+                    .get_wait_queue(queue_id)
+                    .is_some_and(|queue| queue.waiting_writers.load(Ordering::Acquire) > 0);
+            let cleared = current & !WRITER_BIT;
+            if keep_waiter {
+                (cleared | WAITER_BIT) | poison_flag
+            } else {
+                (cleared & !WAITER_BIT) | poison_flag
+            }
+        } else {
+            (current & !(WRITER_BIT | WAITER_BIT)) | poison_flag
+        };
         if state_atomic
             .compare_exchange_weak(current, next, Ordering::Release, Ordering::Relaxed)
             .is_ok()
         {
-            if (current & WAITER_BIT) != 0 {
-                let queue_id = vm
-                    .heap
-                    .buffer
-                    .atomic_u64_ref(mutex_addr as usize + MUTEX_QUEUE_OFFSET)?
-                    .load(Ordering::Acquire);
-                if queue_id != 0 {
-                    vm.thread_manager.notify_all_wait_queue(queue_id);
-                }
+            let queue_id = vm
+                .heap
+                .buffer
+                .atomic_u64_ref(mutex_addr as usize + MUTEX_QUEUE_OFFSET)?
+                .load(Ordering::Acquire);
+            if queue_id != 0 {
+                vm.thread_manager.notify_all_wait_queue(queue_id);
             }
             return Ok(());
         }
@@ -1198,17 +1246,30 @@ fn mutex_destroy(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runti
     Ok(Value::Null)
 }
 
+/// Striped host mutexes protecting `FieldRepr::Ref` loads/swaps inside `Mutex::native_read_value`
+/// and `Mutex::native_write_value` without altering the guest `Mutex` object layout.
+fn ref_mutex_stripe(mutex_addr: u32) -> &'static std::sync::Mutex<()> {
+    static STRIPES: std::sync::OnceLock<Vec<std::sync::Mutex<()>>> = std::sync::OnceLock::new();
+    let pool = STRIPES.get_or_init(|| (0..64).map(|_| std::sync::Mutex::new(())).collect());
+    &pool[((mutex_addr as usize) >> 4) & 63]
+}
+
 fn mutex_read_value(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
     let mutex_addr = require_obj_addr(args, 0, "Mutex::native_read_value")?;
     let repr = resolve_field_repr(vm, mutex_addr, MUTEX_VALUE_OFFSET)?;
     let abs_offset = mutex_addr as usize + MUTEX_VALUE_OFFSET;
-    let bits = atomic_load_primitive(&vm.heap.buffer, abs_offset, repr)?;
     if matches!(repr, FieldRepr::Ref) {
+        let _guard = ref_mutex_stripe(mutex_addr)
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let bits = atomic_load_primitive(&vm.heap.buffer, abs_offset, repr)?;
         let child_addr = (bits & 0xFFFF_FFFF) as u32;
         if child_addr != 0 {
             vm.heap.buffer.atomic_inc_ref(child_addr)?;
         }
+        return Ok(decode_value_bits(repr, bits));
     }
+    let bits = atomic_load_primitive(&vm.heap.buffer, abs_offset, repr)?;
     Ok(decode_value_bits(repr, bits))
 }
 
@@ -1221,16 +1282,25 @@ fn mutex_write_value(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, R
     let abs_offset = mutex_addr as usize + MUTEX_VALUE_OFFSET;
     let desired_bits = encode_value_bits(repr, next_value)?;
     if matches!(repr, FieldRepr::Ref) {
-        let new_addr = (desired_bits & 0xFFFF_FFFF) as u32;
-        if new_addr != 0 {
-            vm.heap.buffer.atomic_inc_ref(new_addr)?;
-        }
-        let old_bits = vm
-            .heap
-            .buffer
-            .atomic_u64_ref(abs_offset)?
-            .swap(desired_bits, Ordering::AcqRel);
-        let old_addr = (old_bits & 0xFFFF_FFFF) as u32;
+        let old_addr = {
+            let _guard = ref_mutex_stripe(mutex_addr)
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let new_addr = (desired_bits & 0xFFFF_FFFF) as u32;
+            if new_addr != 0 {
+                vm.heap.buffer.atomic_inc_ref(new_addr)?;
+            }
+            let old_bits = match vm.heap.buffer.atomic_u64_ref(abs_offset) {
+                Ok(slot) => slot.swap(desired_bits, Ordering::AcqRel),
+                Err(err) => {
+                    if new_addr != 0 {
+                        let _ = vm.release_reference_cold(new_addr);
+                    }
+                    return Err(err);
+                }
+            };
+            (old_bits & 0xFFFF_FFFF) as u32
+        };
         if old_addr != 0 {
             vm.release_reference_cold(old_addr)
                 .map_err(|trap| trap.into_runtime_error())?;
@@ -1286,7 +1356,8 @@ fn condvar_wait_impl(
         .buffer
         .write_at(guard_addr as usize + GUARD_LOCKED_OFFSET, &[0])?;
 
-    let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms.max(0) as u64));
+    let deadline = timeout_ms
+        .and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms.max(0) as u64)));
     let mut signaled = false;
     let mut wait_err: Option<RuntimeError> = None;
 
@@ -1303,7 +1374,7 @@ fn condvar_wait_impl(
             }
             None => WAIT_SLICE,
         };
-        if manager.wait_on_queue_slice(&queue, start_epoch, slice) {
+        if wait_on_queue_fiber_or_os(&manager, &queue, start_epoch, slice, true) {
             signaled = true;
             break;
         }

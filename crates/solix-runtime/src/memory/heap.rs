@@ -55,8 +55,12 @@ struct SharedAllocatorState {
     total_deallocations_count: u64,
     active_live_objects: isize,
     weak_tracker: Option<Box<WeakTracker>>,
+    #[allow(clippy::box_collection)]
+    in_flight_mt_destructors: Option<Box<std::collections::HashSet<u32>>>,
     unsplit_block_sizes: HashMap<u32, usize>,
     has_unsplit_or_weak: bool,
+    active_tlabs: HashMap<u64, (usize, usize)>,
+    next_tlab_id: u64,
 }
 
 impl SharedAllocatorState {
@@ -70,9 +74,19 @@ impl SharedAllocatorState {
             total_deallocations_count: 0,
             active_live_objects: 0,
             weak_tracker: None,
+            in_flight_mt_destructors: None,
             unsplit_block_sizes: HashMap::new(),
             has_unsplit_or_weak: false,
+            active_tlabs: HashMap::new(),
+            next_tlab_id: 1,
         }
+    }
+
+    fn register_tlab(&mut self, slab_start: usize, slab_limit: usize) -> u64 {
+        let id = self.next_tlab_id;
+        self.next_tlab_id = self.next_tlab_id.wrapping_add(1).max(1);
+        self.active_tlabs.insert(id, (slab_start, slab_limit));
+        id
     }
 
     fn apply_local_deltas(
@@ -93,8 +107,16 @@ impl SharedAllocatorState {
     }
 }
 
+/// Outcome of attempting to claim MT last-reference destructor teardown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MtDtorClaim {
+    Claimed(u32, BlockTag),
+    Retry,
+    AlreadyInFlight,
+}
+
 /// Byte-addressed virtual memory buffer partitioned into static and dynamic regions.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct VirtualHeap {
     /// Fixed-address shared byte buffer holding static variables and dynamic heap blocks.
     pub buffer: SharedHeapBuffer,
@@ -108,6 +130,8 @@ pub struct VirtualHeap {
     pub bump_cursor: usize,
     /// Upper bound (exclusive, dynamic offset space) of the current thread-local TLAB slab.
     tlab_limit: usize,
+    /// Unique identifier for the current active TLAB slab in `shared_meta.active_tlabs` (`0` = none).
+    tlab_id: u64,
     /// Monotonic epoch incremented whenever this thread's TLAB slab changes.
     tlab_epoch: u64,
     /// `true` when the active TLAB slab came directly from never-used `global_bump_cursor` memory
@@ -144,11 +168,17 @@ impl VirtualHeap {
     #[must_use]
     pub fn new(static_slots: u32, dynamic_capacity: usize) -> Self {
         let static_size = align_up(static_slots as usize * 8);
-        let dynamic_capacity = align_up(dynamic_capacity);
+        let max_dynamic = (u32::MAX as usize).saturating_sub(static_size) & !7;
+        let dynamic_capacity = align_up(dynamic_capacity).min(max_dynamic);
         let total_size = static_size + dynamic_capacity;
         let initial_tlab = dynamic_capacity.min(TLAB_SLAB_BYTES);
         let mut shared_state = SharedAllocatorState::new(dynamic_capacity);
         shared_state.global_bump_cursor = initial_tlab;
+        let initial_tlab_id = if initial_tlab > 0 {
+            shared_state.register_tlab(0, initial_tlab)
+        } else {
+            0
+        };
 
         Self {
             buffer: SharedHeapBuffer::new_zeroed(total_size),
@@ -157,6 +187,7 @@ impl VirtualHeap {
             safe_mode: false,
             bump_cursor: 0,
             tlab_limit: initial_tlab,
+            tlab_id: initial_tlab_id,
             tlab_epoch: 0,
             tlab_is_fresh: true,
             quick_lists: [0u32; 32],
@@ -183,6 +214,7 @@ impl VirtualHeap {
             safe_mode: self.safe_mode,
             bump_cursor: 0,
             tlab_limit: 0,
+            tlab_id: 0,
             tlab_epoch: 0,
             tlab_is_fresh: false,
             quick_lists: [0u32; 32],
@@ -215,6 +247,48 @@ impl VirtualHeap {
     #[inline(always)]
     pub(crate) fn multithreaded_flag_ptr(&self) -> *const u8 {
         self.is_multithreaded.as_ptr().cast::<u8>()
+    }
+
+    /// Claims ownership of the last (`ref_count == 1`) destructor transition for `payload_addr`
+    /// in MT mode, keeping `ref_count == 1` as a resurrection shield while the destructor executes.
+    #[cold]
+    #[inline(never)]
+    pub fn try_claim_mt_destructor(
+        &mut self,
+        payload_addr: u32,
+    ) -> Result<MtDtorClaim, RuntimeError> {
+        let buffer = self.buffer.clone();
+        let static_size = self.static_size;
+        let mut meta = self.lock_meta();
+        let Some(header) = Self::read_header_from_buffer(&buffer, static_size, payload_addr) else {
+            return Err(Self::null_reference_error());
+        };
+        if header.ref_count == 0 {
+            return Ok(MtDtorClaim::AlreadyInFlight);
+        }
+        if header.ref_count > 1 {
+            return Ok(MtDtorClaim::Retry);
+        }
+        let set = meta
+            .in_flight_mt_destructors
+            .get_or_insert_with(|| Box::new(std::collections::HashSet::new()));
+        if !set.insert(payload_addr) {
+            return Ok(MtDtorClaim::AlreadyInFlight);
+        }
+        Ok(MtDtorClaim::Claimed(header.size, header.tag))
+    }
+
+    /// Releases the MT destructor claim and decrements the temporary `1` resurrection shield.
+    /// Returns `true` if the object was resurrected (`new_rc > 0`) and must stay alive.
+    #[cold]
+    #[inline(never)]
+    pub fn finish_mt_destructor_and_dec_ref(&mut self, payload_addr: u32) -> bool {
+        let buffer = self.buffer.clone();
+        let mut meta = self.lock_meta();
+        if let Some(set) = meta.in_flight_mt_destructors.as_deref_mut() {
+            set.remove(&payload_addr);
+        }
+        matches!(buffer.atomic_dec_ref(payload_addr, false), Ok((new_rc, _, _, _)) if new_rc > 0)
     }
 
     fn lock_meta(&self) -> std::sync::MutexGuard<'_, SharedAllocatorState> {
@@ -268,6 +342,10 @@ impl VirtualHeap {
                 }
             }
         }
+        if self.tlab_id != 0 {
+            meta.active_tlabs.remove(&self.tlab_id);
+            self.tlab_id = 0;
+        }
         self.bump_cursor = 0;
         self.tlab_limit = 0;
         self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
@@ -316,6 +394,7 @@ impl VirtualHeap {
             if let Some((start, slab)) = meta.free_list.allocate_bounded(TLAB_SLAB_BYTES, 1) {
                 self.bump_cursor = start;
                 self.tlab_limit = start + slab;
+                self.tlab_id = meta.register_tlab(start, start + slab);
                 self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
                 self.tlab_is_fresh = false;
             } else {
@@ -327,6 +406,7 @@ impl VirtualHeap {
                 if let Some((start, slab)) = meta.free_list.allocate_bounded(TLAB_SLAB_BYTES, 1) {
                     self.bump_cursor = start;
                     self.tlab_limit = start + slab;
+                    self.tlab_id = meta.register_tlab(start, start + slab);
                     self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
                     self.tlab_is_fresh = false;
                 } else {
@@ -339,6 +419,7 @@ impl VirtualHeap {
                         meta.global_bump_cursor += slab;
                         self.bump_cursor = start;
                         self.tlab_limit = start + slab;
+                        self.tlab_id = meta.register_tlab(start, start + slab);
                         self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
                         self.tlab_is_fresh = true;
                     }
@@ -425,6 +506,125 @@ impl VirtualHeap {
             // Target is already dead; bind an invalid generation token so reads yield null.
             tracker.slot_generations.insert(slot_addr, (target_addr, 0));
         }
+    }
+
+    /// Atomically swaps a weak field slot in MT mode and updates `WeakTracker` under `shared_meta`
+    /// so concurrent `validate_weak_slot` readers cannot observe a new pointer before its generation
+    /// is recorded.
+    #[cold]
+    #[inline(never)]
+    pub fn write_weak_slot_mt(
+        &mut self,
+        owner_addr: u32,
+        slot_addr: u32,
+        target_addr: u32,
+        raw_val: u64,
+    ) -> Result<u64, RuntimeError> {
+        let buffer = self.buffer.clone();
+        let static_size = self.static_size;
+        let mut meta = self.lock_meta();
+        let old_raw = buffer.atomic_swap_u64(slot_addr as usize, raw_val)?;
+        if target_addr == 0 {
+            if let Some(tracker) = meta.weak_tracker.as_deref_mut() {
+                tracker.slot_generations.remove(&slot_addr);
+            }
+            return Ok(old_raw);
+        }
+        let target_is_live = !buffer.is_freed(target_addr)
+            && Self::read_header_from_buffer(&buffer, static_size, target_addr)
+                .is_some_and(|header| header.tag != BlockTag::Raw && header.ref_count > 0);
+        if !meta.has_unsplit_or_weak {
+            meta.has_unsplit_or_weak = true;
+            self.weak_or_unsplit_count.fetch_add(1, Ordering::Release);
+        }
+        let tracker = meta.weak_tracker.get_or_insert_with(|| {
+            Box::new(WeakTracker {
+                next_generation: 1,
+                live_targets: HashMap::new(),
+                slot_generations: HashMap::new(),
+                slots_by_owner: HashMap::new(),
+            })
+        });
+        let owner_slots = tracker.slots_by_owner.entry(owner_addr).or_default();
+        if !owner_slots.contains(&slot_addr) {
+            owner_slots.push(slot_addr);
+        }
+        if target_is_live {
+            let target_generation = *tracker.live_targets.entry(target_addr).or_insert_with(|| {
+                let assigned = tracker.next_generation;
+                tracker.next_generation = tracker.next_generation.wrapping_add(1).max(1);
+                assigned
+            });
+            tracker
+                .slot_generations
+                .insert(slot_addr, (target_addr, target_generation));
+        } else {
+            tracker.slot_generations.insert(slot_addr, (target_addr, 0));
+        }
+        Ok(old_raw)
+    }
+
+    /// Atomically validates a weak slot target and retains it while holding `shared_meta`,
+    /// eliminating the TOCTOU window between validation and caller retention.
+    #[cold]
+    #[inline(never)]
+    pub fn validate_and_retain_weak_slot(&mut self, slot_addr: u32, raw_target_addr: u32) -> bool {
+        let mut buffer = self.buffer.clone();
+        let static_size = self.static_size;
+        let mut meta = self.lock_meta();
+        let Some((recorded_target, recorded_gen)) = meta
+            .weak_tracker
+            .as_deref()
+            .and_then(|tracker| tracker.slot_generations.get(&slot_addr).copied())
+        else {
+            return false;
+        };
+        if recorded_target != raw_target_addr || recorded_gen == 0 {
+            if let Some(tracker) = meta.weak_tracker.as_deref_mut() {
+                tracker.slot_generations.remove(&slot_addr);
+            }
+            return false;
+        }
+        let matching_gen = meta
+            .weak_tracker
+            .as_deref()
+            .and_then(|tracker| tracker.live_targets.get(&raw_target_addr).copied())
+            == Some(recorded_gen);
+        let is_live = matching_gen
+            && !buffer.is_freed(raw_target_addr)
+            && Self::read_header_from_buffer(&buffer, static_size, raw_target_addr)
+                .is_some_and(|header| header.tag != BlockTag::Raw && header.ref_count > 0);
+        if is_live {
+            if self.is_multithreaded() {
+                if buffer.atomic_inc_ref(raw_target_addr).is_err() {
+                    if let Some(tracker) = meta.weak_tracker.as_deref_mut() {
+                        tracker.slot_generations.remove(&slot_addr);
+                    }
+                    return false;
+                }
+            } else if let Some(mut header) =
+                Self::read_header_from_buffer(&buffer, static_size, raw_target_addr)
+            {
+                if header.ref_count == crate::memory::layout::MAX_REF_COUNT {
+                    return true;
+                }
+                if header.ref_count >= crate::memory::layout::MAX_REF_COUNT.saturating_sub(1) {
+                    if let Some(tracker) = meta.weak_tracker.as_deref_mut() {
+                        tracker.slot_generations.remove(&slot_addr);
+                    }
+                    return false;
+                }
+                header.ref_count += 1;
+                let header_start = raw_target_addr as usize - HEADER_SIZE;
+                let bytes = header.to_bytes();
+                let _ = buffer.write_at(header_start, &bytes);
+            }
+            return true;
+        }
+        if let Some(tracker) = meta.weak_tracker.as_deref_mut() {
+            tracker.slot_generations.remove(&slot_addr);
+        }
+        false
     }
 
     /// Returns `true` if `slot_addr` points to a still-live weak target with matching generation.
@@ -534,9 +734,17 @@ impl VirtualHeap {
             self.local_bytes_delta = 0;
             self.local_peak_delta = 0;
             self.weak_or_unsplit_count.store(0, Ordering::Release);
-            let mut meta = self.lock_meta();
-            *meta = SharedAllocatorState::new(self.dynamic_capacity);
-            meta.global_bump_cursor = initial_tlab;
+            let new_tlab_id = {
+                let mut meta = self.lock_meta();
+                *meta = SharedAllocatorState::new(self.dynamic_capacity);
+                meta.global_bump_cursor = initial_tlab;
+                if initial_tlab > 0 {
+                    meta.register_tlab(0, initial_tlab)
+                } else {
+                    0
+                }
+            };
+            self.tlab_id = new_tlab_id;
         }
     }
 
@@ -570,6 +778,12 @@ impl VirtualHeap {
     /// # Errors
     /// Returns `RuntimeError::OutOfMemory` if insufficient free heap space exists.
     pub fn allocate(&mut self, payload_size: usize, tag: BlockTag) -> Result<u32, RuntimeError> {
+        if payload_size > u32::MAX as usize {
+            return Err(RuntimeError::OutOfMemory {
+                requested: payload_size,
+                available: self.dynamic_capacity,
+            });
+        }
         let aligned_payload = align_up(payload_size).max(ALIGNMENT);
         let required_block_size =
             HEADER_SIZE
@@ -661,10 +875,12 @@ impl VirtualHeap {
             let slab_size = remaining_global.min(TLAB_SLAB_BYTES);
             let slab_start = meta.global_bump_cursor;
             meta.global_bump_cursor += slab_size;
+            let new_tlab_id = meta.register_tlab(slab_start, slab_start + slab_size);
             drop(meta);
 
             self.bump_cursor = slab_start + required_block_size;
             self.tlab_limit = slab_start + slab_size;
+            self.tlab_id = new_tlab_id;
             self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
             self.tlab_is_fresh = true;
 
@@ -699,11 +915,11 @@ impl VirtualHeap {
                 })
                 .or_else(|| meta.free_list.allocate_bounded(required_block_size, 2));
             if let Some((slab_start, slab_size)) = carved_slab {
+                let new_tlab_id = meta.register_tlab(slab_start, slab_start + slab_size);
                 drop(meta);
-                self.buffer
-                    .fill_at(self.static_size + slab_start, slab_size, 0)?;
                 self.bump_cursor = slab_start + required_block_size;
                 self.tlab_limit = slab_start + slab_size;
+                self.tlab_id = new_tlab_id;
                 self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
                 self.tlab_is_fresh = false;
 
@@ -711,6 +927,8 @@ impl VirtualHeap {
                 let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
                 let header = BlockHeader::new(payload_size as u32, tag, 1);
                 self.buffer.write_at(block_abs_addr, &header.to_bytes())?;
+                self.buffer
+                    .fill_at(payload_addr as usize, required_block_size - HEADER_SIZE, 0)?;
                 self.clear_freed_addr(payload_addr);
                 return Ok((payload_addr, required_block_size));
             }
@@ -880,7 +1098,7 @@ impl VirtualHeap {
         }
 
         let header = self.read_header(payload_addr)?;
-        if header.tag == BlockTag::Raw {
+        if header.tag == BlockTag::Raw && header.ref_count == 0 {
             return Ok(());
         }
         let default_block_size = HEADER_SIZE + align_up(header.size as usize).max(ALIGNMENT);
@@ -1135,8 +1353,36 @@ impl VirtualHeap {
         }
         let header_start = addr - HEADER_SIZE;
         let bytes = header.to_bytes();
-        self.buffer.write_at(header_start, &bytes)?;
+        self.buffer.write_at(header_start, &bytes[0..4])?;
+        let tag_and_ref = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        let tag_word = self.buffer.atomic_u32_ref(header_start + 4)?;
+        tag_word.store(tag_and_ref, Ordering::Release);
         Ok(())
+    }
+
+    /// Atomically updates only the `GcColor` bits in a block header without clobbering `ref_count`.
+    #[inline(always)]
+    pub fn update_header_color(
+        &mut self,
+        payload_addr: u32,
+        new_color: crate::memory::layout::GcColor,
+    ) -> Result<(), RuntimeError> {
+        let addr = payload_addr as usize;
+        if addr < self.static_size + HEADER_SIZE || addr > self.buffer.len() {
+            return Err(Self::null_reference_error());
+        }
+        let header_start = addr - HEADER_SIZE;
+        let tag_word = self.buffer.atomic_u32_ref(header_start + 4)?;
+        let color_bits = (new_color.to_u8() as u32) << 26;
+        let mut current = tag_word.load(Ordering::Acquire);
+        loop {
+            let next = (current & !(0x03 << 26)) | color_bits;
+            match tag_word.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return Ok(()),
+                Err(actual) => current = actual,
+            }
+        }
     }
 
     // =========================================================================
@@ -1148,8 +1394,16 @@ impl VirtualHeap {
     /// # Errors
     /// Returns `RuntimeError::InvalidStaticOffset` if the slot exceeds reserved static memory.
     pub fn read_static_u64(&self, slot: u32) -> Result<u64, RuntimeError> {
-        let offset = slot as usize * 8;
-        if offset + 8 > self.static_size {
+        let Some(offset) = (slot as usize).checked_mul(8) else {
+            return Err(RuntimeError::InvalidStaticOffset {
+                offset: slot,
+                total_static: (self.static_size / 8) as u32,
+            });
+        };
+        if offset
+            .checked_add(8)
+            .is_none_or(|end| end > self.static_size)
+        {
             return Err(RuntimeError::InvalidStaticOffset {
                 offset: slot,
                 total_static: (self.static_size / 8) as u32,
@@ -1163,8 +1417,16 @@ impl VirtualHeap {
     /// # Errors
     /// Returns `RuntimeError::InvalidStaticOffset` if the slot exceeds reserved static memory.
     pub fn write_static_u64(&mut self, slot: u32, val: u64) -> Result<(), RuntimeError> {
-        let offset = slot as usize * 8;
-        if offset + 8 > self.static_size {
+        let Some(offset) = (slot as usize).checked_mul(8) else {
+            return Err(RuntimeError::InvalidStaticOffset {
+                offset: slot,
+                total_static: (self.static_size / 8) as u32,
+            });
+        };
+        if offset
+            .checked_add(8)
+            .is_none_or(|end| end > self.static_size)
+        {
             return Err(RuntimeError::InvalidStaticOffset {
                 offset: slot,
                 total_static: (self.static_size / 8) as u32,
@@ -1202,7 +1464,7 @@ impl VirtualHeap {
     #[inline(always)]
     pub fn write_u16(&mut self, addr: u32, word_val: u16) -> Result<(), RuntimeError> {
         let pos = addr as usize;
-        if pos + 2 > self.buffer.len() {
+        if pos.checked_add(2).is_none_or(|end| end > self.buffer.len()) {
             return Err(Self::null_reference_error());
         }
         self.buffer.write_at(pos, &word_val.to_le_bytes())
@@ -1218,7 +1480,7 @@ impl VirtualHeap {
     #[inline(always)]
     pub fn write_u32(&mut self, addr: u32, val: u32) -> Result<(), RuntimeError> {
         let pos = addr as usize;
-        if pos + 4 > self.buffer.len() {
+        if pos.checked_add(4).is_none_or(|end| end > self.buffer.len()) {
             return Err(Self::null_reference_error());
         }
         self.buffer.write_at(pos, &val.to_le_bytes())
@@ -1234,25 +1496,49 @@ impl VirtualHeap {
     #[inline(always)]
     pub fn write_u64(&mut self, addr: u32, val: u64) -> Result<(), RuntimeError> {
         let pos = addr as usize;
-        if pos + 8 > self.buffer.len() {
+        if pos.checked_add(8).is_none_or(|end| end > self.buffer.len()) {
             return Err(Self::null_reference_error());
         }
         self.buffer.write_at(pos, &val.to_le_bytes())
     }
 
-    /// Reads a contiguous byte slice from virtual byte address `addr`.
-    pub fn read_bytes(&self, addr: u32, len: usize) -> Result<&[u8], RuntimeError> {
+    /// Copies `dst.len()` bytes from virtual byte address `addr` without creating an aliasing `&[u8]`.
+    pub fn read_bytes_into(&self, addr: u32, dst: &mut [u8]) -> Result<(), RuntimeError> {
+        self.buffer.copy_bytes_to(addr as usize, dst)
+    }
+
+    /// Reads `len` bytes from virtual byte address `addr` into an owned `Vec<u8>` without creating an aliasing `&[u8]`.
+    pub fn read_bytes_vec(&self, addr: u32, len: usize) -> Result<Vec<u8>, RuntimeError> {
         let pos = addr as usize;
-        if pos + len > self.buffer.len() {
+        let Some(end) = pos.checked_add(len) else {
+            return Err(RuntimeError::NullReferenceAccess);
+        };
+        if end > self.buffer.len() {
             return Err(RuntimeError::NullReferenceAccess);
         }
-        Ok(&self.buffer[pos..pos + len])
+        let mut out = vec![0u8; len];
+        self.buffer.copy_bytes_to(pos, &mut out)?;
+        Ok(out)
+    }
+
+    /// Compares two `len`-byte regions in the virtual heap without creating aliasing `&[u8]` slices.
+    pub fn bytes_equal(
+        &self,
+        addr_left: u32,
+        addr_right: u32,
+        len: usize,
+    ) -> Result<bool, RuntimeError> {
+        self.buffer
+            .bytes_equal(addr_left as usize, addr_right as usize, len)
     }
 
     /// Writes a contiguous byte slice to virtual byte address `addr`.
     pub fn write_bytes(&mut self, addr: u32, bytes: &[u8]) -> Result<(), RuntimeError> {
         let pos = addr as usize;
-        if pos + bytes.len() > self.buffer.len() {
+        if pos
+            .checked_add(bytes.len())
+            .is_none_or(|end| end > self.buffer.len())
+        {
             return Err(RuntimeError::NullReferenceAccess);
         }
         self.buffer.write_at(pos, bytes)
@@ -1264,8 +1550,8 @@ impl VirtualHeap {
     /// Returns `RuntimeError::NullReferenceAccess` if the address or length is invalid.
     pub fn read_string(&self, addr: u32) -> Result<String, RuntimeError> {
         let header = self.read_header(addr)?;
-        let bytes = self.read_bytes(addr, header.size as usize)?;
-        Ok(String::from_utf8_lossy(bytes).into_owned())
+        let bytes = self.read_bytes_vec(addr, header.size as usize)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     // =========================================================================
@@ -1282,6 +1568,25 @@ impl VirtualHeap {
         let mut closure_count = 0;
         let mut current_offset = 0;
         while current_offset < meta.global_bump_cursor {
+            if self.tlab_limit > self.bump_cursor
+                && current_offset >= self.bump_cursor
+                && current_offset < self.tlab_limit
+            {
+                current_offset = self.tlab_limit;
+                continue;
+            }
+            if let Some(&(_slab_start, slab_limit)) = meta
+                .active_tlabs
+                .iter()
+                .filter(|&(other_id, _)| *other_id != self.tlab_id)
+                .map(|(_, range)| range)
+                .find(|&&(slab_start, slab_limit)| {
+                    current_offset >= slab_start && current_offset < slab_limit
+                })
+            {
+                current_offset = slab_limit;
+                continue;
+            }
             if let Some(&free_size) = meta.free_list.free_by_offset.get(&current_offset) {
                 if free_size == 0 {
                     break;
@@ -1292,6 +1597,10 @@ impl VirtualHeap {
             let block_abs_addr = self.static_size + current_offset;
             let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
             if let Ok(header) = self.read_header(payload_addr) {
+                if header.size == 0 && header.ref_count == 0 {
+                    current_offset += ALIGNMENT;
+                    continue;
+                }
                 let total_block_size = meta
                     .unsplit_block_sizes
                     .get(&payload_addr)
@@ -1453,6 +1762,12 @@ impl VirtualHeap {
         }
 
         Ok(())
+    }
+}
+
+impl Drop for VirtualHeap {
+    fn drop(&mut self) {
+        self.flush_thread_local_state();
     }
 }
 
@@ -1695,5 +2010,73 @@ mod tests {
         }
         assert_eq!(main_heap.weak_or_unsplit_count.load(Ordering::Acquire), 0);
         main_heap.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_update_header_color_preserves_ref_count_and_sets_gc_color() {
+        use crate::memory::layout::GcColor;
+        let mut heap = VirtualHeap::new(0, 64 * 1024);
+        let addr = heap.allocate(32, BlockTag::ObjectPod).expect("alloc");
+        let mut hdr = heap.read_header(addr).expect("read header");
+        hdr.ref_count = 0x0555;
+        heap.write_header(addr, hdr).expect("write header");
+        for color in [
+            GcColor::Black,
+            GcColor::Gray,
+            GcColor::White,
+            GcColor::Purple,
+        ] {
+            heap.update_header_color(addr, color).expect("update color");
+            let updated = heap.read_header(addr).expect("read updated");
+            assert_eq!(updated.ref_count, 0x0555);
+            assert_eq!(updated.color, color);
+        }
+        let mut hdr = heap.read_header(addr).expect("read header");
+        hdr.ref_count = 1;
+        heap.write_header(addr, hdr).expect("reset header");
+        heap.deallocate(addr).expect("dealloc");
+    }
+
+    #[test]
+    fn test_force_deallocate_frees_live_raw_block_and_skips_dead_raw() {
+        let mut heap = VirtualHeap::new(0, 64 * 1024);
+        let addr = heap.allocate(32, BlockTag::Raw).expect("alloc raw");
+        let hdr = heap.read_header(addr).expect("read header");
+        assert_eq!(hdr.tag, BlockTag::Raw);
+        assert_eq!(hdr.ref_count, 1);
+        heap.force_deallocate(addr)
+            .expect("force_deallocate live raw");
+        assert_eq!(heap.lock_meta().active_live_objects, 0);
+        // Second call sees Raw with ref_count == 0 and cleanly no-ops.
+        heap.force_deallocate(addr)
+            .expect("force_deallocate dead raw");
+        assert_eq!(heap.lock_meta().active_live_objects, 0);
+    }
+
+    #[test]
+    fn test_mt_destructor_claim_and_resurrection_shield() {
+        let mut heap = VirtualHeap::new(0, 64 * 1024);
+        heap.enable_multithreading();
+        let addr = heap.allocate(32, BlockTag::Object).expect("alloc obj");
+        assert_eq!(
+            heap.try_claim_mt_destructor(addr).expect("claim 1"),
+            MtDtorClaim::Claimed(32, BlockTag::Object)
+        );
+        // Duplicate claim while destructor is in flight is rejected.
+        assert_eq!(
+            heap.try_claim_mt_destructor(addr).expect("claim 2"),
+            MtDtorClaim::AlreadyInFlight
+        );
+        // Simulate resurrection (1 -> 2) inside destructor.
+        heap.buffer.atomic_inc_ref(addr).expect("resurrect");
+        assert!(heap.finish_mt_destructor_and_dec_ref(addr));
+        assert_eq!(heap.read_header(addr).expect("hdr").ref_count, 1);
+        // Final release now claims cleanly and drops to 0.
+        assert_eq!(
+            heap.try_claim_mt_destructor(addr).expect("claim 3"),
+            MtDtorClaim::Claimed(32, BlockTag::Object)
+        );
+        assert!(!heap.finish_mt_destructor_and_dec_ref(addr));
+        heap.force_deallocate(addr).expect("dealloc");
     }
 }

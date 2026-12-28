@@ -21,7 +21,7 @@ During bytecode emission and API export, `public` directly controls binary metad
 
 ## Syntax and Lexical Grammar
 
-In the [lexical grammar](../lexical.md), `public` is a reserved keyword tokenized unconditionally as `TokenKind::KeywordPublic` and mapped by `Parser::parse_modifiers` to `Modifier::Public`. Because `parse_modifiers` consumes all contiguous modifier keywords prior to inspecting the declaration keyword or type annotation, `public` may appear in any position within a declaration's modifier prefix—for example `public static` or `static public`—though idiomatic Solix places visibility modifiers first.
+In the [lexical grammar](../lexical.md), `public` is a reserved keyword tokenized unconditionally as `TokenKind::KeywordPublic` and mapped by `Parser::parse_modifiers` to `Modifier::Public`. Because `parse_modifiers` consumes all contiguous modifier keywords prior to inspecting the declaration keyword or type annotation, `public` may appear in any position within a declaration's modifier prefix, for example `public static` or `static public`, though idiomatic Solix places visibility modifiers first.
 
 ```ebnf
 visibility_modifier ::= "public" | "protected" | "private" | "internal" ;
@@ -46,13 +46,13 @@ Inside a `class` body, `public` is permitted on instance fields, `static` fields
 
 In inheritance hierarchies, Pass 2 (`pass2_type_hierarchy.rs`) validates method overrides and signature consistency. A `public` method marked `virtual` or `abstract` in a base class may be overridden in subclasses via `public override`, and must preserve exact parameter and return types (`E0207`). Note that `public` never alters [type system](../types.md) compatibility, implicit numeric widening, or left-to-right operand evaluation order: visibility affects symbol resolution and member-access legality (`E0208`, `E0209`), not runtime type identity.
 
-When compiling a `TargetKind::Library` project, `binder.rs` invokes `validate_library_public_api_visibility` after Pass 3. That pass inspects all `public` top-level functions, `public` or `const` top-level fields, `public` interfaces, and `public` classes—including each `public` class's generic parameter bounds, `extends` superclass, `implements` interfaces, and all `public` or `protected` fields, methods, constructors, and operators. Whenever any inspected [`TypeAnnotation`](../types.md) resolves to a symbol belonging to an external source package whose dependency entry has `is_public_reexport == false` (`visibility: private` in `manifest.yaml`), the compiler emits `E0328` (`PrivateDependencyTypeLeak`).
+When compiling a `TargetKind::Library` project, `binder.rs` invokes `validate_library_public_api_visibility` after Pass 3. That pass inspects all `public` top-level functions, `public` or `const` top-level fields, `public` interfaces, and `public` classes, including each `public` class's generic parameter bounds, `extends` superclass, `implements` interfaces, and all `public` or `protected` fields, methods, constructors, and operators. Whenever any inspected [`TypeAnnotation`](../types.md) resolves to a symbol belonging to an external source package whose dependency entry has `is_public_reexport == false` (`visibility: private` in `manifest.yaml`), the compiler emits `E0328` (`PrivateDependencyTypeLeak`).
 
 ## Ownership, Lowering, and Runtime Behavior
 
 The `public` modifier has zero direct effect on [ARC reference counting](../../runtime/memory/arc.md) retain/release emission or `VirtualHeap` object layout: a `public` reference field emits identical field offsets, GC reference-field metadata, and `IncRef`/`DecRef` cycles to an identically typed `private` field. However, `public` profoundly shapes how the compiler lowers declarations into the [SLXB binary format](../../compilation/outputs/slxb_format.md) and [`ExportManifest`](../../compilation/outputs/slxb_symbols.md).
 
-In `phases/export_api.rs`, when the compiler synthesizes the Section-7 API header for downstream packages, top-level classes, interfaces, enums, and free functions are emitted in release builds only if they carry `Modifier::Public` (and lack `Modifier::Extern`). Within an exported `public class`, `public` and `protected` methods, constructors, and operators are emitted into the header (`public` generic classes and `inline` functions preserve their source bodies so downstream callers can monomorphize or inline them), whereas `private` methods, `private` constructors, and destructors are stripped. Notably, `public` non-static fields and `private` non-static fields are both emitted in the header—with `private` field types opaque-preserved if needed—to keep downstream subclass instance field offsets aligned with the parent class layout.
+In `phases/export_api.rs`, when the compiler synthesizes the Section-7 API header for downstream packages, top-level classes, interfaces, enums, and free functions are emitted in release builds only if they carry `Modifier::Public` (and lack `Modifier::Extern`). Within an exported `public class`, `public` and `protected` methods, constructors, and operators are emitted into the header (`public` generic classes and `inline` functions preserve their source bodies so downstream callers can monomorphize or inline them), whereas `private` methods, `private` constructors, and destructors are stripped. Notably, `public` non-static fields and `private` non-static fields are both emitted in the header, with `private` field types opaque-preserved if needed, to keep downstream subclass instance field offsets aligned with the parent class layout.
 
 In `phases/emitter/pipeline.rs`, `to_decl_modifier(Modifier::Public)` emits `DeclarationModifier::Public` into `ExportedClass`, `ExportedField`, `ExportedFunction`, `ExportedStatic`, and `ExportedEnum` records. For compiled bytecode functions, `CompiledFunction::is_public` is set to `true` when `Modifier::Public` is present (or when none of `Private`, `Internal`, or `Protected` is present), enabling external dynamic linking via `CallGlobal` and `GetStaticGlobal`/`SetStaticGlobal`. At runtime, the [Virtual Machine](../../runtime/execution/objects_and_vtables.md) performs no dynamic visibility checks on field loads, static reads, or VTable dispatches, as all `public` visibility guarantees are finalized statically during compilation.
 
@@ -119,19 +119,19 @@ Each anti-pattern above violates a distinct parser gate in `parser.rs`: `validat
 ## References
 
 ### Uses / Redirects To
-- [Modifiers Index](README.md) — Parent overview comparing all fourteen modifiers and their permitted targets.
-- [Modifier `private`](private.md) — Complementary visibility modifier restricting access strictly to the declaring class.
-- [Modifier `protected`](protected.md) — Complementary visibility modifier granting access to subclasses via `extends`.
-- [Modifier `internal`](internal.md) — Package-local visibility modifier excluded from external library API exports.
-- [Binder Visibility Audit](../../compilation/pipeline/binder/visibility_audit.md) — Explains `E0328` private-dependency leak checks on `public` library APIs.
-- [API Export Emitter](../../compilation/pipeline/emitter/api_export.md) — Details how `public` declarations are emitted into Section-7 `.slx` API headers.
-- [SLXB Symbols & ExportManifest](../../compilation/outputs/slxb_symbols.md) — Documents `DeclarationModifier::Public` and `CompiledFunction::is_public` in compiled binaries.
-- [Parser Diagnostics](../../compilation/diagnostics/parser_errors.md) — Catalogs `E0117`, `E0130`, `E0172`, `E0173`, `E0175`, and `E0185`.
-- [Binder Diagnostics](../../compilation/diagnostics/binder_errors.md) — Catalogs `E0328` and semantic modifier errors.
+- [Modifiers Index](README.md): Parent overview comparing all fourteen modifiers and their permitted targets.
+- [Modifier `private`](private.md): Complementary visibility modifier restricting access strictly to the declaring class.
+- [Modifier `protected`](protected.md): Complementary visibility modifier granting access to subclasses via `extends`.
+- [Modifier `internal`](internal.md): Package-local visibility modifier excluded from external library API exports.
+- [Binder Visibility Audit](../../compilation/pipeline/binder/visibility_audit.md): Explains `E0328` private-dependency leak checks on `public` library APIs.
+- [API Export Emitter](../../compilation/pipeline/emitter/api_export.md): Details how `public` declarations are emitted into Section-7 `.slx` API headers.
+- [SLXB Symbols & ExportManifest](../../compilation/outputs/slxb_symbols.md): Documents `DeclarationModifier::Public` and `CompiledFunction::is_public` in compiled binaries.
+- [Parser Diagnostics](../../compilation/diagnostics/parser_errors.md): Catalogs `E0117`, `E0130`, `E0172`, `E0173`, `E0175`, and `E0185`.
+- [Binder Diagnostics](../../compilation/diagnostics/binder_errors.md): Catalogs `E0328` and semantic modifier errors.
 
 ### Used By / Referenced From
-- [Modifiers Index](README.md) — Lists `public` in the normative modifier matrix and navigation index.
-- [Declarations Index](../statements/declarations/README.md) — References modifier specifications from declaration target tables.
-- [Class Declaration](../statements/declarations/class.md) — Applies `public` to cross-package nominal class exports.
-- [Method & Function Declaration](../statements/declarations/method.md) — Applies `public` to exported methods, free functions, and `Main::main`.
-- [Entry Resolution](../../runtime/loader/entry_resolution.md) — Relies on `public static` `Main::main` visibility for binary entrypoint discovery.
+- [Modifiers Index](README.md): Lists `public` in the normative modifier matrix and navigation index.
+- [Declarations Index](../statements/declarations/README.md): References modifier specifications from declaration target tables.
+- [Class Declaration](../statements/declarations/class.md): Applies `public` to cross-package nominal class exports.
+- [Method & Function Declaration](../statements/declarations/method.md): Applies `public` to exported methods, free functions, and `Main::main`.
+- [Entry Resolution](../../runtime/loader/entry_resolution.md): Relies on `public static` `Main::main` visibility for binary entrypoint discovery.

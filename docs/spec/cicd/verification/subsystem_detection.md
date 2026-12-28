@@ -10,7 +10,7 @@
 
 ## Summary
 
-The Changed Subsystem Detector ([`scripts/ci/detect_changed_subsystems.py`](../../../../scripts/ci/detect_changed_subsystems.py)) is the path-gating front door for Solix's [CI Workflow](../workflows/ci.md). It inspects the set of files modified in a pull request or branch run and classifies them into coarse subsystem flags—`has_crates`, `has_libraries`, `has_vscode`, `has_docs`, `benchmarks_needed`, and `docs_only`—so downstream workflow jobs can skip expensive Rust compilation, standard library testing, VS Code packaging, and benchmark comparisons when a change only touches documentation.
+The Changed Subsystem Detector ([`scripts/ci/detect_changed_subsystems.py`](../../../../scripts/ci/detect_changed_subsystems.py)) is the path-gating front door for Solix's [CI Workflow](../workflows/ci.md). It inspects the set of files modified in a pull request or branch run and classifies them into coarse subsystem flags, `has_crates`, `has_libraries`, `has_vscode`, `has_docs`, `benchmarks_needed`, and `docs_only`, so downstream workflow jobs can skip expensive Rust compilation, standard library testing, VS Code packaging, and benchmark comparisons when a change only touches documentation.
 
 By default, the detector compares `HEAD` against `origin/dev` via `git diff --name-only`, falling back cleanly when a three-dot diff is unavailable or accepting an explicit JSON file list via `--files-json`. When no changed files are detected (such as on scheduled runs or manual `workflow_dispatch` invocations), it fails open by enabling every build and test flag (`has_crates: True`, `has_libraries: True`, `has_vscode: True`, `has_docs: True`, `benchmarks_needed: True`, `docs_only: False`), ensuring manual or nightly runs always exercise the full suite.
 
@@ -71,10 +71,10 @@ Notice the intentional distinction between `has_crates` and `benchmarks_needed`:
 ## References
 
 ### Uses / Redirects To
-- [Verification Index](README.md) — Parent verification category overview indexing all CI gates.
-- [Code-to-Doc Sync & `GL-0011` Gate](doc_sync_gate.md) — Companion diff-inspection gate that validates `GL-0013` Trigger Matrix synchronization rather than job skipping.
-- [Non-Blocking CODEOWNERS Risk Auditor](pr_risk_audit.md) — Companion diff-inspection script that classifies sensitive paths and applies the `sensitive` label.
+- [Verification Index](README.md): Parent verification category overview indexing all CI gates.
+- [Code-to-Doc Sync & `GL-0011` Gate](doc_sync_gate.md): Companion diff-inspection gate that validates `GL-0013` Trigger Matrix synchronization rather than job skipping.
+- [Non-Blocking CODEOWNERS Risk Auditor](pr_risk_audit.md): Companion diff-inspection script that classifies sensitive paths and applies the `sensitive` label.
 
 ### Used By / Referenced From
-- [Verification Index](README.md) — Lists the subsystem detector as the initial path-gating stage of CI verification.
-- [CI Workflow](../workflows/ci.md) — Consumes `GITHUB_OUTPUT` flags from this script to gate Rust, library, VS Code, and benchmark jobs.
+- [Verification Index](README.md): Lists the subsystem detector as the initial path-gating stage of CI verification.
+- [CI Workflow](../workflows/ci.md): Consumes `GITHUB_OUTPUT` flags from this script to gate Rust, library, VS Code, and benchmark jobs.

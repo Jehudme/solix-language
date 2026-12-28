@@ -270,6 +270,16 @@ pub fn validate_archive_host_compatibility(
     Ok(())
 }
 
+/// Optional documentation directory setting inside `configuration.docs`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DocsConfig {
+    /// Set `docs: false` to disable bundling `docs/`, or `docs: true` to explicitly enable default `docs/`.
+    Enabled(bool),
+    /// Custom relative path to a Markdown documentation directory (e.g. `"docs"` or `"manual"`).
+    Path(String),
+}
+
 /// User-editable project identity metadata declared in the `[configuration]` table of `manifest.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -288,6 +298,9 @@ pub struct ProjectConfiguration {
     /// List of project authors and contributors.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub authors: Vec<String>,
+    /// Optional documentation bundling configuration (defaults to auto-bundling `docs/` if present).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs: Option<DocsConfig>,
     /// Optional legacy entrypoint retained for backwards compatibility.
     #[serde(default, skip_serializing)]
     pub entrypoint: Option<String>,
@@ -328,11 +341,15 @@ impl NativeTargetConfig {
     /// Containerized compilation via Docker is the mandated default for all native targets.
     #[must_use]
     pub fn is_docker_strategy(&self) -> bool {
-        self.docker.unwrap_or(true)
-            || self.strategy.as_deref().is_some_and(|strategy_name| {
-                strategy_name.eq_ignore_ascii_case("docker")
-                    || strategy_name.eq_ignore_ascii_case("container")
-            })
+        if let Some(docker_flag) = self.docker {
+            return docker_flag;
+        }
+        !matches!(
+            self.strategy.as_deref(),
+            Some(strategy_name)
+                if strategy_name.eq_ignore_ascii_case("host")
+                    || strategy_name.eq_ignore_ascii_case("zigbuild")
+        )
     }
 }
 
@@ -352,6 +369,9 @@ pub struct ProfileConfig {
     /// Override whether unreachable declarations are pruned prior to emission when an entrypoint exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strip_dead_code: Option<bool>,
+    /// Override whether package documentation (`docs/`) is bundled into the `.slxp` archive (default `false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs: Option<bool>,
     /// Optimization level: 0..=3 (defaults to 0 when omitted).
     #[serde(default, alias = "opt_level", skip_serializing_if = "Option::is_none")]
     pub optimization_level: Option<u8>,
@@ -370,6 +390,14 @@ pub struct ProfileConfig {
     /// Compile-time per-function JIT compilation mode override (`off`, `tiered`, `eager`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jit_mode: Option<crate::bytecode::JitMode>,
+    /// Preferred guest thread execution mode stamped into `.slxb` (`os` or `fiber`; defaults to `os`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_mode: Option<crate::bytecode::ThreadMode>,
+    /// Recommended dynamic heap size hint stamped into `.slxb` (e.g. `"32MB"`, `"64MB"`, `"1GB"`).
+    /// Overridable at runtime via `solix run --heap-size`. When multiple packages specify a size,
+    /// the largest value is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heap_size: Option<String>,
     /// Verify cryptographic checksums of dynamic dependencies (also embeds hashes when enabled).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_checksum: Option<bool>,
@@ -438,6 +466,8 @@ pub struct ResolvedProfile {
     pub embed_ast: bool,
     /// Whether unreachable declarations are stripped prior to bytecode emission.
     pub strip_dead_code: bool,
+    /// Whether package documentation (`docs/`) is bundled into the `.slxp` archive (default `false`).
+    pub docs: bool,
     /// Optimization level: 0..=3.
     pub opt_level: u8,
     /// Inlining threshold statement limit.
@@ -450,6 +480,10 @@ pub struct ResolvedProfile {
     pub emit_disassembly: bool,
     /// Compile-time JIT mode stamped on emitted functions (`off`, `tiered`, `eager`).
     pub jit_mode: crate::bytecode::JitMode,
+    /// Preferred guest thread mode stamped into `.slxb` (`os` or `fiber`).
+    pub thread_mode: crate::bytecode::ThreadMode,
+    /// Recommended dynamic heap size hint in bytes stamped into `.slxb` (`None` uses runtime default).
+    pub heap_size: Option<u64>,
     /// Whether bytecode peephole optimization passes are enabled (`opt_level >= 1`).
     pub bytecode_optimization: bool,
     /// Verify cryptographic checksums (and embed dependency hashes when `!is_static`).
@@ -529,12 +563,15 @@ impl ResolvedProfile {
             kind: crate::bytecode::TargetKind::Executable,
             embed_ast: false,
             strip_dead_code: true,
+            docs: false,
             opt_level: 3,
             inline_threshold: 16,
             debug_symbols: false,
             is_static: true,
             emit_disassembly: false,
             jit_mode: crate::bytecode::JitMode::Tiered,
+            thread_mode: crate::bytecode::ThreadMode::Os,
+            heap_size: None,
             bytecode_optimization: true,
             verify_checksum: false,
             log_level: crate::logging::LogLevel::Warn,
@@ -565,12 +602,15 @@ impl ResolvedProfile {
             kind: crate::bytecode::TargetKind::Executable,
             embed_ast: false,
             strip_dead_code: false,
+            docs: false,
             opt_level: 0,
             inline_threshold: 0,
             debug_symbols: true,
             is_static: false,
             emit_disassembly: true,
             jit_mode: crate::bytecode::JitMode::Off,
+            thread_mode: crate::bytecode::ThreadMode::Os,
+            heap_size: None,
             bytecode_optimization: false,
             verify_checksum: false,
             log_level: crate::logging::LogLevel::Warn,
@@ -620,6 +660,38 @@ impl ResolvedProfile {
 
 fn default_dependency_profile() -> String {
     "release".to_string()
+}
+
+/// Parses a human-readable memory size string (e.g., `"64MB"`, `"16KB"`, `"1GB"`, `"1048576"`) into bytes.
+///
+/// # Errors
+/// Returns a descriptive error string if the input is empty, invalid, or overflows `u64`.
+pub fn parse_byte_size(size_str: &str) -> Result<u64, String> {
+    let trimmed = size_str.trim();
+    if trimmed.is_empty() {
+        return Err("size string must not be empty".to_string());
+    }
+
+    let upper = trimmed.to_uppercase();
+    let (num_str, multiplier) = if let Some(prefix) = upper.strip_suffix("GB") {
+        (prefix, 1024_u64 * 1024 * 1024)
+    } else if let Some(prefix) = upper.strip_suffix("MB") {
+        (prefix, 1024_u64 * 1024)
+    } else if let Some(prefix) = upper.strip_suffix("KB") {
+        (prefix, 1024_u64)
+    } else if let Some(prefix) = upper.strip_suffix('B') {
+        (prefix, 1_u64)
+    } else {
+        (upper.as_str(), 1_u64)
+    };
+
+    let value: u64 = num_str
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid number in size '{size_str}'"))?;
+    value
+        .checked_mul(multiplier)
+        .ok_or_else(|| format!("byte size '{size_str}' overflows u64"))
 }
 
 fn default_dependency_version() -> String {
@@ -848,7 +920,18 @@ impl SolixLockfile {
             )
         })?;
         let content = format!("# Auto-generated by solix. Do not edit manually.\n{serialized}");
-        std::fs::write(&lock_path, content)
+        static LOCK_TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq_id = LOCK_TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp_path = project_root.join(format!(
+            ".{SOLIX_LOCK_FILENAME}.{}.{seq_id}.tmp",
+            std::process::id()
+        ));
+        std::fs::write(&temp_path, content)?;
+        if let Err(err) = std::fs::rename(&temp_path, &lock_path) {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(err);
+        }
+        Ok(())
     }
 }
 
@@ -1160,7 +1243,7 @@ impl ProjectManifest {
     /// Parses a legacy `manifest.toml` string into a strongly-typed `ProjectManifest`
     /// for backwards compatibility with previously built `.slxarc` archives.
     pub fn from_toml_str(toml_content: &str) -> Result<Self, EmissionError> {
-        let mut raw_toml: toml::Value = toml::from_str(toml_content).map_err(|parse_error| {
+        let raw_toml: toml::Value = toml::from_str(toml_content).map_err(|parse_error| {
             let message = if toml_content.contains("[info]")
                 || toml_content.contains("[entrypoints]")
                 || toml_content.contains("[build]")
@@ -1182,13 +1265,21 @@ impl ProjectManifest {
             }
         })?;
 
-        if let Some(toml::Value::Table(profiles_table)) = raw_toml
-            .get_mut("profiles")
-            .filter(|value| value.is_table())
+        if let Some(toml::Value::Table(profiles_table)) =
+            raw_toml.get("profiles").filter(|value| value.is_table())
         {
-            for (_, profile_val) in profiles_table.iter_mut() {
-                if let Some(profile_table) = profile_val.as_table_mut() {
-                    profile_table.remove("inherits");
+            for (profile_name, profile_val) in profiles_table {
+                if let Some(profile_table) = profile_val.as_table()
+                    && profile_table.contains_key("inherits")
+                {
+                    return Err(ManifestError::DeprecatedInherits {
+                        filename: "manifest.toml".to_string(),
+                        line: None,
+                        column: None,
+                        profile_name: profile_name.clone(),
+                        snippet: String::new(),
+                    }
+                    .into());
                 }
             }
         }
@@ -1302,7 +1393,7 @@ impl ProjectManifest {
         };
 
         if let Some(user_config) = self.profiles.get(target_profile) {
-            let opt_level = user_config.optimization_level.unwrap_or(0);
+            let opt_level = user_config.optimization_level.unwrap_or(resolved.opt_level);
             resolved.apply_optimization_defaults(opt_level);
             let target_kind = user_config
                 .kind
@@ -1320,6 +1411,9 @@ impl ProjectManifest {
             if let Some(strip_dead_code) = user_config.strip_dead_code {
                 resolved.strip_dead_code = strip_dead_code;
             }
+            if let Some(docs) = user_config.docs {
+                resolved.docs = docs;
+            }
             if let Some(inline_threshold) = user_config.inline_threshold {
                 resolved.inline_threshold = inline_threshold;
             }
@@ -1334,6 +1428,24 @@ impl ProjectManifest {
             }
             if let Some(jit_mode) = user_config.jit_mode {
                 resolved.jit_mode = jit_mode;
+            }
+            if let Some(thread_mode) = user_config.thread_mode {
+                resolved.thread_mode = thread_mode;
+            }
+            if let Some(ref heap_size_str) = user_config.heap_size {
+                let parsed = parse_byte_size(heap_size_str).map_err(|reason| {
+                    EmissionError::ContainerSerializationFailed {
+                        reason: format!("Invalid heap_size '{heap_size_str}': {reason}"),
+                    }
+                })?;
+                if parsed == 0 {
+                    return Err(EmissionError::ContainerSerializationFailed {
+                        reason: format!(
+                            "Invalid heap_size '{heap_size_str}': must be greater than 0 bytes"
+                        ),
+                    });
+                }
+                resolved.heap_size = Some(parsed);
             }
             resolved.verify_checksum = user_config
                 .verify_checksum
@@ -1536,16 +1648,38 @@ where
     deserializer.deserialize_map(ProfileMapVisitor)
 }
 
+fn is_block_scalar_header(trimmed: &str) -> bool {
+    let Some((_, rhs)) = trimmed.split_once(':') else {
+        return false;
+    };
+    let val = rhs.trim();
+    val == "|" || val == ">" || val == "|-" || val == ">-" || val == "|+" || val == ">+"
+}
+
 fn find_key_location(yaml_content: &str, target_key: &str) -> (usize, usize) {
     let key_pattern = format!("{target_key}:");
+    let mut block_scalar_indent: Option<usize> = None;
     for (line_index, line_content) in yaml_content.lines().enumerate() {
         let trimmed = line_content.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let line_indent = line_content.len() - line_content.trim_start().len();
+        if let Some(parent_indent) = block_scalar_indent {
+            if line_indent > parent_indent {
+                continue;
+            }
+            block_scalar_indent = None;
+        }
         if trimmed.starts_with(&key_pattern) {
             let column = line_content
                 .find(target_key)
                 .map(|index| index + 1)
                 .unwrap_or(1);
             return (line_index + 1, column);
+        }
+        if is_block_scalar_header(trimmed) {
+            block_scalar_indent = Some(line_indent);
         }
     }
     (1, 1)
@@ -1560,6 +1694,7 @@ fn find_keyword_in_profile(
     let keyword_pattern = format!("{keyword}:");
     let mut in_profile = false;
     let mut profile_indent = 0;
+    let mut block_scalar_indent: Option<usize> = None;
 
     for (line_index, line_content) in yaml_content.lines().enumerate() {
         let trimmed = line_content.trim();
@@ -1567,6 +1702,12 @@ fn find_keyword_in_profile(
             continue;
         }
         let line_indent = line_content.len() - line_content.trim_start().len();
+        if let Some(parent_indent) = block_scalar_indent {
+            if line_indent > parent_indent {
+                continue;
+            }
+            block_scalar_indent = None;
+        }
 
         if in_profile {
             if line_indent <= profile_indent && !trimmed.is_empty() {
@@ -1583,6 +1724,9 @@ fn find_keyword_in_profile(
         if !in_profile && trimmed.starts_with(&profile_pattern) {
             in_profile = true;
             profile_indent = line_indent;
+        }
+        if is_block_scalar_header(trimmed) {
+            block_scalar_indent = Some(line_indent);
         }
     }
 
@@ -1695,10 +1839,6 @@ fn verify_extracted_native_checksums(
     let manifest_checksums = manifest_option
         .map(|manifest| &manifest.native_library_checksums)
         .unwrap_or(&empty_checksums);
-    let binary_checksums = binaries
-        .first()
-        .map(|binary| &binary.native_library_checksums)
-        .unwrap_or(&empty_checksums);
 
     for candidate_path in candidate_paths {
         let file_name = candidate_path
@@ -1709,7 +1849,13 @@ fn verify_extracted_native_checksums(
         let expected_checksum =
             resolve_expected_native_checksum(manifest_checksums, file_name, preferred_entry)
                 .or_else(|| {
-                    resolve_expected_native_checksum(binary_checksums, file_name, preferred_entry)
+                    binaries.iter().find_map(|binary| {
+                        resolve_expected_native_checksum(
+                            &binary.native_library_checksums,
+                            file_name,
+                            preferred_entry,
+                        )
+                    })
                 });
 
         if let Some(expected) = expected_checksum {
@@ -1914,29 +2060,43 @@ impl SlxpPackage {
 
             if !is_directory {
                 if entry_name == "manifest.yaml" || entry_name == "manifest.yml" {
-                    let mut manifest_bytes = Vec::new();
-                    if file_entry.read_to_end(&mut manifest_bytes).is_ok()
-                        && let Ok(manifest_text) = std::str::from_utf8(&manifest_bytes)
-                        && let Ok(parsed_manifest) =
-                            ProjectManifest::from_packaged_yaml_str(manifest_text)
-                    {
-                        manifest_option = Some(parsed_manifest);
-                    }
+                    let mut total_inspect_bytes = 0u64;
+                    let manifest_bytes = read_zip_entry_bounded(
+                        &mut file_entry,
+                        &entry_name,
+                        MAX_ARCHIVE_MANIFEST_BYTES,
+                        &mut total_inspect_bytes,
+                    )?;
+                    let manifest_text = std::str::from_utf8(&manifest_bytes).map_err(|err| {
+                        EmissionError::ContainerSerializationFailed {
+                            reason: format!("Invalid UTF-8 in '{entry_name}': {err}"),
+                        }
+                    })?;
+                    manifest_option = Some(ProjectManifest::from_packaged_yaml_str(manifest_text)?);
                 } else if entry_name == "manifest.toml" && manifest_option.is_none() {
-                    let mut manifest_bytes = Vec::new();
-                    if file_entry.read_to_end(&mut manifest_bytes).is_ok()
-                        && let Ok(manifest_text) = std::str::from_utf8(&manifest_bytes)
-                        && let Ok(parsed_manifest) = ProjectManifest::from_toml_str(manifest_text)
-                    {
-                        manifest_option = Some(parsed_manifest);
-                    }
+                    let mut total_inspect_bytes = 0u64;
+                    let manifest_bytes = read_zip_entry_bounded(
+                        &mut file_entry,
+                        &entry_name,
+                        MAX_ARCHIVE_MANIFEST_BYTES,
+                        &mut total_inspect_bytes,
+                    )?;
+                    let manifest_text = std::str::from_utf8(&manifest_bytes).map_err(|err| {
+                        EmissionError::ContainerSerializationFailed {
+                            reason: format!("Invalid UTF-8 in 'manifest.toml': {err}"),
+                        }
+                    })?;
+                    manifest_option = Some(ProjectManifest::from_toml_str(manifest_text)?);
                 } else if entry_name.ends_with(".slxb") {
-                    let mut binary_bytes = Vec::new();
-                    if file_entry.read_to_end(&mut binary_bytes).is_ok()
-                        && let Ok(deserialized_binary) = BinaryProgram::from_bytes(&binary_bytes)
-                    {
-                        binaries.push((entry_name.clone(), deserialized_binary));
-                    }
+                    let mut total_inspect_bytes = 0u64;
+                    let binary_bytes = read_zip_entry_bounded(
+                        &mut file_entry,
+                        &entry_name,
+                        MAX_ARCHIVE_ENTRY_BYTES,
+                        &mut total_inspect_bytes,
+                    )?;
+                    let deserialized_binary = BinaryProgram::from_bytes(&binary_bytes)?;
+                    binaries.push((entry_name.clone(), deserialized_binary));
                 } else if entry_name.ends_with(".so")
                     || entry_name.ends_with(".dll")
                     || entry_name.ends_with(".dylib")
@@ -2004,11 +2164,60 @@ pub fn validate_archive_relative_path(entry_name: &str) -> Result<PathBuf, Emiss
     Ok(sanitized)
 }
 
+const MAX_MANIFEST_ENTRY_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_ARCHIVE_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_ARCHIVE_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+
+fn read_zip_entry_bounded<R: Read>(
+    entry: &mut R,
+    entry_name: &str,
+    max_entry_bytes: u64,
+    total_decompressed: &mut u64,
+) -> Result<Vec<u8>, EmissionError> {
+    let mut buffer = Vec::new();
+    let limit = max_entry_bytes.saturating_add(1);
+    entry
+        .take(limit)
+        .read_to_end(&mut buffer)
+        .map_err(|io_error| EmissionError::ContainerSerializationFailed {
+            reason: format!("failed to read '{entry_name}' bytes: {io_error}"),
+        })?;
+    let entry_len = buffer.len() as u64;
+    if entry_len > max_entry_bytes {
+        return Err(EmissionError::ContainerSerializationFailed {
+            reason: format!(
+                "archive entry '{entry_name}' exceeds maximum allowed size ({max_entry_bytes} bytes)"
+            ),
+        });
+    }
+    let next_total = total_decompressed.saturating_add(entry_len);
+    if next_total > MAX_ARCHIVE_TOTAL_BYTES {
+        return Err(EmissionError::ContainerSerializationFailed {
+            reason: format!(
+                "archive decompressed size exceeds maximum allowed limit ({MAX_ARCHIVE_TOTAL_BYTES} bytes)"
+            ),
+        });
+    }
+    *total_decompressed = next_total;
+    Ok(buffer)
+}
+
 impl SlxpPackage {
-    /// Extracts host native shared libraries and loads bytecode binaries for VM execution.
+    /// Extracts host native shared libraries and loads bytecode binaries for VM execution
+    /// with full cryptographic SHA-256 checksum verification enabled.
     pub fn extract_and_load(
         archive_path: &Path,
         extract_cache_directory: &Path,
+    ) -> Result<LoadedSlxp, EmissionError> {
+        Self::extract_and_load_with_options(archive_path, extract_cache_directory, true)
+    }
+
+    /// Extracts host native shared libraries and loads bytecode binaries for VM execution.
+    pub fn extract_and_load_with_options(
+        archive_path: &Path,
+        extract_cache_directory: &Path,
+        verify_checksums: bool,
     ) -> Result<LoadedSlxp, EmissionError> {
         let archive_fingerprint = archive_metadata_fingerprint(archive_path);
         let sidecar_prefix = archive_sidecar_prefix(archive_path);
@@ -2070,12 +2279,19 @@ impl SlxpPackage {
                         &archive_path.display().to_string(),
                     )?;
                 }
-                verify_extracted_native_checksums(
-                    &cached_meta.native_libraries,
-                    cached_meta.manifest.as_ref(),
-                    &cached_binaries,
-                    &cached_meta.native_entry_names,
-                )?;
+                if verify_checksums
+                    && let Err(checksum_err) = verify_extracted_native_checksums(
+                        &cached_meta.native_libraries,
+                        cached_meta.manifest.as_ref(),
+                        &cached_binaries,
+                        &cached_meta.native_entry_names,
+                    )
+                {
+                    for lib_path in &cached_meta.native_libraries {
+                        let _ = fs::remove_file(lib_path);
+                    }
+                    return Err(checksum_err);
+                }
                 return Ok(LoadedSlxp {
                     manifest: cached_meta.manifest,
                     binaries: cached_binaries,
@@ -2147,6 +2363,7 @@ impl SlxpPackage {
             std::collections::HashMap::new();
         let mut resource_files = Vec::new();
         let mut resource_total_bytes = 0u64;
+        let mut total_decompressed_bytes = 0u64;
         let mut candidate_native_libraries = Vec::new();
 
         for index in 0..zip_reader.len() {
@@ -2163,12 +2380,12 @@ impl SlxpPackage {
             }
 
             if entry_name == "manifest.yaml" || entry_name == "manifest.yml" {
-                let mut manifest_bytes = Vec::new();
-                file_entry
-                    .read_to_end(&mut manifest_bytes)
-                    .map_err(|io_error| EmissionError::ContainerSerializationFailed {
-                        reason: format!("failed to read {entry_name} bytes: {io_error}"),
-                    })?;
+                let manifest_bytes = read_zip_entry_bounded(
+                    &mut file_entry,
+                    &entry_name,
+                    MAX_MANIFEST_ENTRY_BYTES,
+                    &mut total_decompressed_bytes,
+                )?;
                 let manifest_text = std::str::from_utf8(&manifest_bytes).map_err(|utf8_error| {
                     EmissionError::ContainerSerializationFailed {
                         reason: format!("invalid utf-8 in {entry_name}: {utf8_error}"),
@@ -2176,12 +2393,12 @@ impl SlxpPackage {
                 })?;
                 manifest_option = Some(ProjectManifest::from_packaged_yaml_str(manifest_text)?);
             } else if entry_name == "manifest.toml" && manifest_option.is_none() {
-                let mut manifest_bytes = Vec::new();
-                file_entry
-                    .read_to_end(&mut manifest_bytes)
-                    .map_err(|io_error| EmissionError::ContainerSerializationFailed {
-                        reason: format!("failed to read manifest.toml bytes: {io_error}"),
-                    })?;
+                let manifest_bytes = read_zip_entry_bounded(
+                    &mut file_entry,
+                    &entry_name,
+                    MAX_MANIFEST_ENTRY_BYTES,
+                    &mut total_decompressed_bytes,
+                )?;
                 let manifest_text = std::str::from_utf8(&manifest_bytes).map_err(|utf8_error| {
                     EmissionError::ContainerSerializationFailed {
                         reason: format!("invalid utf-8 in manifest.toml: {utf8_error}"),
@@ -2189,12 +2406,12 @@ impl SlxpPackage {
                 })?;
                 manifest_option = Some(ProjectManifest::from_toml_str(manifest_text)?);
             } else if entry_name == "binaries.slxb" {
-                let mut binary_bytes = Vec::new();
-                file_entry
-                    .read_to_end(&mut binary_bytes)
-                    .map_err(|io_error| EmissionError::ContainerSerializationFailed {
-                        reason: format!("failed to read root binary '{entry_name}': {io_error}"),
-                    })?;
+                let binary_bytes = read_zip_entry_bounded(
+                    &mut file_entry,
+                    &entry_name,
+                    MAX_ARCHIVE_ENTRY_BYTES,
+                    &mut total_decompressed_bytes,
+                )?;
                 seen_binary_hashes.insert(crate::hash::sha256_bytes(&binary_bytes));
                 let binary = BinaryProgram::from_bytes(&binary_bytes).map_err(|deser_error| {
                     EmissionError::ContainerSerializationFailed {
@@ -2206,22 +2423,20 @@ impl SlxpPackage {
                 binaries.insert(0, binary);
                 raw_binary_bytes.insert(0, binary_bytes);
             } else if entry_name.starts_with("bin/") && entry_name.ends_with(".slxb") {
-                let mut binary_bytes = Vec::new();
-                file_entry
-                    .read_to_end(&mut binary_bytes)
-                    .map_err(|io_error| EmissionError::ContainerSerializationFailed {
-                        reason: format!("failed to read binary '{entry_name}': {io_error}"),
-                    })?;
+                let binary_bytes = read_zip_entry_bounded(
+                    &mut file_entry,
+                    &entry_name,
+                    MAX_ARCHIVE_ENTRY_BYTES,
+                    &mut total_decompressed_bytes,
+                )?;
                 pending_bin_slxb.push((entry_name, binary_bytes));
             } else if entry_name.starts_with("lib/") && entry_name.ends_with(".slxb") {
-                let mut binary_bytes = Vec::new();
-                file_entry
-                    .read_to_end(&mut binary_bytes)
-                    .map_err(|io_error| EmissionError::ContainerSerializationFailed {
-                        reason: format!(
-                            "failed to read dependency binary '{entry_name}': {io_error}"
-                        ),
-                    })?;
+                let binary_bytes = read_zip_entry_bounded(
+                    &mut file_entry,
+                    &entry_name,
+                    MAX_ARCHIVE_ENTRY_BYTES,
+                    &mut total_decompressed_bytes,
+                )?;
                 let binary = BinaryProgram::from_bytes(&binary_bytes).map_err(|deser_error| {
                     EmissionError::ContainerSerializationFailed {
                         reason: format!(
@@ -2269,12 +2484,12 @@ impl SlxpPackage {
                 }
                 let target_path = extract_cache_directory.join(file_name_os);
 
-                let mut library_bytes = Vec::new();
-                file_entry
-                    .read_to_end(&mut library_bytes)
-                    .map_err(|io_error| EmissionError::ContainerSerializationFailed {
-                        reason: format!("failed to read native library '{entry_name}': {io_error}"),
-                    })?;
+                let library_bytes = read_zip_entry_bounded(
+                    &mut file_entry,
+                    &entry_name,
+                    MAX_ARCHIVE_ENTRY_BYTES,
+                    &mut total_decompressed_bytes,
+                )?;
 
                 let expected_hash = crate::hash::sha256_hex(&library_bytes);
                 let already_valid = target_path.exists()
@@ -2346,8 +2561,21 @@ impl SlxpPackage {
             } else if entry_name.starts_with("resources/") {
                 let target_path = extract_cache_directory.join(&safe_entry_rel_path);
                 if let Some(parent_dir) = target_path.parent() {
-                    let _ = fs::create_dir_all(parent_dir);
+                    fs::create_dir_all(parent_dir).map_err(|io_error| {
+                        EmissionError::ContainerSerializationFailed {
+                            reason: format!(
+                                "failed to create resource directory '{}': {io_error}",
+                                parent_dir.display()
+                            ),
+                        }
+                    })?;
                 }
+                let resource_bytes = read_zip_entry_bounded(
+                    &mut file_entry,
+                    &entry_name,
+                    MAX_ARCHIVE_ENTRY_BYTES,
+                    &mut total_decompressed_bytes,
+                )?;
                 let mut out_file = File::create(&target_path).map_err(|io_error| {
                     EmissionError::ContainerSerializationFailed {
                         reason: format!(
@@ -2356,12 +2584,6 @@ impl SlxpPackage {
                         ),
                     }
                 })?;
-                let mut resource_bytes = Vec::new();
-                file_entry
-                    .read_to_end(&mut resource_bytes)
-                    .map_err(|io_error| EmissionError::ContainerSerializationFailed {
-                        reason: format!("failed to read resource '{entry_name}': {io_error}"),
-                    })?;
                 out_file.write_all(&resource_bytes).map_err(|io_error| {
                     EmissionError::ContainerSerializationFailed {
                         reason: format!(
@@ -2396,15 +2618,8 @@ impl SlxpPackage {
             validate_archive_host_compatibility(manifest, &archive_path.display().to_string())?;
         }
 
-        // Verify native library checksums against manifest and decoded binary metadata (excluding resource files)
-        verify_extracted_native_checksums(
-            &candidate_native_libraries,
-            manifest_option.as_ref(),
-            &binaries,
-            &native_entry_names,
-        )?;
-
-        // If no bin/*.slxb was discovered, probe root *.slxb entries as fallback
+        // If no bin/*.slxb was discovered, probe root *.slxb entries BEFORE checksum verification
+        // so native checksums embedded in root binaries are also enforced.
         if binaries.is_empty() {
             let mut second_reader =
                 ZipArchive::new(File::open(archive_path).map_err(|io_err| {
@@ -2425,16 +2640,19 @@ impl SlxpPackage {
                     }
                 })?;
                 let entry_name = read_zip_entry_name(&file_entry, index)?;
+                if file_entry.is_dir() {
+                    continue;
+                }
                 if entry_name.ends_with(".slxb")
                     && !entry_name.starts_with("lib/")
                     && !entry_name.starts_with("bin/")
                 {
-                    let mut binary_bytes = Vec::new();
-                    file_entry
-                        .read_to_end(&mut binary_bytes)
-                        .map_err(|io_err| EmissionError::ContainerSerializationFailed {
-                            reason: format!("failed to read root binary: {io_err}"),
-                        })?;
+                    let binary_bytes = read_zip_entry_bounded(
+                        &mut file_entry,
+                        &entry_name,
+                        MAX_ARCHIVE_ENTRY_BYTES,
+                        &mut total_decompressed_bytes,
+                    )?;
                     let binary = BinaryProgram::from_bytes(&binary_bytes).map_err(|deser_err| {
                         EmissionError::ContainerSerializationFailed {
                             reason: format!("failed to decode root binary: {deser_err}"),
@@ -2444,6 +2662,21 @@ impl SlxpPackage {
                     raw_binary_bytes.push(binary_bytes);
                 }
             }
+        }
+
+        // Verify native library checksums against manifest and decoded binary metadata (excluding resource files)
+        if verify_checksums
+            && let Err(checksum_err) = verify_extracted_native_checksums(
+                &candidate_native_libraries,
+                manifest_option.as_ref(),
+                &binaries,
+                &native_entry_names,
+            )
+        {
+            for lib_path in &candidate_native_libraries {
+                let _ = fs::remove_file(lib_path);
+            }
+            return Err(checksum_err);
         }
 
         for candidate_path in candidate_native_libraries {
@@ -2532,6 +2765,23 @@ fn collect_directory_entries(
     directory: &Path,
     collected_entries: &mut Vec<PathBuf>,
 ) -> Result<(), EmissionError> {
+    collect_directory_entries_bounded(directory, collected_entries, 0)
+}
+
+fn collect_directory_entries_bounded(
+    directory: &Path,
+    collected_entries: &mut Vec<PathBuf>,
+    depth: usize,
+) -> Result<(), EmissionError> {
+    const MAX_PACK_DEPTH: usize = 32;
+    if depth > MAX_PACK_DEPTH {
+        return Err(EmissionError::ContainerSerializationFailed {
+            reason: format!(
+                "directory nesting exceeds maximum depth ({MAX_PACK_DEPTH}): '{}'",
+                directory.display()
+            ),
+        });
+    }
     if !directory.exists() {
         return Ok(());
     }
@@ -2550,9 +2800,20 @@ fn collect_directory_entries(
                 reason: format!("failed to read directory entry: {io_error}"),
             })?;
         let entry_path = dir_entry.path();
+        let meta = fs::symlink_metadata(&entry_path).map_err(|io_error| {
+            EmissionError::ContainerSerializationFailed {
+                reason: format!(
+                    "failed to stat directory entry '{}': {io_error}",
+                    entry_path.display()
+                ),
+            }
+        })?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         collected_entries.push(entry_path.clone());
-        if entry_path.is_dir() {
-            collect_directory_entries(&entry_path, collected_entries)?;
+        if meta.is_dir() {
+            collect_directory_entries_bounded(&entry_path, collected_entries, depth + 1)?;
         }
     }
 
@@ -2985,13 +3246,13 @@ version = "0.0.1"
         let resolved = manifest
             .resolve_profile("release")
             .expect("release profile");
-        assert_eq!(resolved.opt_level, 0);
-        assert_eq!(resolved.inline_threshold, 0);
-        assert!(resolved.debug_symbols);
-        assert!(!resolved.is_static);
-        assert!(resolved.emit_disassembly);
-        assert_eq!(resolved.jit_mode, crate::bytecode::JitMode::Off);
-        assert!(!resolved.bytecode_optimization);
+        assert_eq!(resolved.opt_level, 3);
+        assert_eq!(resolved.inline_threshold, 16);
+        assert!(!resolved.debug_symbols);
+        assert!(resolved.is_static);
+        assert!(!resolved.emit_disassembly);
+        assert_eq!(resolved.jit_mode, crate::bytecode::JitMode::Tiered);
+        assert!(resolved.bytecode_optimization);
         assert!(!resolved.verify_checksum);
         assert_eq!(resolved.sources, vec!["src"]);
     }

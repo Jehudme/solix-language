@@ -1,4 +1,4 @@
-# `solix install` — Local Store, Bundled Stdlib & VS Code Installation
+# `solix install`
 
 | Field | Value |
 | :--- | :--- |
@@ -69,12 +69,12 @@ Installed binary 'formatter.slxb' into ~/.solix/bin/
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Lists all 19 Solix CLI subcommands and links to each command specification.
-- [CLI Dispatcher](../cli/dispatcher.md) — Documents global CLI argument parsing and subcommand dispatch.
-- [Package Store](../store/package_store.md) — Specifies the `~/.solix/packages/` and `~/.solix/bin/` directory layouts.
-- [Package Cache](../store/package_cache.md) — Details `FilesystemPackageCache`, which is warmed during `.slxp` installation.
-- [Local Registry](../store/registry.md) — Documents `registry.json` schemas and `PackageRecord` fields updated on install.
+- [Commands Index](README.md): Lists all 19 Solix CLI subcommands and links to each command specification.
+- [CLI Dispatcher](../cli/dispatcher.md): Documents global CLI argument parsing and subcommand dispatch.
+- [Package Store](../store/package_store.md): Specifies the `~/.solix/packages/` and `~/.solix/bin/` directory layouts.
+- [Package Cache](../store/package_cache.md): Details `FilesystemPackageCache`, which is warmed during `.slxp` installation.
+- [Local Registry](../store/registry.md): Documents `registry.json` schemas and `PackageRecord` fields updated on install.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Indexes `solix install` as the local store and binary installation command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introduces `solix install` in the beginner CLI workflow guide.
+- [Commands Index](README.md): Indexes `solix install` as the local store and binary installation command.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md): Introduces `solix install` in the beginner CLI workflow guide.

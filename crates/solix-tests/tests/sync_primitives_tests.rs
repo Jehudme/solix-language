@@ -235,7 +235,11 @@ public class Main {
         if (active > prev_max) {
             Main::max_concurrent_readers.compare_exchange(prev_max, active);
         }
-        Thread::sleep(20L);
+        int32 wait_ticks = 0;
+        while (Main::max_concurrent_readers.load() < 2 && wait_ticks < 400) {
+            Thread::sleep(5L);
+            wait_ticks = wait_ticks + 1;
+        }
         int32 val = rguard.get();
         Main::concurrent_readers.fetch_sub(1);
         rguard.unlock();
@@ -514,7 +518,7 @@ public class Main {
         while (!Main::consumer_waiting.load()) {
             Thread::sleep(1L);
         }
-        Thread::sleep(20L);
+        Thread::sleep(150L);
         WriteLock<int32> prod = Main::queue_mtx.write_lock();
         prod.set(123);
         Main::queue_cv.notify_one();
@@ -526,7 +530,7 @@ public class Main {
         while (!Main::waiter_parked.load()) {
             Thread::sleep(1L);
         }
-        Thread::sleep(20L);
+        Thread::sleep(150L);
         waiter.request_stop();
         waiter.join();
 

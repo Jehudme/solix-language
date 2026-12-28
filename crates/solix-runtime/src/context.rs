@@ -35,6 +35,10 @@ pub struct LoadedBinary {
     pub function_count: usize,
     /// Whether this binary was compiled with the debug profile.
     pub is_debug_profile: bool,
+    /// Preferred guest thread mode stamped into the binary header (`Os` or `Fiber`).
+    pub thread_mode: crate::options::ThreadMode,
+    /// Optional recommended dynamic heap size hint (in bytes) stamped into the binary header.
+    pub recommended_heap_size: Option<u64>,
     /// Canonical source files registered with this binary.
     pub source_files: Vec<String>,
     /// Normalized root package name owning this binary (empty if unnamed).
@@ -520,6 +524,8 @@ impl RuntimeContext {
                 classes: Vec::with_capacity(binary.classes.len()),
                 function_count: func_count,
                 is_debug_profile: binary.build_profile == "debug",
+                thread_mode: binary.thread_mode(),
+                recommended_heap_size: binary.recommended_heap_size(),
                 source_files: binary.source_files.clone(),
                 package_name: normalized_pkg.clone(),
                 sha256: full_sha256,
@@ -713,11 +719,6 @@ impl RuntimeContext {
                     symbol_to_function_id
                         .entry(format!("{clean_symbol}/{arity_for_call}"))
                         .or_insert(global_function_id);
-                    if !has_param_sig && arity_for_call <= 1 {
-                        symbol_to_function_id
-                            .entry(format!("{clean_symbol}/0"))
-                            .or_insert(global_function_id);
-                    }
                     if arity_for_call == 0 && !has_param_sig {
                         symbol_to_function_id
                             .entry(format!("{clean_symbol}()"))
@@ -771,11 +772,6 @@ impl RuntimeContext {
                             symbol_to_function_id
                                 .entry(format!("{hashed_clean}/{arity_for_call}"))
                                 .or_insert(global_function_id);
-                            if !has_param_sig && arity_for_call <= 1 {
-                                symbol_to_function_id
-                                    .entry(format!("{hashed_clean}/0"))
-                                    .or_insert(global_function_id);
-                            }
                             if arity_for_call == 0 && !has_param_sig {
                                 symbol_to_function_id
                                     .entry(format!("{hashed_clean}()"))
@@ -798,14 +794,6 @@ impl RuntimeContext {
                         symbol_to_function_id
                             .entry(format!("{pkg_dot_clean}/{arity_for_call}"))
                             .or_insert(global_function_id);
-                        if !has_param_sig && arity_for_call <= 1 {
-                            symbol_to_function_id
-                                .entry(format!("{pkg_qualified_clean}/0"))
-                                .or_insert(global_function_id);
-                            symbol_to_function_id
-                                .entry(format!("{pkg_dot_clean}/0"))
-                                .or_insert(global_function_id);
-                        }
                         if arity_for_call == 0 && !has_param_sig {
                             symbol_to_function_id
                                 .entry(format!("{pkg_qualified_clean}()"))
@@ -1041,7 +1029,8 @@ impl RuntimeContext {
                     let mut relocated = entry.clone();
                     match relocated.target_kind {
                         solix_common::bytecode::AttributeTargetKind::Class
-                        | solix_common::bytecode::AttributeTargetKind::Field => {
+                        | solix_common::bytecode::AttributeTargetKind::Field
+                        | solix_common::bytecode::AttributeTargetKind::Interface => {
                             relocated.target_id = relocated.target_id.saturating_add(vtable_offset);
                         }
                         solix_common::bytecode::AttributeTargetKind::Function
@@ -1049,8 +1038,7 @@ impl RuntimeContext {
                         | solix_common::bytecode::AttributeTargetKind::Block => {
                             relocated.target_id = relocated.target_id.saturating_add(func_offset);
                         }
-                        solix_common::bytecode::AttributeTargetKind::Interface
-                        | solix_common::bytecode::AttributeTargetKind::Enum
+                        solix_common::bytecode::AttributeTargetKind::Enum
                         | solix_common::bytecode::AttributeTargetKind::EnumVariant => {}
                     }
                     runtime_attributes.entries.push(relocated);
@@ -1067,9 +1055,21 @@ impl RuntimeContext {
                 }
             }
 
-            current_static_offset += binary.static_space_size;
-            current_function_offset += func_count as u32;
-            current_vtable_offset += max_vtable_id.max(binary.classes.len() as u32);
+            current_static_offset = current_static_offset
+                .checked_add(binary.static_space_size)
+                .ok_or_else(|| RuntimeError::BinaryLoadError {
+                    reason: "Combined static space size overflows u32".to_string(),
+                })?;
+            current_function_offset = current_function_offset
+                .checked_add(func_count as u32)
+                .ok_or_else(|| RuntimeError::BinaryLoadError {
+                    reason: "Combined function count overflows u32".to_string(),
+                })?;
+            current_vtable_offset = current_vtable_offset
+                .checked_add(max_vtable_id.max(binary.classes.len() as u32))
+                .ok_or_else(|| RuntimeError::BinaryLoadError {
+                    reason: "Combined vtable ID space overflows u32".to_string(),
+                })?;
             loaded_binaries.push(loaded_unit);
         }
 
@@ -1735,6 +1735,42 @@ impl RuntimeContext {
         self.get_function(*id)
     }
 
+    /// Resolves the effective guest `new Thread()` execution mode:
+    /// `RuntimeOptions::guest_thread_mode` overrides the loaded `.slxb` binary preference,
+    /// falling back to `ThreadMode::Os`.
+    #[must_use]
+    pub fn resolve_guest_thread_mode(&self) -> crate::options::ThreadMode {
+        if let Some(override_mode) = self.options.guest_thread_mode {
+            return override_mode;
+        }
+        if self
+            .loaded_binaries
+            .iter()
+            .any(|binary| binary.thread_mode == crate::options::ThreadMode::Fiber)
+        {
+            return crate::options::ThreadMode::Fiber;
+        }
+        crate::options::ThreadMode::Os
+    }
+
+    /// Resolves the effective dynamic heap size in bytes:
+    /// an explicit `RuntimeOptions::heap_size` override takes precedence; otherwise the largest
+    /// non-zero `recommended_heap_size` across all loaded `.slxb` binaries is selected, falling
+    /// back to `RuntimeOptions::heap_size` (`DEFAULT_HEAP_SIZE`).
+    #[must_use]
+    pub fn resolve_heap_size(&self) -> usize {
+        if self.options.heap_size_explicit {
+            return self.options.heap_size;
+        }
+        self.loaded_binaries
+            .iter()
+            .filter_map(|binary| binary.recommended_heap_size)
+            .filter_map(|bytes| usize::try_from(bytes).ok())
+            .filter(|&bytes| bytes > 0)
+            .max()
+            .unwrap_or(self.options.heap_size)
+    }
+
     /// Resolves the global static memory slot for an exported static variable symbol.
     #[must_use]
     pub fn resolve_static_slot(&self, symbol: &str) -> Option<u32> {
@@ -1778,14 +1814,41 @@ impl RuntimeContext {
             cls.symbol == class_prefix || has_symbol_suffix(&cls.symbol, class_prefix)
         })?;
         let mut current_vtable_id = start_class.base_vtable_id?;
-        let (req_pkg, req_hash16, _) = hashed_scope?;
         for _ in 0..32 {
             let base_class = self.get_class_by_vtable_id(current_vtable_id)?;
+            // Resolve the base class's own owning binary package & accepted hash prefix
+            // so cross-package inheritance looks up the base binary, not the derived one.
+            let base_binary = self.loaded_binaries.iter().find(|bin| {
+                bin.classes
+                    .iter()
+                    .any(|cls| cls.vtable_id == current_vtable_id)
+            });
+            let (target_pkg, target_hash16) = if let Some(bin) = base_binary
+                && !bin.package_name.is_empty()
+                && let Some(first_hash) = bin.accepted_hash16_prefixes.first()
+            {
+                (bin.package_name.as_str(), first_hash.as_str())
+            } else {
+                let (req_pkg, req_hash16, _) = hashed_scope?;
+                (req_pkg, req_hash16)
+            };
             let mangled_base =
-                solix_common::mangle_external_symbol(req_pkg, req_hash16, &base_class.symbol);
+                solix_common::mangle_external_symbol(target_pkg, target_hash16, &base_class.symbol);
             let candidate = format!("{mangled_base}::{method_name}{arity_suffix}");
             if let Some(&found_id) = self.symbol_to_function_id.get(&candidate) {
                 return Some(found_id);
+            }
+            if arity_suffix == "/0" {
+                let instance_candidate = format!("{mangled_base}::{method_name}/1");
+                if let Some(&found_id) = self.symbol_to_function_id.get(&instance_candidate)
+                    && self
+                        .all_functions
+                        .get(found_id as usize)
+                        .is_some_and(|func| !func.symbol.contains('(') && func.param_count == 1)
+                    && (base_class.vtable.is_empty() || base_class.vtable.contains(&found_id))
+                {
+                    return Some(found_id);
+                }
             }
             let next_id = base_class.base_vtable_id?;
             if next_id == current_vtable_id {
@@ -2950,4 +3013,48 @@ fn needs_sentinel_return(func: &CompiledFunction) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod merge_policy_tests {
+    use super::*;
+
+    #[test]
+    fn multi_package_merges_max_heap_size_and_fiber_thread_mode() {
+        let mut bin_small_os = BinaryProgram::new();
+        bin_small_os.package_name = "pkg_a".to_string();
+        bin_small_os.set_recommended_heap_size(Some(64 * 1024 * 1024));
+        bin_small_os.set_thread_mode(solix_common::ThreadMode::Os);
+
+        let mut bin_large_fiber = BinaryProgram::new();
+        bin_large_fiber.package_name = "pkg_b".to_string();
+        bin_large_fiber.set_recommended_heap_size(Some(256 * 1024 * 1024));
+        bin_large_fiber.set_thread_mode(solix_common::ThreadMode::Fiber);
+
+        let ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(bin_small_os.clone())
+                .with_binary(bin_large_fiber.clone()),
+        )
+        .expect("build context");
+        assert_eq!(ctx.resolve_heap_size(), 256 * 1024 * 1024);
+        assert_eq!(
+            ctx.resolve_guest_thread_mode(),
+            crate::options::ThreadMode::Fiber
+        );
+
+        let ctx_override = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(bin_small_os)
+                .with_binary(bin_large_fiber)
+                .with_heap_size(16 * 1024 * 1024)
+                .with_guest_thread_mode(crate::options::ThreadMode::Os),
+        )
+        .expect("build overridden context");
+        assert_eq!(ctx_override.resolve_heap_size(), 16 * 1024 * 1024);
+        assert_eq!(
+            ctx_override.resolve_guest_thread_mode(),
+            crate::options::ThreadMode::Os
+        );
+    }
 }

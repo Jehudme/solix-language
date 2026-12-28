@@ -251,6 +251,10 @@ typedef struct SolixVmContext {
         uint64_t raw_value
     );
     int32_t (*is_stop_requested)(void* vm_ptr);
+    int32_t (*is_fiber_mode)(void* vm_ptr);
+    void (*fiber_yield)(void* vm_ptr);
+    void (*fiber_sleep_ms)(void* vm_ptr, uint64_t millis);
+    void (*run_blocking)(void* vm_ptr, void (*work)(void* user_data), void* user_data);
 } SolixVmContext;
 
 /* ------------------------------------------------------------------------- */
@@ -425,6 +429,13 @@ static inline char* solix_vm_read_string_alloc(
     size_t written_len = 0;
     if (total_len > 0) {
         uint32_t actual = ctx->read_bytes(ctx->vm_ptr, heap_address, (uint8_t*)result, total_len);
+        if (actual == UINT32_MAX) {
+            free(result);
+            if (out_length != NULL) {
+                *out_length = 0;
+            }
+            return NULL;
+        }
         written_len = actual < total_len ? (size_t)actual : (size_t)total_len;
     }
     result[written_len] = '\0';
@@ -673,6 +684,21 @@ static inline void solix_vm_set_cycle_threshold(const SolixVmContext* ctx, uint3
  * @brief Signals a runtime exception back to the Solix VM by allocating a message string
  *        in the guest heap (falling back to a non-null scalar error tag if no context).
  */
+static inline void solix_vm_run_blocking(
+    const SolixVmContext* ctx,
+    void (*work)(void* user_data),
+    void* user_data
+) {
+    if (work == NULL) {
+        return;
+    }
+    if (ctx == NULL || ctx->run_blocking == NULL) {
+        work(user_data);
+        return;
+    }
+    ctx->run_blocking(ctx->vm_ptr, work, user_data);
+}
+
 static inline void solix_vm_set_error(
     void* raw_vm_context,
     SolixCValue* out_error,

@@ -15,7 +15,7 @@ Once [`VirtualHeap`](virtual_heap.md) exhausts its monotonic bump pointer and fl
 Beyond runtime reuse of freed blocks, `FreeListManager` serves as the structural oracle for Solix's strict shutdown memory audit (`VirtualHeap::verify_clean_memory`). When a VM terminates under leak auditing, every interned constant-pool string is released first, all `quick_lists` and remaining bump space are flushed into `FreeListManager`, and the deallocator verifies that zero guest objects remain live and that the entire dynamic heap has coalesced back into a single contiguous free chunk at offset `0`.
 
 > [!WARNING]
-> If any dynamic allocation remains unfreed at shutdown—or if free blocks fail to coalesce into a single `total_capacity` span—`verify_clean_memory` fails with `RuntimeError::MemoryLeak` ([`R0019`](../errors/runtime_traps.md)), printing the leaked block addresses, tags, and sizes.
+> If any dynamic allocation remains unfreed at shutdown, or if free blocks fail to coalesce into a single `total_capacity` span, `verify_clean_memory` fails with `RuntimeError::MemoryLeak` ([`R0019`](../errors/runtime_traps.md)), printing the leaked block addresses, tags, and sizes.
 
 ## Segregated Size-Class Bins & O(1) Bitmask Lookup
 
@@ -50,10 +50,10 @@ If `active_live_objects == 0`, `VirtualHeap` flushes all 32 `quick_lists` and an
 ## References
 
 ### Uses / Redirects To
-- [Virtual Heap (`VirtualHeap`)](virtual_heap.md) — Owns `FreeListManager`, flushes `quick_lists` into it when the bump region fills, and invokes `verify_clean_memory`.
-- [8-Byte `BlockHeader` & Object Memory Layout](object_layout.md) — Establishes the 8-byte header and 8-byte minimum payload alignment that define `MIN_SPLIT_FRAGMENT = 16`.
-- [Runtime Traps](../errors/runtime_traps.md) — Documents `MemoryLeak` (`R0019`) raised when live objects or uncoalesced fragments remain at shutdown.
+- [Virtual Heap (`VirtualHeap`)](virtual_heap.md): Owns `FreeListManager`, flushes `quick_lists` into it when the bump region fills, and invokes `verify_clean_memory`.
+- [8-Byte `BlockHeader` & Object Memory Layout](object_layout.md): Establishes the 8-byte header and 8-byte minimum payload alignment that define `MIN_SPLIT_FRAGMENT = 16`.
+- [Runtime Traps](../errors/runtime_traps.md): Documents `MemoryLeak` (`R0019`) raised when live objects or uncoalesced fragments remain at shutdown.
 
 ### Used By / Referenced From
-- [Memory & ARC Management Index](README.md) — Indexes `FreeListManager` as the Tier 3 reclamation and coalescing layer.
-- [Deterministic Automatic Reference Counting (ARC)](arc.md) — Returns freed blocks larger than 256 bytes to `FreeListManager` when strong reference counts hit zero.
+- [Memory & ARC Management Index](README.md): Indexes `FreeListManager` as the Tier 3 reclamation and coalescing layer.
+- [Deterministic Automatic Reference Counting (ARC)](arc.md): Returns freed blocks larger than 256 bytes to `FreeListManager` when strong reference counts hit zero.

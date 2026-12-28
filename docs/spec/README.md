@@ -36,12 +36,12 @@ Surrounding the core language and execution stack, [spec/toolchain/](toolchain/R
 ## References
 
 ### Uses / Redirects To
-- [Language Specifications](language/README.md) — Surface grammar, static types, 16 built-in primitives, 14 modifiers, statements, and expressions.
-- [Compilation Specifications](compilation/README.md) — Manifest configuration, solver, compiler inputs, pipeline passes, bundling, binary formats, and compiler diagnostics.
-- [Runtime Specifications](runtime/README.md) — Container loader, register VM ISA and JIT, ARC heap memory, FFI SDKs, host embedding, and runtime traps.
-- [Toolchain Specifications](toolchain/README.md) — CLI core dispatcher, local package store, 19 subcommands, standalone developer tools, and LSP/DAP/VS Code services.
-- [CICD Specifications](cicd/README.md) — GitHub Actions workflows, parity and security verification gates, benchmark harness, and release publishing pipelines.
+- [Language Specifications](language/README.md): Surface grammar, static types, 16 built-in primitives, 14 modifiers, statements, and expressions.
+- [Compilation Specifications](compilation/README.md): Manifest configuration, solver, compiler inputs, pipeline passes, bundling, binary formats, and compiler diagnostics.
+- [Runtime Specifications](runtime/README.md): Container loader, register VM ISA and JIT, ARC heap memory, FFI SDKs, host embedding, and runtime traps.
+- [Toolchain Specifications](toolchain/README.md): CLI core dispatcher, local package store, 19 subcommands, standalone developer tools, and LSP/DAP/VS Code services.
+- [CICD Specifications](cicd/README.md): GitHub Actions workflows, parity and security verification gates, benchmark harness, and release publishing pipelines.
 
 ### Used By / Referenced From
-- [Master Documentation Hub](../README.md) — Routes readers from the top-level documentation portal into all six normative specification trees.
-- [Architectures Index](../architecture/README.md) — Connects each Domain Architecture monograph downward to its formal specification hierarchy.
+- [Master Documentation Hub](../README.md): Routes readers from the top-level documentation portal into all six normative specification trees.
+- [Architectures Index](../architecture/README.md): Connects each Domain Architecture monograph downward to its formal specification hierarchy.

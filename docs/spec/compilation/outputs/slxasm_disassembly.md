@@ -62,10 +62,10 @@ Operand formatting adapts to the instruction's encoding family from the [Runtime
 ## References
 
 ### Uses / Redirects To
-- [Outputs Index](README.md) — Parent category overview indexing all compiler output specifications.
-- [`.slxb` Bytecode Container Format (`SLXB` v1.1)](slxb_format.md) — Specifies the `BinaryProgram` fields, constant pool, classes, and functions rendered by `disassemble_program`.
-- [Runtime VM ISA](../../runtime/execution/isa.md) — Defines the opcodes, register encodings, and instruction word layouts decoded by `disassemble_instruction`.
+- [Outputs Index](README.md): Parent category overview indexing all compiler output specifications.
+- [`.slxb` Bytecode Container Format (`SLXB` v1.1)](slxb_format.md): Specifies the `BinaryProgram` fields, constant pool, classes, and functions rendered by `disassemble_program`.
+- [Runtime VM ISA](../../runtime/execution/isa.md): Defines the opcodes, register encodings, and instruction word layouts decoded by `disassemble_instruction`.
 
 ### Used By / Referenced From
-- [Outputs Index](README.md) — Indexes this disassembly format specification within the compiler outputs group.
-- [Toolchain Info Command](../../toolchain/commands/info.md) — Invokes `.slxb` disassembly rendering when `solix info --disasm` is executed.
+- [Outputs Index](README.md): Indexes this disassembly format specification within the compiler outputs group.
+- [Toolchain Info Command](../../toolchain/commands/info.md): Invokes `.slxb` disassembly rendering when `solix info --disasm` is executed.

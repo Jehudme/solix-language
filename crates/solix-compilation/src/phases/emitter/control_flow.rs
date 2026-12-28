@@ -60,6 +60,11 @@ impl<'ctx> Emitter<'ctx> {
                                 Instruction::format_a(OpCode::DecRef, 0, register, 0, 0),
                                 Some(break_stmt.span),
                             );
+                            // Clear slot so enclosing `try` unwinder cannot double-free on throw.
+                            self.emit_instruction(
+                                Instruction::format_b(OpCode::LoadNull, 0, register, 0),
+                                Some(break_stmt.span),
+                            );
                         }
                     }
                 }
@@ -94,6 +99,11 @@ impl<'ctx> Emitter<'ctx> {
                                 Instruction::format_a(OpCode::DecRef, 0, register, 0, 0),
                                 Some(continue_stmt.span),
                             );
+                            // Clear slot so enclosing `try` unwinder cannot double-free on throw.
+                            self.emit_instruction(
+                                Instruction::format_b(OpCode::LoadNull, 0, register, 0),
+                                Some(continue_stmt.span),
+                            );
                         }
                     }
                 }
@@ -125,6 +135,7 @@ impl<'ctx> Emitter<'ctx> {
                 let target_hint = self.resolve_assignment_target_local(&expr_stmt.expression);
                 let temp = self.emit_expression(&expr_stmt.expression, target_hint)?;
                 if self.is_reference_expr(&expr_stmt.expression)
+                    && !self.is_borrowed_reference(&expr_stmt.expression)
                     && matches!(
                         expr_stmt.expression,
                         Expression::MethodCall { .. }
@@ -144,6 +155,12 @@ impl<'ctx> Emitter<'ctx> {
                         Instruction::format_a(OpCode::DecRef, 0, temp, 0, 0),
                         Some(expr_stmt.span),
                     );
+                    if !self.try_temp_ref_stack.is_empty() {
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadNull, 0, temp, 0),
+                            Some(expr_stmt.span),
+                        );
+                    }
                 }
                 if target_hint != Some(temp) {
                     self.allocator.free_temp(temp);
@@ -234,6 +251,20 @@ impl<'ctx> Emitter<'ctx> {
                 );
                 self.allocator.free_window(argument_base, window_size);
                 self.allocator.free_temp(prefix_register);
+                if self.is_reference_expr(message_expression)
+                    && !self.is_borrowed_reference(message_expression)
+                {
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::DecRef, 0, message_temp, 0, 0),
+                        Some(assert_stmt.span),
+                    );
+                    if !self.try_temp_ref_stack.is_empty() {
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadNull, 0, message_temp, 0),
+                            Some(assert_stmt.span),
+                        );
+                    }
+                }
                 self.allocator.free_temp(message_temp);
             }
         } else {
@@ -505,25 +536,15 @@ impl<'ctx> Emitter<'ctx> {
             self.patch_jump_offset(exit_pc_idx as usize, offset);
         }
 
+        let has_breaks = !loop_ctx.break_patches.is_empty();
         for break_pc in loop_ctx.break_patches {
             let offset = exit_pc - break_pc as i32;
             self.patch_jump_offset(break_pc, offset);
         }
 
-        let ends_with_terminator = self.function.instructions.last().is_some_and(|inst| {
-            matches!(
-                OpCode::from_raw_u8(inst.raw_opcode()),
-                Some(
-                    OpCode::Return
-                        | OpCode::ReturnValue
-                        | OpCode::Throw
-                        | OpCode::Jump
-                        | OpCode::TailCallDirect
-                        | OpCode::Exit
-                )
-            )
-        });
-        if !ends_with_terminator {
+        // Exit/break jumps target `exit_pc` right after the backward Jump, so the initializer
+        // scope cleanup is reachable whenever the loop has an exit or break edge.
+        if exit_jump_pc.is_some() || has_breaks {
             self.emit_block_exit_arc_cleanup();
         }
         self.allocator.exit_scope();
@@ -552,6 +573,9 @@ impl<'ctx> Emitter<'ctx> {
         let discriminant_type = self.query_type(switch_stmt.discriminant.span());
         let discriminant_is_owned_ref = discriminant_type.is_reference_type()
             && !self.is_borrowed_reference(&switch_stmt.discriminant);
+        if discriminant_is_owned_ref {
+            self.record_try_temp_ref(reg_discriminant);
+        }
 
         for case_clause in &switch_stmt.cases {
             let mut case_failure_jumps = Vec::new();
@@ -672,6 +696,8 @@ impl<'ctx> Emitter<'ctx> {
                             OpCode::EqF64
                         } else if matches!(&element_type, Type::Primitive(PrimitiveKind::Bool)) {
                             OpCode::EqBool
+                        } else if element_type.is_reference_type() {
+                            OpCode::EqRef
                         } else {
                             OpCode::EqI32
                         };
@@ -687,6 +713,20 @@ impl<'ctx> Emitter<'ctx> {
                             ),
                             Some(case_clause.span),
                         );
+                        if element_type.is_reference_type()
+                            && !self.is_borrowed_reference(element_expr)
+                        {
+                            self.emit_instruction(
+                                Instruction::format_a(OpCode::DecRef, 0, reg_case_element, 0, 0),
+                                Some(case_clause.span),
+                            );
+                            if !self.try_temp_ref_stack.is_empty() {
+                                self.emit_instruction(
+                                    Instruction::format_b(OpCode::LoadNull, 0, reg_case_element, 0),
+                                    Some(case_clause.span),
+                                );
+                            }
+                        }
                         self.allocator.free_temp(reg_case_element);
                         self.allocator.free_temp(reg_disc_element);
 
@@ -878,6 +918,12 @@ impl<'ctx> Emitter<'ctx> {
                             Instruction::format_a(OpCode::DecRef, 0, reg_case_value, 0, 0),
                             Some(case_clause.span),
                         );
+                        if !self.try_temp_ref_stack.is_empty() {
+                            self.emit_instruction(
+                                Instruction::format_b(OpCode::LoadNull, 0, reg_case_value, 0),
+                                Some(case_clause.span),
+                            );
+                        }
                     }
                     self.allocator.free_temp(reg_case_value);
 
@@ -957,6 +1003,12 @@ impl<'ctx> Emitter<'ctx> {
                 Instruction::format_a(OpCode::DecRef, 0, reg_discriminant, 0, 0),
                 Some(switch_stmt.span),
             );
+            if !self.try_temp_ref_stack.is_empty() {
+                self.emit_instruction(
+                    Instruction::format_b(OpCode::LoadNull, 0, reg_discriminant, 0),
+                    Some(switch_stmt.span),
+                );
+            }
         }
         self.allocator.free_temp(reg_discriminant);
         Ok(())
@@ -1016,6 +1068,7 @@ impl<'ctx> Emitter<'ctx> {
                 }
                 active_return_register = saved_reg;
                 allocated_saved_return_temp = true;
+                self.record_try_temp_ref(saved_reg);
             } else if !is_returning_owned_local
                 && (self
                     .query_type(return_value_expression.span())
@@ -1031,6 +1084,7 @@ impl<'ctx> Emitter<'ctx> {
                     Instruction::format_a(OpCode::IncRef, 0, evaluated_return_register, 0, 0),
                     Some(return_stmt.span),
                 );
+                self.record_try_temp_ref(evaluated_return_register);
             }
 
             self.emit_active_finally_blocks_up_to(0, loop_stack)?;

@@ -20,12 +20,12 @@ pub use attributes::{
 };
 pub use binary::{
     BinaryProgram, ConstantPool, ConstantPoolValue, FLAG_HAS_ATTRIBUTES, FLAG_HAS_EXPORT_AST,
-    FLAG_KIND_LIBRARY, MAGIC, VERSION_MAJOR, VERSION_MINOR,
+    FLAG_KIND_LIBRARY, FLAG_THREAD_MODE_FIBER, MAGIC, VERSION_MAJOR, VERSION_MINOR,
 };
 pub use class::CompiledClass;
 pub use function::{
     BlockRangeEntry, CompiledFunction, ExceptionHandlerEntry, JitMode, LocalVariableDebugInfo,
-    SourceMapEntry,
+    SourceMapEntry, ThreadMode,
 };
 pub use instruction::Instruction;
 pub use light_ast::{

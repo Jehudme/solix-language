@@ -237,6 +237,76 @@ fn strip_conditional_in_statement(
     }
 }
 
+fn strip_conditional_in_class_members(
+    members: &mut Vec<ClassMember>,
+    cfg_flags: &BTreeSet<String>,
+    source_id: u16,
+    errors: &mut Vec<(u16, BindingError)>,
+) {
+    members.retain_mut(|member| {
+        let keep = match member {
+            ClassMember::Field(field) => {
+                should_keep_declaration(&field.attributes, cfg_flags, source_id, errors)
+            }
+            ClassMember::Method(method) => {
+                should_keep_declaration(&method.attributes, cfg_flags, source_id, errors)
+            }
+            ClassMember::Constructor(ctor) => {
+                should_keep_declaration(&ctor.attributes, cfg_flags, source_id, errors)
+            }
+            ClassMember::Destructor(dtor) => {
+                should_keep_declaration(&dtor.attributes, cfg_flags, source_id, errors)
+            }
+            ClassMember::Operator(op) => {
+                should_keep_declaration(&op.attributes, cfg_flags, source_id, errors)
+            }
+            ClassMember::Enum(nested_enum) => {
+                should_keep_declaration(&nested_enum.attributes, cfg_flags, source_id, errors)
+            }
+            ClassMember::Class(nested_cls) => {
+                should_keep_declaration(&nested_cls.attributes, cfg_flags, source_id, errors)
+            }
+            ClassMember::Interface(nested_iface) => {
+                should_keep_declaration(&nested_iface.attributes, cfg_flags, source_id, errors)
+            }
+        };
+        if !keep {
+            return false;
+        }
+        match member {
+            ClassMember::Method(method) => {
+                if let Some(body) = &mut method.body {
+                    strip_conditional_in_block(body, cfg_flags, source_id, errors);
+                }
+            }
+            ClassMember::Constructor(ctor) => {
+                strip_conditional_in_block(&mut ctor.body, cfg_flags, source_id, errors);
+            }
+            ClassMember::Destructor(dtor) => {
+                strip_conditional_in_block(&mut dtor.body, cfg_flags, source_id, errors);
+            }
+            ClassMember::Operator(op) => {
+                strip_conditional_in_block(&mut op.body, cfg_flags, source_id, errors);
+            }
+            ClassMember::Class(nested_cls) => {
+                strip_conditional_in_class_members(
+                    &mut nested_cls.members,
+                    cfg_flags,
+                    source_id,
+                    errors,
+                );
+            }
+            ClassMember::Interface(nested_iface) => {
+                nested_iface.methods.retain(|method| {
+                    should_keep_declaration(&method.attributes, cfg_flags, source_id, errors)
+                });
+            }
+            _ => {}
+        }
+        true
+    });
+}
+
 /// Strips declarations, class members, and `@Conditional` blocks disabled by compilation flags
 /// before symbol registration and type checking so disabled items emit zero errors, warnings, or bytecode.
 pub fn strip_conditional_declarations(
@@ -260,77 +330,7 @@ pub fn strip_conditional_declarations(
                 if !should_keep_declaration(&cls.attributes, cfg_flags, source_id, errors) {
                     return false;
                 }
-                cls.members.retain_mut(|member| {
-                    let keep = match member {
-                        ClassMember::Field(field) => {
-                            should_keep_declaration(&field.attributes, cfg_flags, source_id, errors)
-                        }
-                        ClassMember::Method(method) => should_keep_declaration(
-                            &method.attributes,
-                            cfg_flags,
-                            source_id,
-                            errors,
-                        ),
-                        ClassMember::Constructor(ctor) => {
-                            should_keep_declaration(&ctor.attributes, cfg_flags, source_id, errors)
-                        }
-                        ClassMember::Destructor(dtor) => {
-                            should_keep_declaration(&dtor.attributes, cfg_flags, source_id, errors)
-                        }
-                        ClassMember::Operator(op) => {
-                            should_keep_declaration(&op.attributes, cfg_flags, source_id, errors)
-                        }
-                        ClassMember::Enum(nested_enum) => should_keep_declaration(
-                            &nested_enum.attributes,
-                            cfg_flags,
-                            source_id,
-                            errors,
-                        ),
-                        ClassMember::Class(nested_cls) => should_keep_declaration(
-                            &nested_cls.attributes,
-                            cfg_flags,
-                            source_id,
-                            errors,
-                        ),
-                        ClassMember::Interface(nested_iface) => should_keep_declaration(
-                            &nested_iface.attributes,
-                            cfg_flags,
-                            source_id,
-                            errors,
-                        ),
-                    };
-                    if !keep {
-                        return false;
-                    }
-                    match member {
-                        ClassMember::Method(method) => {
-                            if let Some(body) = &mut method.body {
-                                strip_conditional_in_block(body, cfg_flags, source_id, errors);
-                            }
-                        }
-                        ClassMember::Constructor(ctor) => {
-                            strip_conditional_in_block(
-                                &mut ctor.body,
-                                cfg_flags,
-                                source_id,
-                                errors,
-                            );
-                        }
-                        ClassMember::Destructor(dtor) => {
-                            strip_conditional_in_block(
-                                &mut dtor.body,
-                                cfg_flags,
-                                source_id,
-                                errors,
-                            );
-                        }
-                        ClassMember::Operator(op) => {
-                            strip_conditional_in_block(&mut op.body, cfg_flags, source_id, errors);
-                        }
-                        _ => {}
-                    }
-                    true
-                });
+                strip_conditional_in_class_members(&mut cls.members, cfg_flags, source_id, errors);
                 true
             }
             Declaration::Interface(iface) => {

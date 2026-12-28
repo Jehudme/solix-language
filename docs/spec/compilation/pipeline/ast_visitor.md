@@ -10,12 +10,12 @@
 
 ## Summary
 
-`AstVisitor` provides a standardized, immutable Visitor pattern over the Solix Abstract Syntax Tree (`ProgramAst`, `Declaration`, `Statement`, `Expression`, and `TypeAnnotation`). Defined alongside the parser in [`visitor.rs`](../../../../crates/solix-compilation/src/phases/parser/visitor.rs), it decouples AST node traversal from analysis logic so downstream passes—most notably `TypeCheckingVisitor` in semantic binding—only override the specific node handlers they inspect.
+`AstVisitor` provides a standardized, immutable Visitor pattern over the Solix Abstract Syntax Tree (`ProgramAst`, `Declaration`, `Statement`, `Expression`, and `TypeAnnotation`). Defined alongside the parser in [`visitor.rs`](../../../../crates/solix-compilation/src/phases/parser/visitor.rs), it decouples AST node traversal from analysis logic so downstream passes, most notably `TypeCheckingVisitor` in semantic binding, only override the specific node handlers they inspect.
 
 Every `visit_*` method on `AstVisitor<ResultType = ()>` carries a default implementation that delegates to a corresponding free `walk_*` function when `ResultType: Default`. Companion trait `Visitable` is implemented on `ProgramAst`, `Declaration`, `Statement`, and `Expression` to support double-dispatch via `node.accept(&mut visitor)`.
 
 > [!NOTE]
-> `AstVisitor` operates exclusively on shared (`&`) AST references. Passes that rewrite AST structures in place—such as [AST Inliner](optimizer/ast_inliner.md) and [Dead Code Elimination](optimizer/dead_code_elimination.md)—operate directly on mutable AST nodes rather than through `AstVisitor`.
+> `AstVisitor` operates exclusively on shared (`&`) AST references. Passes that rewrite AST structures in place, such as [AST Inliner](optimizer/ast_inliner.md) and [Dead Code Elimination](optimizer/dead_code_elimination.md), operate directly on mutable AST nodes rather than through `AstVisitor`.
 
 ## Trait Contract and Default Walkers
 
@@ -35,12 +35,12 @@ The `Visitable` trait exposes a single generic method, `accept<VisitorType: AstV
 ## References
 
 ### Uses / Redirects To
-- [Pipeline Index](README.md) — Places `AstVisitor` within the compilation pipeline architecture.
-- [Parser Phase](parser.md) — Produces the `ProgramAst` node hierarchy traversed by `AstVisitor`.
-- [AST Inliner](optimizer/ast_inliner.md) — Performs mutable AST call-site inlining outside the immutable `AstVisitor` trait.
-- [Dead Code Elimination](optimizer/dead_code_elimination.md) — Performs reachability pruning over AST and bytecode structures.
+- [Pipeline Index](README.md): Places `AstVisitor` within the compilation pipeline architecture.
+- [Parser Phase](parser.md): Produces the `ProgramAst` node hierarchy traversed by `AstVisitor`.
+- [AST Inliner](optimizer/ast_inliner.md): Performs mutable AST call-site inlining outside the immutable `AstVisitor` trait.
+- [Dead Code Elimination](optimizer/dead_code_elimination.md): Performs reachability pruning over AST and bytecode structures.
 
 ### Used By / Referenced From
-- [Pipeline Index](README.md) — Indexes `AstVisitor` as the shared immutable traversal abstraction.
-- [Parser Phase](parser.md) — Defines `visitor.rs` alongside the recursive-descent parser.
-- [Binder Index](binder/README.md) — Uses `AstVisitor` in `TypeCheckingVisitor` during Pass 3 semantic type checking.
+- [Pipeline Index](README.md): Indexes `AstVisitor` as the shared immutable traversal abstraction.
+- [Parser Phase](parser.md): Defines `visitor.rs` alongside the recursive-descent parser.
+- [Binder Index](binder/README.md): Uses `AstVisitor` in `TypeCheckingVisitor` during Pass 3 semantic type checking.

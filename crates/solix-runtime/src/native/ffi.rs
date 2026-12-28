@@ -171,7 +171,7 @@ pub struct SolixVmContext {
     /// so each ASCII/UTF-8 byte is stored as a `char` element, returning its `u32` address.
     pub alloc_chars: unsafe extern "C" fn(vm_ptr: *mut c_void, ptr: *const u8, len: u32) -> u32,
 
-    /// Allocates a new `int8[]` (`BlockTag::ArrayRef`, elem_size=8, type_tag=1) from `(ptr, len)`.
+    /// Allocates a new `int8[]` (`BlockTag::ArrayPrimitive`, elem_size=1, type_tag=1) from `(ptr, len)`.
     pub alloc_byte_array:
         unsafe extern "C" fn(vm_ptr: *mut c_void, ptr: *const u8, len: u32) -> u32,
 
@@ -192,11 +192,11 @@ pub struct SolixVmContext {
     pub alloc_object:
         unsafe extern "C" fn(vm_ptr: *mut c_void, class_vtable_id: u32, field_count: u32) -> u32,
 
-    /// Reads a 64-bit field from an object at a field index or direct byte offset.
+    /// Reads a 64-bit field from an object at an explicit byte offset.
     pub read_field_u64:
         unsafe extern "C" fn(vm_ptr: *mut c_void, obj_addr: u32, offset: u32) -> u64,
 
-    /// Writes a 64-bit field to an object at a field index or direct byte offset.
+    /// Writes a 64-bit field to an object at an explicit byte offset.
     pub write_field_u64:
         unsafe extern "C" fn(vm_ptr: *mut c_void, obj_addr: u32, offset: u32, raw_val: u64),
 
@@ -234,6 +234,18 @@ pub struct SolixVmContext {
         unsafe extern "C" fn(vm_ptr: *mut c_void, obj_addr: u32, byte_offset: u32, raw_val: u64),
     /// Returns `1` if the calling VM thread has a pending stop/abort request, else `0`.
     pub is_stop_requested: unsafe extern "C" fn(vm_ptr: *mut c_void) -> i32,
+    /// Returns `1` if the calling VM task is running inside a stackful fiber, else `0`.
+    pub is_fiber_mode: unsafe extern "C" fn(vm_ptr: *mut c_void) -> i32,
+    /// Cooperatively yields the calling fiber (or calls `thread::yield_now()` in OS mode).
+    pub fiber_yield: unsafe extern "C" fn(vm_ptr: *mut c_void),
+    /// Suspends the calling fiber for `millis` ms (or sleeps the OS thread in OS mode).
+    pub fiber_sleep_ms: unsafe extern "C" fn(vm_ptr: *mut c_void, millis: u64),
+    /// Executes a blocking native callback on the lazy worker pool in fiber mode (inline in OS mode).
+    pub run_blocking: unsafe extern "C" fn(
+        vm_ptr: *mut c_void,
+        work: unsafe extern "C" fn(*mut c_void),
+        user_data: *mut c_void,
+    ),
 }
 
 /// Stable C-ABI native function pointer signature.
@@ -345,6 +357,10 @@ pub(crate) fn build_vm_context_pair(
         read_field_u64_by_offset: solix_vm_read_field_u64_by_offset,
         write_field_u64_by_offset: solix_vm_write_field_u64_by_offset,
         is_stop_requested: solix_vm_is_stop_requested,
+        is_fiber_mode: solix_vm_is_fiber_mode,
+        fiber_yield: solix_vm_fiber_yield,
+        fiber_sleep_ms: solix_vm_fiber_sleep_ms,
+        run_blocking: solix_vm_run_blocking,
     });
     (vm_handle, context_wrapper)
 }
@@ -403,12 +419,16 @@ pub fn invoke_c_native(
         read_field_u64_by_offset: solix_vm_read_field_u64_by_offset,
         write_field_u64_by_offset: solix_vm_write_field_u64_by_offset,
         is_stop_requested: solix_vm_is_stop_requested,
+        is_fiber_mode: solix_vm_is_fiber_mode,
+        fiber_yield: solix_vm_fiber_yield,
+        fiber_sleep_ms: solix_vm_fiber_sleep_ms,
+        run_blocking: solix_vm_run_blocking,
     };
     let context_wrapper_ptr = &mut context_wrapper as *mut SolixVmContext as *mut c_void;
 
     vm.thread_handle
         .in_native_call
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let execution_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         function_ptr(
             context_wrapper_ptr,
@@ -419,7 +439,7 @@ pub fn invoke_c_native(
     }));
     vm.thread_handle
         .in_native_call
-        .store(false, std::sync::atomic::Ordering::SeqCst);
+        .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     if vm.heap.is_multithreaded()
         && (vm
             .thread_handle
@@ -435,6 +455,10 @@ pub fn invoke_c_native(
     let result = match execution_result {
         Ok(call_result) => call_result,
         Err(_) => {
+            vm.pending_native_error = None;
+            if out_error.tag == 5 && out_error.payload != 0 {
+                let _ = vm.release_reference(out_error.payload as u32);
+            }
             return Err(RuntimeError::NativeFunctionError {
                 name: "native_c_call".to_string(),
                 reason: "native callback panicked across C-ABI boundary".to_string(),
@@ -443,10 +467,19 @@ pub fn invoke_c_native(
     };
 
     if let Some(pending_err) = vm.pending_native_error.take() {
+        if out_error.tag == 5 && out_error.payload != 0 {
+            let _ = vm.release_reference(out_error.payload as u32);
+        }
+        if result.tag == 5 && result.payload != 0 {
+            let _ = vm.release_reference(result.payload as u32);
+        }
         return Err(pending_err);
     }
 
     if out_error.tag != 0 {
+        if result.tag == 5 && result.payload != 0 {
+            let _ = vm.release_reference(result.payload as u32);
+        }
         let reason_text = if out_error.tag == 5 && out_error.payload != 0 {
             let error_address = out_error.payload as u32;
             let text = vm
@@ -893,12 +926,23 @@ fn resolve_field_by_offset(
     (byte_offset, field_tag)
 }
 
+fn is_valid_object_handle(vm_instance: &VirtualMachine, object_address: u32) -> bool {
+    object_address != 0
+        && vm_instance
+            .heap
+            .read_header(object_address)
+            .is_ok_and(|header| matches!(header.tag, BlockTag::Object | BlockTag::ObjectPod))
+}
+
 fn read_field_i32_resolved(
     vm_instance: &VirtualMachine,
     object_address: u32,
     actual_offset: u32,
     field_tag: u8,
 ) -> i32 {
+    if !is_valid_object_handle(vm_instance, object_address) {
+        return 0;
+    }
     let Some(field_addr) = object_address.checked_add(actual_offset) else {
         return 0;
     };
@@ -922,6 +966,9 @@ fn write_field_i32_resolved(
     field_tag: u8,
     value: i32,
 ) {
+    if !is_valid_object_handle(vm_instance, object_address) {
+        return;
+    }
     let Some(field_addr) = object_address.checked_add(actual_offset) else {
         return;
     };
@@ -942,9 +989,9 @@ fn write_field_i32_resolved(
 }
 
 /// Legacy helper reading a 32-bit integer field using field index `< 8` or byte offset `>= 8`.
+/// Reads a 32-bit signed integer field from an object instance by 0-based `field_index`.
 ///
-/// Prefer `solix_vm_get_field_i32_by_index` or `solix_vm_get_field_i32_by_offset` to avoid
-/// collisions on classes with small offsets or >= 8 fields.
+/// Delegates to `solix_vm_get_field_i32_by_index` (no index-vs-offset heuristic).
 ///
 /// # Safety
 /// The caller must ensure `vm_context` is either null or points to a valid `VirtualMachine`
@@ -953,29 +1000,14 @@ fn write_field_i32_resolved(
 pub unsafe extern "C" fn solix_vm_get_field_i32(
     vm_context: *mut c_void,
     object_address: u32,
-    offset: u32,
+    field_index: u32,
 ) -> i32 {
-    let Some(mut vm_guard) = (unsafe { resolve_vm(vm_context) }) else {
-        return 0;
-    };
-    let vm_instance: &mut VirtualMachine = &mut vm_guard;
-    if object_address == 0 {
-        return 0;
-    }
-    let Some((actual_offset, field_tag)) = (if offset < 8 {
-        resolve_field_by_index(vm_instance, object_address, offset, 4)
-    } else {
-        Some(resolve_field_by_offset(vm_instance, object_address, offset))
-    }) else {
-        return 0;
-    };
-    read_field_i32_resolved(vm_instance, object_address, actual_offset, field_tag)
+    unsafe { solix_vm_get_field_i32_by_index(vm_context, object_address, field_index) }
 }
 
-/// Legacy helper writing a 32-bit integer field using field index `< 8` or byte offset `>= 8`.
+/// Writes a 32-bit signed integer field to an object instance by 0-based `field_index`.
 ///
-/// Prefer `solix_vm_set_field_i32_by_index` or `solix_vm_set_field_i32_by_offset` to avoid
-/// collisions on classes with small offsets or >= 8 fields.
+/// Delegates to `solix_vm_set_field_i32_by_index` (no index-vs-offset heuristic).
 ///
 /// # Safety
 /// The caller must ensure `vm_context` is either null or points to a valid `VirtualMachine`
@@ -984,24 +1016,10 @@ pub unsafe extern "C" fn solix_vm_get_field_i32(
 pub unsafe extern "C" fn solix_vm_set_field_i32(
     vm_context: *mut c_void,
     object_address: u32,
-    offset: u32,
+    field_index: u32,
     value: i32,
 ) {
-    let Some(mut vm_guard) = (unsafe { resolve_vm(vm_context) }) else {
-        return;
-    };
-    let vm_instance: &mut VirtualMachine = &mut vm_guard;
-    if object_address == 0 {
-        return;
-    }
-    let Some((actual_offset, field_tag)) = (if offset < 8 {
-        resolve_field_by_index(vm_instance, object_address, offset, 4)
-    } else {
-        Some(resolve_field_by_offset(vm_instance, object_address, offset))
-    }) else {
-        return;
-    };
-    write_field_i32_resolved(vm_instance, object_address, actual_offset, field_tag, value);
+    unsafe { solix_vm_set_field_i32_by_index(vm_context, object_address, field_index, value) }
 }
 
 /// Reads a 32-bit signed integer field from an object instance using its explicit 0-based `field_index`.
@@ -1102,12 +1120,14 @@ pub unsafe extern "C" fn solix_vm_set_field_i32_by_offset(
 
 pub(crate) struct VmCallbackGuard<'vm> {
     vm: &'vm mut VirtualMachine,
+    entered_mt: bool,
 }
 
 impl<'vm> VmCallbackGuard<'vm> {
     #[inline]
     fn enter(vm: &'vm mut VirtualMachine) -> Self {
-        if vm.heap.is_multithreaded() {
+        let entered_mt = vm.heap.is_multithreaded();
+        if entered_mt {
             loop {
                 if (vm
                     .thread_handle
@@ -1121,7 +1141,7 @@ impl<'vm> VmCallbackGuard<'vm> {
                 }
                 vm.thread_handle
                     .in_vm_callback
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if (vm
                     .thread_handle
                     .safepoint_flags
@@ -1133,10 +1153,10 @@ impl<'vm> VmCallbackGuard<'vm> {
                 }
                 vm.thread_handle
                     .in_vm_callback
-                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                    .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             }
         }
-        Self { vm }
+        Self { vm, entered_mt }
     }
 }
 
@@ -1158,11 +1178,11 @@ impl std::ops::DerefMut for VmCallbackGuard<'_> {
 impl Drop for VmCallbackGuard<'_> {
     #[inline]
     fn drop(&mut self) {
-        if self.vm.heap.is_multithreaded() {
+        if self.entered_mt {
             self.vm
                 .thread_handle
                 .in_vm_callback
-                .store(false, std::sync::atomic::Ordering::SeqCst);
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         }
     }
 }
@@ -1241,7 +1261,7 @@ pub unsafe extern "C" fn solix_vm_read_bytes(
             {
                 unsafe {
                     std::ptr::copy_nonoverlapping(
-                        vm_instance.heap.buffer[start_offset..end_offset].as_ptr(),
+                        vm_instance.heap.buffer.as_ptr().add(start_offset),
                         out_buffer,
                         copy_length,
                     );
@@ -1254,12 +1274,12 @@ pub unsafe extern "C" fn solix_vm_read_bytes(
         let array_offset = source_address as usize;
         let element_size = array_offset
             .checked_add(4)
-            .and_then(|meta_offset| vm_instance.heap.buffer.get(meta_offset).copied())
+            .and_then(|meta_offset| vm_instance.heap.buffer.read_u8_at(meta_offset).ok())
             .unwrap_or(8)
             .max(1) as usize;
         let type_tag = array_offset
             .checked_add(7)
-            .and_then(|tag_offset| vm_instance.heap.buffer.get(tag_offset).copied())
+            .and_then(|tag_offset| vm_instance.heap.buffer.read_u8_at(tag_offset).ok())
             .unwrap_or(0);
         let Some(data_start) = array_offset.checked_add(8) else {
             return 0;
@@ -1290,17 +1310,19 @@ pub unsafe extern "C" fn solix_vm_read_bytes(
                     break;
                 }
                 let raw_word = if element_size >= 8 {
-                    let bytes: [u8; 8] = vm_instance.heap.buffer
-                        [element_offset..element_offset + 8]
-                        .try_into()
-                        .unwrap_or([0; 8]);
-                    u64::from_le_bytes(bytes)
+                    vm_instance
+                        .heap
+                        .buffer
+                        .read_u64_le_at(element_offset)
+                        .unwrap_or(0)
                 } else {
-                    let bytes: [u8; 4] = vm_instance.heap.buffer
-                        [element_offset..element_offset + 4]
-                        .try_into()
-                        .unwrap_or([0; 4]);
-                    u64::from(u32::from_le_bytes(bytes))
+                    u64::from(
+                        vm_instance
+                            .heap
+                            .buffer
+                            .read_u32_le_at(element_offset)
+                            .unwrap_or(0),
+                    )
                 };
                 let code_point = raw_word as u32;
                 if code_point < 0x80 {
@@ -1344,7 +1366,11 @@ pub unsafe extern "C" fn solix_vm_read_bytes(
                     break;
                 };
                 if element_offset < heap_len {
-                    let byte_value = vm_instance.heap.buffer[element_offset];
+                    let byte_value = vm_instance
+                        .heap
+                        .buffer
+                        .read_u8_at(element_offset)
+                        .unwrap_or(0);
                     unsafe {
                         *out_buffer.add(element_index) = byte_value;
                     }
@@ -1416,7 +1442,10 @@ pub unsafe extern "C" fn solix_vm_alloc_chars(
                 Some(calculated_size) if calculated_size <= u32::MAX as usize => calculated_size,
                 _ => return 0,
             };
-            let array_address = match vm_instance.heap.allocate(payload_size, BlockTag::ArrayRef) {
+            let array_address = match vm_instance
+                .heap
+                .allocate(payload_size, BlockTag::ArrayPrimitive)
+            {
                 Ok(allocated_address) => allocated_address,
                 Err(_) => return 0,
             };
@@ -1457,7 +1486,10 @@ pub unsafe extern "C" fn solix_vm_alloc_chars(
             Some(calculated_size) if calculated_size <= u32::MAX as usize => calculated_size,
             _ => return 0,
         };
-        let array_address = match vm_instance.heap.allocate(payload_size, BlockTag::ArrayRef) {
+        let array_address = match vm_instance
+            .heap
+            .allocate(payload_size, BlockTag::ArrayPrimitive)
+        {
             Ok(allocated_address) => allocated_address,
             Err(_) => return 0,
         };
@@ -1490,7 +1522,10 @@ pub unsafe extern "C" fn solix_vm_alloc_chars(
         Some(calculated_size) if calculated_size <= u32::MAX as usize => calculated_size,
         _ => return 0,
     };
-    let array_address = match vm_instance.heap.allocate(payload_size, BlockTag::ArrayRef) {
+    let array_address = match vm_instance
+        .heap
+        .allocate(payload_size, BlockTag::ArrayPrimitive)
+    {
         Ok(allocated_address) => allocated_address,
         Err(_) => return 0,
     };
@@ -1504,8 +1539,8 @@ pub unsafe extern "C" fn solix_vm_alloc_chars(
     array_address
 }
 
-/// Allocates a new `int8[]` (`BlockTag::ArrayRef`, elem_size=8, type_tag=1) from bytes `(source_pointer, byte_count)`
-/// so each byte is stored in an 8-byte array slot, returning its `u32` address.
+/// Allocates a new `int8[]` (`BlockTag::ArrayPrimitive`, elem_size=1, type_tag=1) from bytes `(source_pointer, byte_count)`
+/// storing each byte compactly in a 1-byte array slot, returning its `u32` address.
 ///
 /// # Safety
 /// The caller must ensure `source_pointer` points to at least `byte_count` readable bytes if `byte_count > 0`.
@@ -1520,20 +1555,20 @@ pub unsafe extern "C" fn solix_vm_alloc_byte_array(
         None => return 0,
     };
     let vm_instance: &mut VirtualMachine = &mut vm_guard;
-    let payload_size = match (byte_count as usize)
-        .checked_mul(8)
-        .and_then(|computed_bytes| computed_bytes.checked_add(8))
-    {
+    let payload_size = match (byte_count as usize).checked_add(8) {
         Some(calculated_size) if calculated_size <= u32::MAX as usize => calculated_size,
         _ => return 0,
     };
-    let array_address = match vm_instance.heap.allocate(payload_size, BlockTag::ArrayRef) {
+    let array_address = match vm_instance
+        .heap
+        .allocate(payload_size, BlockTag::ArrayPrimitive)
+    {
         Ok(allocated_address) => allocated_address,
         Err(_) => return 0,
     };
     let _ = vm_instance.heap.write_u32(array_address, byte_count);
     if let Some(meta_addr) = array_address.checked_add(4) {
-        let _ = vm_instance.heap.write_u8(meta_addr, 8);
+        let _ = vm_instance.heap.write_u8(meta_addr, 1);
     }
     if let Some(tag_addr) = array_address.checked_add(7) {
         let _ = vm_instance.heap.write_u8(tag_addr, 1); // Type tag 1 = Int8
@@ -1542,17 +1577,8 @@ pub unsafe extern "C" fn solix_vm_alloc_byte_array(
     if !source_pointer.is_null() && byte_count > 0 {
         let source_slice =
             unsafe { std::slice::from_raw_parts(source_pointer, byte_count as usize) };
-        for (byte_index, &raw_byte) in source_slice.iter().enumerate() {
-            let Some(slot_address) = (byte_index as u32)
-                .checked_mul(8)
-                .and_then(|relative_offset| relative_offset.checked_add(8))
-                .and_then(|offset_bytes| array_address.checked_add(offset_bytes))
-            else {
-                break;
-            };
-            let _ = vm_instance
-                .heap
-                .write_u64(slot_address, (raw_byte as i8 as i64) as u64);
+        if let Some(data_start) = array_address.checked_add(8) {
+            let _ = vm_instance.heap.write_bytes(data_start, source_slice);
         }
     }
     array_address
@@ -1580,7 +1606,12 @@ pub unsafe extern "C" fn solix_vm_alloc_array(
         Some(calculated_size) if calculated_size <= u32::MAX as usize => calculated_size,
         _ => return 0,
     };
-    let array_address = match vm_instance.heap.allocate(payload_size, BlockTag::ArrayRef) {
+    let array_tag = if (1..=12).contains(&type_tag) {
+        BlockTag::ArrayPrimitive
+    } else {
+        BlockTag::ArrayRef
+    };
+    let array_address = match vm_instance.heap.allocate(payload_size, array_tag) {
         Ok(allocated_address) => allocated_address,
         Err(_) => return 0,
     };
@@ -1611,7 +1642,10 @@ pub unsafe extern "C" fn solix_vm_array_len(vm_context: *mut c_void, array_addre
     let header_result = vm_instance.heap.read_header(array_address);
     match header_result {
         Ok(header) if header.tag == BlockTag::String => header.size,
-        _ => vm_instance.heap.read_u32(array_address).unwrap_or(0),
+        Ok(header) if header.tag.is_array_header_layout() => {
+            vm_instance.heap.read_u32(array_address).unwrap_or(0)
+        }
+        _ => 0,
     }
 }
 
@@ -1631,6 +1665,12 @@ pub unsafe extern "C" fn solix_vm_array_get_u64(
     };
     let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if array_address == 0 {
+        return 0;
+    }
+    let Ok(arr_header) = vm_instance.heap.read_header(array_address) else {
+        return 0;
+    };
+    if !arr_header.tag.is_array_header_layout() {
         return 0;
     }
     let total_length = vm_instance.heap.read_u32(array_address).unwrap_or(0);
@@ -1843,6 +1883,9 @@ fn read_field_u64_impl(
     actual_offset: u32,
     field_tag: u8,
 ) -> u64 {
+    if !is_valid_object_handle(vm_instance, object_address) {
+        return 0;
+    }
     let Some(field_addr) = object_address.checked_add(actual_offset) else {
         return 0;
     };
@@ -1874,6 +1917,9 @@ fn write_field_u64_impl(
     field_tag: u8,
     raw_value: u64,
 ) {
+    if !is_valid_object_handle(vm_instance, object_address) {
+        return;
+    }
     let Some(field_addr) = object_address.checked_add(actual_offset) else {
         return;
     };
@@ -1912,10 +1958,19 @@ fn write_field_u64_impl(
                 .get_class_by_vtable_id(vtable_id)
                 .is_some_and(|cls| cls.weak_field_offsets.contains(&(actual_offset as usize)));
             if is_weak {
-                let _ = vm_instance.heap.write_u64(field_addr, tagged_word);
-                vm_instance
-                    .heap
-                    .record_weak_slot(object_address, field_addr, new_addr);
+                if vm_instance.heap.is_multithreaded() {
+                    let _ = vm_instance.heap.write_weak_slot_mt(
+                        object_address,
+                        field_addr,
+                        new_addr,
+                        tagged_word,
+                    );
+                } else {
+                    let _ = vm_instance.heap.write_u64(field_addr, tagged_word);
+                    vm_instance
+                        .heap
+                        .record_weak_slot(object_address, field_addr, new_addr);
+                }
                 return;
             }
             let old_raw = vm_instance.heap.read_u64(field_addr).unwrap_or(0);
@@ -1941,10 +1996,9 @@ fn write_field_u64_impl(
     }
 }
 
-/// Legacy helper reading a 64-bit field from an object using field index `< 64` or byte offset.
+/// Reads a 64-bit (or sub-64-bit normalized) field from an object at an explicit byte offset.
 ///
-/// Prefer `solix_vm_read_field_u64_by_index` or `solix_vm_read_field_u64_by_offset` to avoid
-/// ambiguity on classes with small offsets (`< 64`) or >= 8 fields.
+/// Delegates to `solix_vm_read_field_u64_by_offset` (no index-vs-offset heuristic).
 ///
 /// # Safety
 /// The caller must ensure `vm_context` points to a valid `VirtualMachine` or `SolixVmContext`.
@@ -1954,43 +2008,12 @@ pub unsafe extern "C" fn solix_vm_read_field_u64(
     object_address: u32,
     offset: u32,
 ) -> u64 {
-    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
-        Some(resolved_instance) => resolved_instance,
-        None => return 0,
-    };
-    let vm_instance: &mut VirtualMachine = &mut vm_guard;
-    if object_address == 0 {
-        return 0;
-    }
-    if let Some(class_descriptor) = lookup_class_descriptor(vm_instance, object_address)
-        && !class_descriptor.field_types.is_empty()
-    {
-        let Some((actual_offset, field_tag)) =
-            (if offset < 64 && (offset as usize) < class_descriptor.field_types.len() {
-                resolve_field_by_index(vm_instance, object_address, offset, 8)
-            } else {
-                Some(resolve_field_by_offset(vm_instance, object_address, offset))
-            })
-        else {
-            return 0;
-        };
-        read_field_u64_impl(vm_instance, object_address, actual_offset, field_tag)
-    } else {
-        let Some(actual_offset) = (if offset < 8 {
-            offset.checked_mul(8).and_then(|rel| 8u32.checked_add(rel))
-        } else {
-            Some(offset)
-        }) else {
-            return 0;
-        };
-        read_field_u64_impl(vm_instance, object_address, actual_offset, 0)
-    }
+    unsafe { solix_vm_read_field_u64_by_offset(vm_context, object_address, offset) }
 }
 
-/// Legacy helper writing a 64-bit field to an object using field index `< 64` or byte offset.
+/// Writes a 64-bit (or sub-64-bit normalized) field to an object at an explicit byte offset.
 ///
-/// Prefer `solix_vm_write_field_u64_by_index` or `solix_vm_write_field_u64_by_offset` to avoid
-/// ambiguity on classes with small offsets (`< 64`) or >= 8 fields.
+/// Delegates to `solix_vm_write_field_u64_by_offset` (no index-vs-offset heuristic).
 ///
 /// # Safety
 /// The caller must ensure `vm_context` points to a valid `VirtualMachine` or `SolixVmContext`.
@@ -2001,43 +2024,7 @@ pub unsafe extern "C" fn solix_vm_write_field_u64(
     offset: u32,
     raw_value: u64,
 ) {
-    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
-        Some(resolved_instance) => resolved_instance,
-        None => return,
-    };
-    let vm_instance: &mut VirtualMachine = &mut vm_guard;
-    if object_address == 0 {
-        return;
-    }
-    if let Some(class_descriptor) = lookup_class_descriptor(vm_instance, object_address)
-        && !class_descriptor.field_types.is_empty()
-    {
-        let Some((actual_offset, field_tag)) =
-            (if offset < 64 && (offset as usize) < class_descriptor.field_types.len() {
-                resolve_field_by_index(vm_instance, object_address, offset, 8)
-            } else {
-                Some(resolve_field_by_offset(vm_instance, object_address, offset))
-            })
-        else {
-            return;
-        };
-        write_field_u64_impl(
-            vm_instance,
-            object_address,
-            actual_offset,
-            field_tag,
-            raw_value,
-        );
-    } else {
-        let Some(actual_offset) = (if offset < 8 {
-            offset.checked_mul(8).and_then(|rel| 8u32.checked_add(rel))
-        } else {
-            Some(offset)
-        }) else {
-            return;
-        };
-        write_field_u64_impl(vm_instance, object_address, actual_offset, 0, raw_value);
-    }
+    unsafe { solix_vm_write_field_u64_by_offset(vm_context, object_address, offset, raw_value) }
 }
 
 /// Reads a 64-bit (or sub-64-bit normalized) field from an object using its explicit 0-based `field_index`.
@@ -2214,6 +2201,68 @@ pub unsafe extern "C" fn solix_vm_is_stop_requested(vm_context: *mut c_void) -> 
         .load(std::sync::atomic::Ordering::Acquire);
     let stop_bits = crate::vm::thread::BIT_STOP_INTERRUPT | crate::vm::thread::BIT_STOP_ABORT;
     i32::from((flags & stop_bits) != 0)
+}
+
+/// Returns `1` if the calling VM task is actively executing inside a stackful fiber, else `0`.
+///
+/// # Safety
+/// The caller must ensure `vm_context` is null or points to a valid `VirtualMachine` or `SolixVmContext`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_vm_is_fiber_mode(_vm_context: *mut c_void) -> i32 {
+    i32::from(crate::vm::fiber::is_in_fiber())
+}
+
+/// Cooperatively yields the active fiber back to its scheduler, or calls `std::thread::yield_now()` in OS mode.
+///
+/// # Safety
+/// The caller must ensure `vm_context` is null or points to a valid `VirtualMachine` or `SolixVmContext`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_vm_fiber_yield(_vm_context: *mut c_void) {
+    if crate::vm::fiber::is_in_fiber() {
+        let _ = crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::YieldNow);
+    } else {
+        std::thread::yield_now();
+    }
+}
+
+/// Suspends the active fiber for `millis` milliseconds, or sleeps the calling OS thread in OS mode.
+///
+/// # Safety
+/// The caller must ensure `vm_context` is null or points to a valid `VirtualMachine` or `SolixVmContext`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_vm_fiber_sleep_ms(_vm_context: *mut c_void, millis: u64) {
+    let duration = std::time::Duration::from_millis(millis);
+    if crate::vm::fiber::is_in_fiber() {
+        let now = std::time::Instant::now();
+        let deadline = now
+            .checked_add(duration)
+            .or_else(|| now.checked_add(std::time::Duration::from_secs(365 * 86_400)));
+        if let Some(deadline) = deadline {
+            let _ = crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::Sleep {
+                deadline,
+            });
+        } else {
+            let _ = crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::YieldNow);
+        }
+    } else {
+        std::thread::sleep(duration);
+    }
+}
+
+/// Executes a blocking native callback on the lazy worker pool while suspending the active fiber.
+/// In OS thread mode (outside a fiber), calls `work(user_data)` directly inline with zero overhead.
+///
+/// # Safety
+/// `work` must not touch `SolixVmContext` / VM heap memory, and `user_data` must remain valid
+/// until `work` finishes executing (for daemon fibers that may outlive root exit, heap-allocate
+/// or `Arc`-own `user_data`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_vm_run_blocking(
+    _vm_context: *mut c_void,
+    work: unsafe extern "C" fn(*mut c_void),
+    user_data: *mut c_void,
+) {
+    unsafe { crate::vm::fiber::run_blocking(work, user_data) };
 }
 
 /// # Safety

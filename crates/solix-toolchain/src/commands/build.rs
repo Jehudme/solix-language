@@ -227,17 +227,24 @@ fn execute_declarative_build(
         return Ok(());
     }
 
+    crate::commands::pkg::validate_safe_store_segment(
+        &manifest_data.configuration.name,
+        "package",
+    )?;
+    crate::commands::pkg::validate_safe_store_segment(&resolved_profile.name, "profile")?;
+
     let build_root = project_root.join("build");
     let cache_dir = build_root.join(".cache");
     let profile_dir = build_root.join(&resolved_profile.name);
     let output_slxp = profile_dir.join(format!("{}.slxp", manifest_data.configuration.name));
 
+    let pre_mutation_profile = resolved_profile.clone();
     if !args.force {
         let current_fp = compute_build_fingerprint(
             args,
             project_root,
             manifest_path,
-            resolved_profile,
+            &pre_mutation_profile,
             &output_slxp,
         )?;
         let fp_path = profile_dir.join(".build_fingerprint.json");
@@ -363,6 +370,17 @@ fn execute_declarative_build(
     copy_project_tree_filtered(&project_root.join("resources"), &stage_resources_dir, false)?;
 
     let mut resolved_profile = resolved_profile.clone();
+    if args.docs {
+        resolved_profile.docs = true;
+    } else if args.no_docs {
+        resolved_profile.docs = false;
+    }
+    stage_project_docs(
+        project_root,
+        &manifest_data.configuration,
+        resolved_profile.docs,
+        &stage_dir,
+    )?;
     for flag in &args.flags {
         let trimmed = flag.trim();
         if !trimmed.is_empty() {
@@ -408,6 +426,20 @@ fn execute_declarative_build(
             anyhow::anyhow!("Invalid JIT mode '{jit_arg}': expected 'off', 'tiered', or 'eager'")
         })?;
     }
+    if let Some(ref thread_mode_arg) = args.thread_mode {
+        resolved_profile.thread_mode = solix_common::ThreadMode::parse_str(thread_mode_arg)
+            .ok_or_else(|| {
+                anyhow::anyhow!("Invalid thread mode '{thread_mode_arg}': expected 'os' or 'fiber'")
+            })?;
+    }
+    if let Some(ref heap_size_arg) = args.heap_size {
+        let parsed = solix_common::parse_byte_size(heap_size_arg)
+            .map_err(|reason| anyhow::anyhow!("Invalid heap size '{heap_size_arg}': {reason}"))?;
+        if parsed == 0 {
+            anyhow::bail!("Invalid heap size '{heap_size_arg}': must be greater than 0 bytes");
+        }
+        resolved_profile.heap_size = Some(parsed);
+    }
     if args.disasm {
         resolved_profile.emit_disassembly = true;
     }
@@ -439,14 +471,25 @@ fn execute_declarative_build(
     }
 
     let (checksums, supported_platforms) = collect_native_checksums_and_platforms(&stage_bin_dir)?;
-    if !checksums.is_empty()
-        && let Ok(out_bytes) = fs::read(&out_slxb)
-        && let Ok(mut compiled_prog) = solix_common::bytecode::BinaryProgram::from_bytes(&out_bytes)
-    {
+    if !checksums.is_empty() {
+        let out_bytes = fs::read(&out_slxb).with_context(|| {
+            format!(
+                "Failed to read '{}' to embed native library checksums",
+                out_slxb.display()
+            )
+        })?;
+        let mut compiled_prog = solix_common::bytecode::BinaryProgram::from_bytes(&out_bytes)
+            .map_err(|err| anyhow::anyhow!("Failed to decode '{}': {err}", out_slxb.display()))?;
         compiled_prog.native_library_checksums = checksums.clone();
-        if let Ok(rewritten_bytes) = compiled_prog.try_to_bytes() {
-            fs::write(&out_slxb, rewritten_bytes)?;
-        }
+        let rewritten_bytes = compiled_prog.try_to_bytes().map_err(|err| {
+            anyhow::anyhow!("Failed to serialize '{}': {err}", out_slxb.display())
+        })?;
+        fs::write(&out_slxb, rewritten_bytes).with_context(|| {
+            format!(
+                "Failed to write updated native library checksums into '{}'",
+                out_slxb.display()
+            )
+        })?;
     }
     let mut staged_manifest = manifest_data.clone();
     staged_manifest.extra_fields.clear();
@@ -504,7 +547,7 @@ fn execute_declarative_build(
         args,
         project_root,
         manifest_path,
-        &resolved_profile,
+        &pre_mutation_profile,
         &output_slxp,
     ) {
         let _ = save_json_fingerprint(&profile_dir.join(".build_fingerprint.json"), &final_fp);
@@ -2094,7 +2137,11 @@ fn copy_shared_libs_recursive(source_dir: &Path, dest_dir: &Path) -> Result<usiz
     for entry_result in fs::read_dir(source_dir)? {
         let entry = entry_result?;
         let src_path = entry.path();
-        if src_path.is_dir() {
+        let meta = fs::symlink_metadata(&src_path)?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
             if src_path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -2103,7 +2150,7 @@ fn copy_shared_libs_recursive(source_dir: &Path, dest_dir: &Path) -> Result<usiz
                 continue;
             }
             copied += copy_shared_libs_recursive(&src_path, dest_dir)?;
-        } else if src_path.is_file()
+        } else if meta.is_file()
             && is_shared_library_file(&src_path)
             && let Some(file_name) = src_path.file_name()
         {
@@ -2112,6 +2159,131 @@ fn copy_shared_libs_recursive(source_dir: &Path, dest_dir: &Path) -> Result<usiz
         }
     }
     Ok(copied)
+}
+
+/// Maximum total uncompressed size (10 MiB) of bundled `docs/` staged into a `.slxp` package.
+const MAX_PACKAGED_DOCS_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Returns whether a filename has an allowed documentation extension for `.slxp` bundling.
+pub fn is_allowed_doc_asset(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+        .is_some_and(|ext| {
+            matches!(
+                ext.as_str(),
+                "md" | "png" | "jpg" | "jpeg" | "webp" | "svg" | "gif"
+            )
+        })
+}
+
+const MAX_DOCS_RECURSION_DEPTH: usize = 32;
+
+/// Stages raw Markdown documentation and safe image assets into `<stage_dir>/docs/`.
+pub fn stage_project_docs(
+    project_root: &Path,
+    configuration: &solix_common::project::ProjectConfiguration,
+    profile_docs_enabled: bool,
+    stage_dir: &Path,
+) -> Result<()> {
+    use solix_common::project::DocsConfig;
+
+    if !profile_docs_enabled {
+        return Ok(());
+    }
+
+    let docs_rel = match &configuration.docs {
+        Some(DocsConfig::Enabled(false)) => return Ok(()),
+        Some(DocsConfig::Enabled(true)) | None => "docs",
+        Some(DocsConfig::Path(custom_path)) => custom_path.trim(),
+    };
+    if docs_rel.is_empty() {
+        return Ok(());
+    }
+    let rel_path = Path::new(docs_rel);
+    if rel_path.is_absolute()
+        || rel_path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        bail!(
+            "configuration.docs path '{}' must be a safe relative path without '..'",
+            docs_rel
+        );
+    }
+
+    let docs_src = project_root.join(rel_path);
+    let root_readme = project_root.join("README.md");
+    let has_docs_dir = docs_src.is_dir();
+    let has_root_readme = root_readme.is_file()
+        && !fs::symlink_metadata(&root_readme)
+            .map(|meta| meta.file_type().is_symlink())
+            .unwrap_or(true);
+    if !has_docs_dir && !has_root_readme {
+        return Ok(());
+    }
+
+    let stage_docs_dir = stage_dir.join("docs");
+    let mut total_bytes: u64 = 0;
+    if has_docs_dir {
+        copy_docs_tree_safe(&docs_src, &stage_docs_dir, &mut total_bytes, 0)?;
+    }
+
+    let staged_readme = stage_docs_dir.join("README.md");
+    if has_root_readme && !staged_readme.exists() {
+        let readme_size = fs::metadata(&root_readme)?.len();
+        if total_bytes.saturating_add(readme_size) <= MAX_PACKAGED_DOCS_BYTES {
+            fs::create_dir_all(&stage_docs_dir)?;
+            fs::copy(&root_readme, &staged_readme)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_docs_tree_safe(
+    source_dir: &Path,
+    dest_dir: &Path,
+    total_bytes: &mut u64,
+    depth: usize,
+) -> Result<()> {
+    if depth > MAX_DOCS_RECURSION_DEPTH {
+        bail!(
+            "Bundled docs/ exceeds maximum directory nesting depth ({MAX_DOCS_RECURSION_DEPTH}) at '{}'",
+            source_dir.display()
+        );
+    }
+    let entries = fs::read_dir(source_dir)?;
+    for entry_result in entries {
+        let entry = entry_result?;
+        let src_path = entry.path();
+        let Some(name_str) = src_path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if name_str.starts_with('.') {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(&src_path)?;
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        let dst_path = dest_dir.join(name_str);
+        if metadata.is_dir() {
+            copy_docs_tree_safe(&src_path, &dst_path, total_bytes, depth + 1)?;
+        } else if metadata.is_file() && is_allowed_doc_asset(&src_path) {
+            let file_size = metadata.len();
+            if total_bytes.saturating_add(file_size) > MAX_PACKAGED_DOCS_BYTES {
+                bail!(
+                    "Bundled docs/ exceeds the {} MiB limit at '{}'",
+                    MAX_PACKAGED_DOCS_BYTES / (1024 * 1024),
+                    src_path.display()
+                );
+            }
+            fs::create_dir_all(dest_dir)?;
+            fs::copy(&src_path, &dst_path)?;
+            *total_bytes = total_bytes.saturating_add(file_size);
+        }
+    }
+    Ok(())
 }
 
 fn copy_project_tree_filtered(source_dir: &Path, dest_dir: &Path, only_libs: bool) -> Result<()> {
@@ -2227,6 +2399,10 @@ fn resolve_and_lock_project_dependencies(
                 no_embed_ast: false,
                 strip_dead_code: false,
                 no_strip_dead_code: false,
+                docs: false,
+                no_docs: false,
+                thread_mode: None,
+                heap_size: None,
                 disasm: false,
                 log_level: None,
                 log_file: None,
@@ -2327,7 +2503,7 @@ fn resolve_and_lock_project_dependencies(
             (resolved_ver, record.artifact_path)
         } else {
             match (
-                solver.resolve_compatible(&req.name, req.version),
+                solver.resolve_constraint(&req.name, req.version, req.constraint_kind),
                 solver.resolve_container_path(&lookup_name, req.version),
             ) {
                 (Ok(solved), Ok(container_path)) => (solved.version.to_string(), container_path),
@@ -2401,6 +2577,7 @@ fn stage_dependency_native_libraries(
     let store_dir = resolve_package_store_dir(pkg_dir_override);
     let solver = ClientModuleSolver::with_store_dir(store_dir.clone());
     let mut pending: Vec<DependencyRequirement> = Vec::new();
+    let mut total_staged_native_bytes: u64 = 0;
     for resolved_dep in resolved_profile.resolved_dependencies() {
         if resolved_dep.path.is_some() {
             continue;
@@ -2539,7 +2716,7 @@ fn stage_dependency_native_libraries(
 
         if resolved_profile.is_static {
             for zip_idx in 0..zip_reader.len() {
-                let mut entry = zip_reader.by_index(zip_idx)?;
+                let entry = zip_reader.by_index(zip_idx)?;
                 if entry.is_dir() {
                     continue;
                 }
@@ -2568,8 +2745,25 @@ fn stage_dependency_native_libraries(
                     if let Some(parent_dir) = dst_path.parent() {
                         fs::create_dir_all(parent_dir)?;
                     }
+                    const MAX_NATIVE_LIB_BYTES: u64 = 256 * 1024 * 1024;
+                    const MAX_TOTAL_NATIVE_BYTES: u64 = 512 * 1024 * 1024;
                     let mut payload = Vec::new();
-                    entry.read_to_end(&mut payload)?;
+                    entry
+                        .take(MAX_NATIVE_LIB_BYTES + 1)
+                        .read_to_end(&mut payload)?;
+                    if payload.len() as u64 > MAX_NATIVE_LIB_BYTES {
+                        anyhow::bail!(
+                            "Dependency native library entry '{}' exceeds maximum size ({MAX_NATIVE_LIB_BYTES} bytes)",
+                            entry_name
+                        );
+                    }
+                    total_staged_native_bytes =
+                        total_staged_native_bytes.saturating_add(payload.len() as u64);
+                    if total_staged_native_bytes > MAX_TOTAL_NATIVE_BYTES {
+                        anyhow::bail!(
+                            "Total staged dependency native libraries exceed maximum limit ({MAX_TOTAL_NATIVE_BYTES} bytes)"
+                        );
+                    }
                     fs::write(&dst_path, payload)?;
                 }
             }
@@ -2711,6 +2905,10 @@ fn compile_solix_project_sources(
             no_embed_ast: false,
             strip_dead_code: false,
             no_strip_dead_code: false,
+            docs: false,
+            no_docs: false,
+            thread_mode: None,
+            heap_size: None,
             disasm: resolved_profile.emit_disassembly,
             log_level: None,
             log_file: None,
@@ -3108,14 +3306,20 @@ fn collect_tree_stamps(
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         let file_name = entry.file_name();
         let name_str = file_name.to_string_lossy();
-        if path.is_dir() {
+        if meta.is_dir() {
             if skip_dirs.iter().any(|skip| *skip == name_str) {
                 continue;
             }
             collect_tree_stamps(base_root, &path, skip_dirs, out)?;
-        } else if path.is_file() && name_str != ".native_fingerprint.json" {
+        } else if meta.is_file() && name_str != ".native_fingerprint.json" {
             let rel = path
                 .strip_prefix(base_root)
                 .unwrap_or(&path)
@@ -3150,11 +3354,16 @@ fn compute_build_fingerprint(
         "platform": args.platform,
         "kind": args.kind,
         "jit": args.jit,
+        "thread_mode": args.thread_mode,
+        "heap_size": args.heap_size,
         "embed_ast": args.embed_ast,
         "no_embed_ast": args.no_embed_ast,
         "strip_dead_code": args.strip_dead_code,
         "no_strip_dead_code": args.no_strip_dead_code,
         "disasm": args.disasm,
+        "docs": args.docs,
+        "no_docs": args.no_docs,
+        "flags": args.flags,
     });
     let profile_hash = sha256_hex(profile_payload.to_string().as_bytes());
 

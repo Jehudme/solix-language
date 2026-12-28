@@ -17,7 +17,7 @@ Solix enforces a strict nominal-versus-primitive boundary on `instanceof` while 
 > [!NOTE]
 > Inside `switch` pattern-matching `case` clauses, Solix also supports type-test matching without an explicit `instanceof` keyword; see the [Switch Statement](../statements/control_flow/switch.md) specification for statement-level pattern syntax.
 
-Mechanically, `instanceof` compiles through `parse_comparison`, Pass 3 validation, specialized opcode selection in [`emitter.rs`](../../../../crates/solix-compilation/src/phases/emitter/emitter.rs), and vtable/tag inspection in [`fast.rs`](../../../../crates/solix-runtime/src/vm/fast.rs). Regular object checks emit `OpCode::Instanceof` carrying the target class or interface `vtable_id`, whereas indexed tuple checks emit `OpCode::TupleInstanceof` carrying a `type_tag` byte (`1..=13` or `0x80 | (vtable_id & 0x7F)`), both returning a `Value::Bool` scalar register result.
+Mechanically, `instanceof` compiles through `parse_comparison`, Pass 3 validation, specialized opcode selection in `emitter.rs`, and vtable/tag inspection in `fast.rs`. Regular object checks emit `OpCode::Instanceof` carrying the target class or interface `vtable_id`, whereas indexed tuple checks emit `OpCode::TupleInstanceof` carrying a `type_tag` byte (`1..=13` or `0x80 | (vtable_id & 0x7F)`), both returning a `Value::Bool` scalar register result.
 
 ## Syntax and Lexical Grammar
 
@@ -25,33 +25,33 @@ Mechanically, `instanceof` compiles through `parse_comparison`, Pass 3 validatio
 instanceof_expr ::= shift_expr "instanceof" type_annotation ;
 ```
 
-More precisely, [`parse_comparison`](../../../../crates/solix-compilation/src/phases/parser/parser.rs) parses `instanceof` inside the same left-associative loop as relational ordering operators (`<`, `<=`, `>`, `>=`):
+More precisely, `parse_comparison` parses `instanceof` inside the same left-associative loop as relational ordering operators (`<`, `<=`, `>`, `>=`):
 
 ```ebnf
 comparison_expr ::= shift_expr { ( "<" | "<=" | ">" | ">=" ) shift_expr
                                | "instanceof" type_annotation } ;
 ```
 
-Because `instanceof` sits at relational comparison precedence above `==`, `!=`, `&&`, `||`, and `?:`, expressions such as `item instanceof Widget && item != null` and `flag = obj instanceof Child ? 1 : 0` bind cleanly without extra parentheses. After matching `TokenKind::KeywordInstanceof`, the parser invokes `parse_type_annotation()` directly—supporting simple class/interface names, `::`-qualified paths (`solix::io::Stream`), and generic instantiations (`Box<int32>`). Writing `.` inside `TargetType` triggers `E0157` (`DotNotAllowedInTypePath`), and omitting or malformed `TargetType` emits `E0105` (`ExpectedTypeName`) or `E0165` (`ExpectedCloseAngle`) in [Parser Errors](../../compilation/diagnostics/parser_errors.md).
+Because `instanceof` sits at relational comparison precedence above `==`, `!=`, `&&`, `||`, and `?:`, expressions such as `item instanceof Widget && item != null` and `flag = obj instanceof Child ? 1 : 0` bind cleanly without extra parentheses. After matching `TokenKind::KeywordInstanceof`, the parser invokes `parse_type_annotation()` directly, supporting simple class/interface names, `::`-qualified paths (`solix::io::Stream`), and generic instantiations (`Box<int32>`). Writing `.` inside `TargetType` triggers `E0157` (`DotNotAllowedInTypePath`), and omitting or malformed `TargetType` emits `E0105` (`ExpectedTypeName`) or `E0165` (`ExpectedCloseAngle`) in [Parser Errors](../../compilation/diagnostics/parser_errors.md).
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
-`instanceof` expressions are valid in any boolean or value-producing expression context—most commonly `if`, `while`, and `for` conditions, ternary predicates, logical `&&`/`||` chains, and `assert` statements. Like other pure queries, `Expression::Instanceof` is **not** an l-value (`is_lvalue` returns `false`, emitting `E0106` if assigned to), is **not** a compile-time constant expression (`is_constant_expression` returns `false`, emitting `E0287` in `const` initializers and `E0225` in `switch` case labels), and is rejected as a standalone [Expression Statement](../statements/expression_statement.md) (`E0324` `InvalidExpressionStatement`).
+`instanceof` expressions are valid in any boolean or value-producing expression context, most commonly `if`, `while`, and `for` conditions, ternary predicates, logical `&&`/`||` chains, and `assert` statements. Like other pure queries, `Expression::Instanceof` is **not** an l-value (`is_lvalue` returns `false`, emitting `E0106` if assigned to), is **not** a compile-time constant expression (`is_constant_expression` returns `false`, emitting `E0287` in `const` initializers and `E0225` in `switch` case labels), and is rejected as a standalone [Expression Statement](../statements/expression_statement.md) (`E0324` `InvalidExpressionStatement`).
 
-During Pass 3 in [`pass3_type_checking.rs`](../../../../crates/solix-compilation/src/phases/binder/passes/pass3_type_checking.rs), `evaluate_expression_type_internal` evaluates `expression` (`src_type`) and resolves `target_type` (`tgt_type`) before applying two validation rules:
+During Pass 3 in `pass3_type_checking.rs`, `evaluate_expression_type_internal` evaluates `expression` (`src_type`) and resolves `target_type` (`tgt_type`) before applying two validation rules:
 
-First, Pass 3 checks whether `expression` is an `Expression::ArrayAccess` whose base `array` evaluates to `Type::Tuple(_)` or `Type::Primitive(PrimitiveKind::TuplePrimitive)`. When `is_tuple_access` is `false`, if either `src_type.is_primitive()` or `tgt_type.is_primitive()` is true—for instance `42 instanceof int32`, `flag instanceof bool`, or `obj instanceof int32`—Pass 3 emits `E0270` (`InvalidTypeForInstanceOf`) in [Binder Errors](../../compilation/diagnostics/binder_errors.md). When `is_tuple_access` is `true`, primitive targets (`int32`, `float64`, `bool`, etc.) as well as `string`, classes, and interfaces are all accepted so heterogeneous `tuple` slots can be discriminated dynamically at runtime.
+First, Pass 3 checks whether `expression` is an `Expression::ArrayAccess` whose base `array` evaluates to `Type::Tuple(_)` or `Type::Primitive(PrimitiveKind::TuplePrimitive)`. When `is_tuple_access` is `false`, if either `src_type.is_primitive()` or `tgt_type.is_primitive()` is true, for instance `42 instanceof int32`, `flag instanceof bool`, or `obj instanceof int32`, Pass 3 emits `E0270` (`InvalidTypeForInstanceOf`) in [Binder Errors](../../compilation/diagnostics/binder_errors.md). When `is_tuple_access` is `true`, primitive targets (`int32`, `float64`, `bool`, etc.) as well as `string`, classes, and interfaces are all accepted so heterogeneous `tuple` slots can be discriminated dynamically at runtime.
 
-Second, if `tgt_type` resolves to `Type::Unresolved(name)`, Pass 3 emits `E0201` (`UndefinedSymbol`). Regardless of target validity, the expression itself always types to `Type::Primitive(PrimitiveKind::Bool)`. Notice that unlike `cast(expr, TargetType)`—which rejects unrelated concrete class pairs at compile time via `E0269`—`expr instanceof TargetType` permits testing against any resolved class or interface type (including sibling classes or interfaces) and simply returns `false` at runtime if the object's dynamic class does not match.
+Second, if `tgt_type` resolves to `Type::Unresolved(name)`, Pass 3 emits `E0201` (`UndefinedSymbol`). Regardless of target validity, the expression itself always types to `Type::Primitive(PrimitiveKind::Bool)`. Notice that unlike `cast(expr, TargetType)`, which rejects unrelated concrete class pairs at compile time via `E0269`, `expr instanceof TargetType` permits testing against any resolved class or interface type (including sibling classes or interfaces) and simply returns `false` at runtime if the object's dynamic class does not match.
 
 > [!IMPORTANT]
 > `instanceof` evaluates to `bool` without automatically narrowing the static type of the tested variable inside subsequent `if` branches; after verifying `node instanceof DerivedNode`, apply [`cast(node, DerivedNode)`](cast.md) to access `DerivedNode`-specific fields or methods.
 
 ## Ownership, Lowering, and Runtime Behavior
 
-An `instanceof` test produces an unboxed `Value::Bool` scalar (`true` or `false`) in `dst`, incurring zero heap allocations and requiring no ARC retain/release on its result. During bytecode emission in [`emitter.rs`](../../../../crates/solix-compilation/src/phases/emitter/emitter.rs), the emitter distinguishes tuple-element type queries from standard object queries:
+An `instanceof` test produces an unboxed `Value::Bool` scalar (`true` or `false`) in `dst`, incurring zero heap allocations and requiring no ARC retain/release on its result. During bytecode emission in `emitter.rs`, the emitter distinguishes tuple-element type queries from standard object queries:
 
-1. **Tuple Element Query (`OpCode::TupleInstanceof`):** When the tested operand is `Expression::ArrayAccess` on a `Type::Tuple(_)`, `emitter.rs` emits the `array` expression into `r_tuple` and the `index` expression into `r_idx`, encodes `target_type` via `resolve_type_tag` (`1..=8` for integer primitives, `9..=10` for `float32`/`float64`, `11` for `bool`, `12` for `char`, `13` for `string`, or `0x80 | (vtable_id & 0x7F)` for classes/interfaces), emits `OpCode::TupleInstanceof` (Format A), and frees both temporary registers. At runtime in [`fast.rs`](../../../../crates/solix-runtime/src/vm/fast.rs), `execute_tuple_instanceof` safely returns `false` if the tuple handle is `null`, reads the tuple length, traps with `R0004` (`IndexOutOfBounds`) if `index < 0` or `index >= tuple_len`, reads the 16-byte tagged slot `(tag_raw, payload_raw)`, and checks either runtime `Value` scalar category (`I32|I64` for integer tags `1..=8`, `F64` for `9..=10`, `Bool` for `11`), `BlockTag::String` (`13`), or `self.is_instance_of(obj_vtable_id, target_vtable_id)` (`tag & 0x80 != 0`).
+1. **Tuple Element Query (`OpCode::TupleInstanceof`):** When the tested operand is `Expression::ArrayAccess` on a `Type::Tuple(_)`, `emitter.rs` emits the `array` expression into `r_tuple` and the `index` expression into `r_idx`, encodes `target_type` via `resolve_type_tag` (`1..=8` for integer primitives, `9..=10` for `float32`/`float64`, `11` for `bool`, `12` for `char`, `13` for `string`, or `0x80 | (vtable_id & 0x7F)` for classes/interfaces), emits `OpCode::TupleInstanceof` (Format A), and frees both temporary registers. At runtime in `fast.rs`, `execute_tuple_instanceof` safely returns `false` if the tuple handle is `null`, reads the tuple length, traps with `R0004` (`IndexOutOfBounds`) if `index < 0` or `index >= tuple_len`, reads the 16-byte tagged slot `(tag_raw, payload_raw)`, and checks either runtime `Value` scalar category (`I32|I64` for integer tags `1..=8`, `F64` for `9..=10`, `Bool` for `11`), `BlockTag::String` (`13`), or `self.is_instance_of(obj_vtable_id, target_vtable_id)` (`tag & 0x80 != 0`).
 2. **Object Reference Query (`OpCode::Instanceof`):** For all non-tuple expressions, `emitter.rs` looks up `target_type`'s `vtable_id` in `class_layouts`, evaluates `expression` into `r_obj`, emits `OpCode::Instanceof` (Format A) encoding `target_vtable_id` in `src2`, and frees `r_obj`. At runtime, `execute_instanceof` checks `obj_val.as_ref()`: if the value is `Value::Null` (address `0`) or not a valid non-null reference, it returns `Ok(false)` without trapping; otherwise, it verifies `BlockTag::Object | BlockTag::ObjectPod`, reads `obj_vtable_id` from offset `0` of the heap block, and queries `self.is_instance_of(obj_vtable_id, target_vtable_id)` against the VM's loaded [Object VTables & ITables](../../runtime/execution/objects_and_vtables.md). Because `is_instance_of` covers both superclass inheritance chains and interface itable entries, `instanceof` works identically for concrete classes, abstract base classes, and interfaces.
 
 ## Verified Examples and Anti-Patterns
@@ -151,18 +151,18 @@ Uncommenting any of the four counter-examples triggers its corresponding compile
 ## References
 
 ### Uses / Redirects To
-- [Expressions Index](README.md) — Indexes `instanceof` within Solix's comparison and type-query expression family.
-- [Explicit Cast Expression](cast.md) — Consumes `instanceof` checks as safe runtime guards prior to class or interface downcasting.
-- [Binary Expressions](binary.md) — Shares the relational comparison precedence tier (`parse_comparison`) with `<`, `<=`, `>`, and `>=`.
-- [Tuple Type](../primitives/tuple.md) — Documents heterogeneous tuple element storage queried dynamically by `TupleInstanceof`.
-- [Static Type System](../types.md) — Defines primitive versus nominal reference classification enforced by `E0270`.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Implements Pass 3 `E0270` and `E0201` validation for `Expression::Instanceof`.
-- [64-Bit Register VM ISA](../../runtime/execution/isa.md) — Specifies `Instanceof` and `TupleInstanceof` opcodes emitted for runtime checks.
-- [Object VTables & ITables](../../runtime/execution/objects_and_vtables.md) — Explains `is_instance_of` class hierarchy and interface itable lookups.
-- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md) — Documents `R0004` (`IndexOutOfBounds`) raised by out-of-range tuple element `instanceof` indices.
+- [Expressions Index](README.md): Indexes `instanceof` within Solix's comparison and type-query expression family.
+- [Explicit Cast Expression](cast.md): Consumes `instanceof` checks as safe runtime guards prior to class or interface downcasting.
+- [Binary Expressions](binary.md): Shares the relational comparison precedence tier (`parse_comparison`) with `<`, `<=`, `>`, and `>=`.
+- [Tuple Type](../primitives/tuple.md): Documents heterogeneous tuple element storage queried dynamically by `TupleInstanceof`.
+- [Static Type System](../types.md): Defines primitive versus nominal reference classification enforced by `E0270`.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Implements Pass 3 `E0270` and `E0201` validation for `Expression::Instanceof`.
+- [64-Bit Register VM ISA](../../runtime/execution/isa.md): Specifies `Instanceof` and `TupleInstanceof` opcodes emitted for runtime checks.
+- [Object VTables & ITables](../../runtime/execution/objects_and_vtables.md): Explains `is_instance_of` class hierarchy and interface itable lookups.
+- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md): Documents `R0004` (`IndexOutOfBounds`) raised by out-of-range tuple element `instanceof` indices.
 
 ### Used By / Referenced From
-- [Expressions Index](README.md) — Lists `instanceof` among the 21 value-producing expressions in Solix.
-- [Explicit Cast Expression](cast.md) — Recommends `instanceof` guards before executing runtime class or interface downcasts (`R0006`).
-- [Expression Statement](../statements/expression_statement.md) — Rejects standalone `instanceof` expression statements with `E0324`.
-- [Static Type System](../types.md) — References `instanceof` for dynamic nominal type inspection and `E0270` enforcement.
+- [Expressions Index](README.md): Lists `instanceof` among the 21 value-producing expressions in Solix.
+- [Explicit Cast Expression](cast.md): Recommends `instanceof` guards before executing runtime class or interface downcasts (`R0006`).
+- [Expression Statement](../statements/expression_statement.md): Rejects standalone `instanceof` expression statements with `E0324`.
+- [Static Type System](../types.md): References `instanceof` for dynamic nominal type inspection and `E0270` enforcement.

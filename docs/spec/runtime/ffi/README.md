@@ -33,17 +33,17 @@ At load time, the runtime discovers platform-matched shared libraries packaged u
 ## References
 
 ### Uses / Redirects To
-- [ABI Contract](abi_contract.md) — Specifies the 16-byte `SolixCValue` tagged union, `SOLIX_VM_CONTEXT_MAGIC` validation, and `SolixVmContext` vtable layout shared by C and Rust.
-- [Native Library Loader](native_loader.md) — Details dynamic `.so`/`.dylib`/`.dll` discovery, per-binary ownership & SHA-256 tamper verification (`native_library_owners`), and automatic per-binary `NativeRegistry` scoping for `solix_register_natives` callbacks (no manual hashes required in native code).
-- [Host Callbacks](host_callbacks.md) — Explains `invoke_c_native`, `std::panic::catch_unwind` unwinding guards, `out_error` propagation, `Value::FnPtr` marshaling (with `sync_builtins` `FieldRepr::Bool` accepting JIT `Value::I32`/`Value::I64` booleans), and `reflect_builtins` (`__solix_reflect_*` attribute queries and exception propagation from `__solix_reflect_invoke_static` via `pending_jit_exception`).
-- [C/C++ FFI SDK](c_sdk.md) — Documents `solix_ffi.h` constructors, registration macros, CMake integration, and all 29 exported `solix_vm_*` runtime bridge helpers.
-- [Rust FFI SDK](rust_sdk.md) — Covers the `solix-ffi` crate's safe wrappers, `SolixVmContext::validate`, `invoke_caught`, and `solix_export!` trampoline generation.
-- [C/C++ Embedding Library](c_embedding.md) — Documents `solix_embed.h`, opaque `SolixCompiler*`/`SolixVm*` handles, and panic-safe C/C++ embedding.
+- [ABI Contract](abi_contract.md): Specifies the 16-byte `SolixCValue` tagged union, `SOLIX_VM_CONTEXT_MAGIC` validation, and `SolixVmContext` vtable layout shared by C and Rust.
+- [Native Library Loader](native_loader.md): Details dynamic `.so`/`.dylib`/`.dll` discovery, per-binary ownership & SHA-256 tamper verification (`native_library_owners`), and automatic per-binary `NativeRegistry` scoping for `solix_register_natives` callbacks (no manual hashes required in native code).
+- [Host Callbacks](host_callbacks.md): Explains `invoke_c_native`, `std::panic::catch_unwind` unwinding guards, `out_error` propagation, `Value::FnPtr` marshaling (with `sync_builtins` `FieldRepr::Bool` accepting JIT `Value::I32`/`Value::I64` booleans), and `reflect_builtins` (`__solix_reflect_*` attribute queries and exception propagation from `__solix_reflect_invoke_static` via `pending_jit_exception`).
+- [C/C++ FFI SDK](c_sdk.md): Documents `solix_ffi.h` constructors, registration macros, CMake integration, and all 29 exported `solix_vm_*` runtime bridge helpers.
+- [Rust FFI SDK](rust_sdk.md): Covers the `solix-ffi` crate's safe wrappers, `SolixVmContext::validate`, `invoke_caught`, and `solix_export!` trampoline generation.
+- [C/C++ Embedding Library](c_embedding.md): Documents `solix_embed.h`, opaque `SolixCompiler*`/`SolixVm*` handles, and panic-safe C/C++ embedding.
 
 ### Used By / Referenced From
-- [Runtime Index](../README.md) — Parent runtime specification directory organizing loader, execution, memory, FFI, embedding, and error contracts (including `__solix_reflect_*` native builtins in `reflect_builtins.rs`).
-- [Native Modifier](../../language/modifiers/native.md) — Language-level `native` method modifier syntax and compile-time binding rules that lower to FFI calls.
-- [Native Builders](../../compilation/bundling/native_builders.md) — Toolchain and bundler rules for compiling and packaging native shared libraries into `.slxp` archives.
-- [FFI CI Runner](../../cicd/verification/ffi_runner.md) — Continuous integration workflow validating C11, C++17, and Rust FFI parity and ABI invariants.
-- [Native Rust Guide](../../../guide/11_native_rust.md) — Step-by-step developer tutorial for authoring a Rust `cdylib` plugin with `solix-ffi`.
-- [Native C Guide](../../../guide/12_native_c.md) — Step-by-step developer tutorial for authoring a C11/C++17 plugin with `solix_ffi.h`.
+- [Runtime Index](../README.md): Parent runtime specification directory organizing loader, execution, memory, FFI, embedding, and error contracts (including `__solix_reflect_*` native builtins in `reflect_builtins.rs`).
+- [Native Modifier](../../language/modifiers/native.md): Language-level `native` method modifier syntax and compile-time binding rules that lower to FFI calls.
+- [Native Builders](../../compilation/bundling/native_builders.md): Toolchain and bundler rules for compiling and packaging native shared libraries into `.slxp` archives.
+- [FFI CI Runner](../../cicd/verification/ffi_runner.md): Continuous integration workflow validating C11, C++17, and Rust FFI parity and ABI invariants.
+- [Native Rust Guide](../../../guide/17_native_rust.md): Step-by-step developer tutorial for authoring a Rust `cdylib` plugin with `solix-ffi`.
+- [Native C Guide](../../../guide/18_native_c.md): Step-by-step developer tutorial for authoring a C11/C++17 plugin with `solix_ffi.h`.

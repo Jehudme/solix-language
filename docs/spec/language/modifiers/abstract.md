@@ -37,7 +37,7 @@ class_visibility      ::= "public" | "internal" ;
 method_visibility     ::= "public" | "protected" | "internal" ;
 ```
 
-During parsing in [`parser.rs`](../../../../crates/solix-compilation/src/phases/parser/parser.rs), `parse_modifiers` collects any leading sequence of modifier keywords into a `Vec<Modifier>` before dispatching on the declaration head (`class`, `interface`, `enum`, field, or method). Modifiers may appear in any order relative to visibility modifiers, though idiomatic Solix places visibility first (`public abstract class` or `protected abstract void`). Repeating `abstract` on the same declaration triggers `E0172` (`DuplicateModifierOnDeclaration`), and combining more than one visibility modifier triggers `E0173` (`ConflictingVisibilityModifiers`).
+During parsing in `parser.rs`, `parse_modifiers` collects any leading sequence of modifier keywords into a `Vec<Modifier>` before dispatching on the declaration head (`class`, `interface`, `enum`, field, or method). Modifiers may appear in any order relative to visibility modifiers, though idiomatic Solix places visibility first (`public abstract class` or `protected abstract void`). Repeating `abstract` on the same declaration triggers `E0172` (`DuplicateModifierOnDeclaration`), and combining more than one visibility modifier triggers `E0173` (`ConflictingVisibilityModifiers`).
 
 Parser-level `validate_modifiers` accepts `Modifier::Abstract` strictly on `"class"` and `"method"` declarations. Placing `abstract` on an `interface` emits `E0197` (`InvalidInterfaceModifier`), on an `enum` emits `E0198` (`InvalidEnumModifier`), on a free function emits `E0199` (`InvalidFreeFunctionModifier`), on an operator overload emits `E0200` (`InvalidOperatorModifier`), and on a destructor (`~ClassName()`) emits `E0130` (`InvalidDestructorModifier`). Placing `abstract` before a `package`, `import`, or `alias` statement triggers `E0185` (`ModifierOnModuleStatement`), and placing it inside a function body on a local variable triggers `E0117` (`ModifierOnLocalVariable`).
 
@@ -50,13 +50,13 @@ For `abstract` methods, the parser checks `is_abstract_or_native` immediately af
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
-Semantic validation in [`pass2_type_hierarchy.rs`](../../../../crates/solix-compilation/src/phases/binder/passes/pass2_type_hierarchy.rs) and [`pass3_type_checking.rs`](../../../../crates/solix-compilation/src/phases/binder/passes/pass3_type_checking.rs) enforces the structural invariants of `abstract` across the inheritance graph. Declaring an `abstract` method inside a non-abstract class is rejected with `E0264` (`AbstractMethodInNonAbstractClass`), because any class with unimplemented slots cannot safely be instantiated. Applying `abstract` to an interface declaration redundantly triggers `E0274` (`ConflictingModifierCombination`), while applying `abstract` to a field or constructor triggers `E0275` (`ModifierNotApplicableToDeclaration`).
+Semantic validation in `pass2_type_hierarchy.rs` and `pass3_type_checking.rs` enforces the structural invariants of `abstract` across the inheritance graph. Declaring an `abstract` method inside a non-abstract class is rejected with `E0264` (`AbstractMethodInNonAbstractClass`), because any class with unimplemented slots cannot safely be instantiated. Applying `abstract` to an interface declaration redundantly triggers `E0274` (`ConflictingModifierCombination`), while applying `abstract` to a field or constructor triggers `E0275` (`ModifierNotApplicableToDeclaration`).
 
 Within a method declaration, `abstract` conflicts with `static`, `private`, `inline`, `native`, `extern`, and `virtual`, each emitting `E0274` (`ConflictingModifierCombination`). Static methods have no receiver `this` for dynamic dispatch, `private` methods cannot be overridden by subclasses, `inline` and `native` require concrete or host-bound implementations, `extern` links to pre-compiled external signatures, and `virtual` is rejected alongside `abstract` because an `abstract` method already introduces a virtual dispatch slot without a default body. Conversely, `abstract` methods compose naturally with `public`, `protected`, and `internal` visibility.
 
-When a subclass extends an `abstract` base class, `pass2_type_hierarchy.rs` copies the parent `ClassLayout` in topological inheritance order (base classes before derived classes). A derived class that itself carries `abstract` may leave inherited `abstract` methods unimplemented and may omit methods from declared `implements` interfaces, deferring completion to further subclasses. However, if a concrete (non-`abstract`) class inherits any `abstract` method slot that has not been replaced by an `override` implementation—or fails to implement a method required by an `implements` interface—the binder emits `E0206` (`UnimplementedInterfaceMethod`).
+When a subclass extends an `abstract` base class, `pass2_type_hierarchy.rs` copies the parent `ClassLayout` in topological inheritance order (base classes before derived classes). A derived class that itself carries `abstract` may leave inherited `abstract` methods unimplemented and may omit methods from declared `implements` interfaces, deferring completion to further subclasses. However, if a concrete (non-`abstract`) class inherits any `abstract` method slot that has not been replaced by an `override` implementation, or fails to implement a method required by an `implements` interface, the binder emits `E0206` (`UnimplementedInterfaceMethod`).
 
-Every overriding implementation in a derived class must explicitly declare `override` and match the exact parameter types and return type of the `abstract` base declaration (`Type::FunctionPointer` equality). Omitting `override` or mismatching parameter or return types triggers `E0207` (`MethodOverrideMismatch`), while attempting to override a method sealed with `final` in an intermediate ancestor emits `E0267` (`FinalMethodOverridden`). During type checking in `pass3_type_checking.rs`, bodyless `abstract` methods skip the `MissingReturn` (`E0212`) check, and any `new AbstractClass(...)` allocation expression—including interfaces—is rejected with `E0217` (`CannotInstantiateAbstractType`).
+Every overriding implementation in a derived class must explicitly declare `override` and match the exact parameter types and return type of the `abstract` base declaration (`Type::FunctionPointer` equality). Omitting `override` or mismatching parameter or return types triggers `E0207` (`MethodOverrideMismatch`), while attempting to override a method sealed with `final` in an intermediate ancestor emits `E0267` (`FinalMethodOverridden`). During type checking in `pass3_type_checking.rs`, bodyless `abstract` methods skip the `MissingReturn` (`E0212`) check, and any `new AbstractClass(...)` allocation expression, including interfaces, is rejected with `E0217` (`CannotInstantiateAbstractType`).
 
 > [!IMPORTANT]
 > Variables, parameters, and return types may still have the static type of an `abstract` class (`Shape item = new Circle();`). Only direct object construction via `new` is prohibited (`E0217`), allowing polymorphic references to concrete subclasses under standard subtype widening.
@@ -65,9 +65,9 @@ Every overriding implementation in a derived class must explicitly declare `over
 
 ## Ownership, Lowering, and Runtime Behavior
 
-An `abstract` class defines a real `ClassLayout` in [`pass2_type_hierarchy.rs`](../../../../crates/solix-compilation/src/phases/binder/passes/pass2_type_hierarchy.rs) even though it is never allocated on the VM heap directly. Its instance fields, `reference_field_offsets`, `weak_field_offsets`, `field_types`, `vtable_methods`, and `itable_methods` form the prefix layout inherited verbatim by every concrete subclass. Because field offsets and vtable slot indices are preserved at identical positions across the inheritance chain, bytecode instructions emitted against an `abstract` base type (`GetField`, `SetField`, `CallVirtual`) operate safely on any concrete subclass instance without offset adjustment.
+An `abstract` class defines a real `ClassLayout` in `pass2_type_hierarchy.rs` even though it is never allocated on the VM heap directly. Its instance fields, `reference_field_offsets`, `weak_field_offsets`, `field_types`, `vtable_methods`, and `itable_methods` form the prefix layout inherited verbatim by every concrete subclass. Because field offsets and vtable slot indices are preserved at identical positions across the inheritance chain, bytecode instructions emitted against an `abstract` base type (`GetField`, `SetField`, `CallVirtual`) operate safely on any concrete subclass instance without offset adjustment.
 
-During AST optimization, [`ast_inliner.rs`](../../../../crates/solix-compilation/src/phases/optimizer/ast_inliner.rs) explicitly skips `abstract` methods during candidate collection because they carry no body and require dynamic dispatch. During bytecode emission in [Bytecode Emitter](../../compilation/pipeline/emitter/bytecode_emitter.md), non-`extern` `abstract` classes emit their constructor, concrete methods, and metadata into the `.slxb` container with `DeclarationModifier::Abstract` preserved in `CompiledClass` flags for downstream package verification. Any bodyless `abstract` method receives a minimal placeholder `CompiledFunction` containing a single `OpCode::Return` instruction and occupies its assigned slot index in the `abstract` class's `vtable_methods`.
+During AST optimization, `ast_inliner.rs` explicitly skips `abstract` methods during candidate collection because they carry no body and require dynamic dispatch. During bytecode emission in [Bytecode Emitter](../../compilation/pipeline/emitter/bytecode_emitter.md), non-`extern` `abstract` classes emit their constructor, concrete methods, and metadata into the `.slxb` container with `DeclarationModifier::Abstract` preserved in `CompiledClass` flags for downstream package verification. Any bodyless `abstract` method receives a minimal placeholder `CompiledFunction` containing a single `OpCode::Return` instruction and occupies its assigned slot index in the `abstract` class's `vtable_methods`.
 
 When a concrete subclass overrides the `abstract` method, `pass2_type_hierarchy.rs` overwrites that inherited slot in the subclass's `vtable_methods` and updates any matching interface dispatch slot in `itable_methods` to point to the concrete `SymbolId`. At runtime inside the [Register VM Interpreter](../../runtime/execution/interpreter.md), calling an `abstract` method on a polymorphic receiver executes `OpCode::CallVirtual` (reading the concrete instance's `vtable_id` from bytes `0..4` of its heap payload) and quickens monomorphic sites in-place to `OpCode::CallVirtualDirect`. Object ownership and [Deterministic ARC](../../runtime/memory/arc.md) apply uniformly to concrete instances held through `abstract`-typed variables: assignments retain (`inc_ref`) and scope exits release (`dec_ref`), invoking the concrete subclass destructor chain when the strong reference count drops to zero.
 
@@ -77,7 +77,7 @@ When a concrete subclass overrides the `abstract` method, `pass2_type_hierarchy.
 
 The idiomatic example below declares an `abstract` base class `Shape` with a constructor, a concrete helper method, and an `abstract` method `compute_area()`, then implements it in a concrete subclass `Rectangle` invoked polymorphically from `Main::main`.
 
-```solix
+```solix,compile_fail
 package spec.modifiers.abstract_demo;
 
 import solix.io.Console;
@@ -124,7 +124,7 @@ In `Shape`, `compute_area()` uses `;` with no body and pairs `public` with `abst
 
 The anti-pattern below demonstrates four compile-time failures enforced by the parser and binder: an `abstract` method inside a non-abstract class (`E0264`), an `abstract` method given a body (`E0138`), an illegal `abstract virtual` combination (`E0274`), and direct instantiation of an `abstract` class (`E0217`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: violates abstract parser and semantic invariants
 package spec.modifiers.abstract_anti_pattern;
 
@@ -152,17 +152,17 @@ Each violation fails deterministically before bytecode generation, ensuring abst
 ## References
 
 ### Uses / Redirects To
-- [Modifiers Index](README.md) — Parent overview of all 14 declaration and member modifiers in Solix.
-- [Virtual Modifier](virtual.md) — Companion dispatch modifier for base methods that provide a default overridable body.
-- [Override Modifier](override.md) — Subclass implementation modifier required to fulfill inherited `abstract` methods.
-- [Final Modifier](final.md) — Inheritance lock modifier that prevents further subclassing or overriding.
-- [Parser Errors](../../compilation/diagnostics/parser_errors.md) — Formal diagnostic definitions for `E0138`, `E0156`, `E0172`, `E0173`, `E0197`–`E0200`, and `E0130`.
-- [Binder Errors](../../compilation/diagnostics/binder_errors.md) — Formal diagnostic definitions for `E0206`, `E0207`, `E0217`, `E0264`, `E0267`, `E0274`, and `E0275`.
-- [Binder Type Hierarchy](../../compilation/pipeline/binder/type_hierarchy.md) — Topological class layout, vtable slot construction, and abstract completeness verification.
-- [Objects & Vtables](../../runtime/execution/objects_and_vtables.md) — Runtime vtable indexing and polymorphic call dispatch mechanics.
+- [Modifiers Index](README.md): Parent overview of all 14 declaration and member modifiers in Solix.
+- [Virtual Modifier](virtual.md): Companion dispatch modifier for base methods that provide a default overridable body.
+- [Override Modifier](override.md): Subclass implementation modifier required to fulfill inherited `abstract` methods.
+- [Final Modifier](final.md): Inheritance lock modifier that prevents further subclassing or overriding.
+- [Parser Errors](../../compilation/diagnostics/parser_errors.md): Formal diagnostic definitions for `E0138`, `E0156`, `E0172`, `E0173`, `E0197`–`E0200`, and `E0130`.
+- [Binder Errors](../../compilation/diagnostics/binder_errors.md): Formal diagnostic definitions for `E0206`, `E0207`, `E0217`, `E0264`, `E0267`, `E0274`, and `E0275`.
+- [Binder Type Hierarchy](../../compilation/pipeline/binder/type_hierarchy.md): Topological class layout, vtable slot construction, and abstract completeness verification.
+- [Objects & Vtables](../../runtime/execution/objects_and_vtables.md): Runtime vtable indexing and polymorphic call dispatch mechanics.
 
 ### Used By / Referenced From
-- [Modifiers Index](README.md) — Indexes `abstract` as the Inheritance Contract modifier across classes and class methods.
-- [Class Declaration](../statements/declarations/class.md) — References `abstract` as an allowed class declaration modifier.
-- [Method Declaration](../statements/declarations/method.md) — References `abstract` for bodyless abstract class method signatures.
-- [Classes & OOP Guide](../../../guide/06_classes_and_oop.md) — Introduces Solix inheritance and polymorphism patterns built on base classes and interfaces.
+- [Modifiers Index](README.md): Indexes `abstract` as the Inheritance Contract modifier across classes and class methods.
+- [Class Declaration](../statements/declarations/class.md): References `abstract` as an allowed class declaration modifier.
+- [Method Declaration](../statements/declarations/method.md): References `abstract` for bodyless abstract class method signatures.
+- [Classes & OOP Guide](../../../guide/08_classes_and_oop.md): Introduces Solix inheritance and polymorphism patterns built on base classes and interfaces.

@@ -199,6 +199,10 @@ pub struct VirtualMachine {
     /// Optional global Cranelift JIT override (`None` respects per-function compiled `JitMode`).
     pub jit_mode: Option<crate::options::JitMode>,
     pub jit_strict: bool,
+    /// Effective host entry execution mode (`Fiber` default or `Os`).
+    pub entry_thread_mode: crate::options::ThreadMode,
+    /// Effective guest `new Thread()` execution mode (`Os` default unless binary/options select `Fiber`).
+    pub guest_thread_mode: crate::options::ThreadMode,
     /// Preserved guest exception value when unwinding out of an interpreted callee into a JIT frame.
     pub(crate) pending_jit_exception: Option<Value>,
     /// When true, unwinding across a nested `run_loop(target_depth)` preserves the guest exception
@@ -279,7 +283,7 @@ impl VirtualMachine {
     /// `RuntimeError::HeapMemoryCorruption` if writing string data or block headers fails.
     pub fn try_new(context: RuntimeContext) -> Result<Self, RuntimeError> {
         let total_static = context.total_static_space;
-        let heap_size = context.options.heap_size;
+        let heap_size = context.resolve_heap_size();
         let static_size = (total_static as usize).saturating_mul(8);
         let aligned_heap_size = heap_size
             .checked_add(7)
@@ -389,6 +393,8 @@ impl VirtualMachine {
             context.all_functions.len(),
         ));
 
+        let entry_thread_mode = context.options.entry_thread_mode;
+        let guest_thread_mode = context.resolve_guest_thread_mode();
         Ok(Self {
             context: Arc::new(context),
             func_code: Arc::new(func_code),
@@ -437,6 +443,8 @@ impl VirtualMachine {
             monomorphic_call_caches: Vec::new(),
             jit_mode,
             jit_strict,
+            entry_thread_mode,
+            guest_thread_mode,
             pending_jit_exception: None,
             capture_pending_exception: false,
             pending_native_error: None,
@@ -519,6 +527,8 @@ impl VirtualMachine {
             monomorphic_call_caches: Vec::new(),
             jit_mode: self.jit_mode,
             jit_strict: self.jit_strict,
+            entry_thread_mode: self.entry_thread_mode,
+            guest_thread_mode: self.guest_thread_mode,
             pending_jit_exception: None,
             capture_pending_exception: false,
             pending_native_error: None,
@@ -859,6 +869,53 @@ impl VirtualMachine {
             self.initialize_statics()?;
         }
         let func_id = self.context.resolve_entry_function_id(symbol)?;
+        if self.entry_thread_mode == crate::options::ThreadMode::Fiber
+            && crate::vm::fiber::is_in_fiber()
+        {
+            let handle = self.thread_manager.create_thread(symbol.to_string());
+            self.thread_manager.mark_thread_starting(&handle)?;
+            let owned_args: Vec<Value> = args.to_vec();
+            let mut retained_argument_refs = Vec::new();
+            for arg in &owned_args {
+                if let Value::Ref(addr) = arg
+                    && *addr > 0
+                {
+                    if let Err(error) = crate::memory::arc::inc_ref(&mut self.heap, *addr) {
+                        let _ = self.release_spawn_entry_refs(&retained_argument_refs);
+                        self.thread_manager.mark_thread_finished(&handle);
+                        return Err(error);
+                    }
+                    retained_argument_refs.push(*addr);
+                }
+            }
+            let handle_for_body = Arc::clone(&handle);
+            let entry_closure: crate::vm::fiber::FiberEntryFn = Box::new(move |fiber_vm| {
+                let res = fiber_vm
+                    .push_frame(func_id, 0, &owned_args)
+                    .and_then(|()| fiber_vm.run_loop(0))
+                    .map(|()| fiber_vm.last_return_value);
+                let _ = fiber_vm.release_spawn_entry_refs(&retained_argument_refs);
+                if let Err(ref err) = res {
+                    let formatted = fiber_vm.format_runtime_error(err);
+                    *handle_for_body
+                        .uncaught_exception
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                        Some(crate::vm::thread::UncaughtExceptionRecord {
+                            exception_value: Value::Null,
+                            formatted_message: formatted,
+                        });
+                }
+                *handle_for_body
+                    .extra_state()
+                    .entry_result
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(res.clone());
+                res
+            });
+            crate::vm::fiber::queue_child_fiber(Arc::clone(&handle), entry_closure, 0)?;
+            return Ok(handle);
+        }
         self.enable_multithreading();
         let handle = self.thread_manager.create_thread(symbol.to_string());
         self.thread_manager.mark_thread_starting(&handle)?;
@@ -903,10 +960,37 @@ impl VirtualMachine {
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) =
                     Some(crate::vm::platform_thread::current_platform_thread_handle());
                 let exec_res = worker_vm.run_worker_entry(&retained_argument_refs, |worker_vm| {
-                    worker_vm.push_frame(func_id, 0, &owned_args)?;
-                    worker_vm.run_loop(0)?;
-                    Ok(())
+                    if worker_vm.guest_thread_mode == crate::options::ThreadMode::Fiber
+                        && crate::vm::fiber::fibers_supported()
+                    {
+                        let mut scheduler = crate::vm::fiber::FiberScheduler::new();
+                        let root_handle = Arc::clone(&thread_handle_clone);
+                        let args_for_root = owned_args.clone();
+                        let root_id = scheduler.spawn_fiber(
+                            root_handle,
+                            Box::new(move |fiber_vm| {
+                                fiber_vm.push_frame(func_id, 0, &args_for_root)?;
+                                fiber_vm.run_loop(0)?;
+                                Ok(fiber_vm.last_return_value)
+                            }),
+                            0,
+                            true,
+                        )?;
+                        let ret_val = scheduler.run_until_complete(worker_vm, root_id)?;
+                        worker_vm.last_return_value = ret_val;
+                        Ok(())
+                    } else {
+                        worker_vm.push_frame(func_id, 0, &owned_args)?;
+                        worker_vm.run_loop(0)?;
+                        Ok(())
+                    }
                 });
+                let final_value_res = exec_res.clone().map(|()| worker_vm.last_return_value);
+                *thread_handle_clone
+                    .extra_state()
+                    .entry_result
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(final_value_res);
                 if let Err(err) = exec_res {
                     let formatted = worker_vm.format_runtime_error(&err);
                     *thread_handle_clone
@@ -1052,7 +1136,7 @@ impl VirtualMachine {
         self.heap.flush_thread_local_state();
         self.thread_manager
             .mark_thread_finished(&self.thread_handle);
-        if self.thread_handle.handle_dropped.load(Ordering::Acquire) {
+        if self.thread_handle.handle_dropped.load(Ordering::SeqCst) {
             let exc = self
                 .thread_handle
                 .uncaught_exception
@@ -1078,6 +1162,15 @@ impl VirtualMachine {
             }
             self.thread_manager
                 .remove_thread(self.thread_handle.thread_id);
+            if !self.purple_buffer.is_empty() {
+                let mut shared_purple = self
+                    .thread_manager
+                    .shared_deferred_purple
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                shared_purple.append(&mut self.purple_buffer);
+            }
+            self.heap.flush_thread_local_state();
         }
     }
 
@@ -1234,6 +1327,11 @@ impl VirtualMachine {
                 }
             }
         }
+        if let Some(Value::Ref(addr)) = self.pending_jit_exception.take()
+            && addr > 0
+        {
+            let _ = self.release_reference(addr);
+        }
         for slot_idx in 0..self.static_slots.len() {
             if let Value::Ref(addr) = self.static_slots[slot_idx]
                 && addr > 0
@@ -1299,20 +1397,82 @@ impl VirtualMachine {
                 continue;
             }
 
-            let (header_tag, header_size) = if self.heap.is_multithreaded() {
-                let can_cycle = if self.cycle_collector_enabled {
-                    let pre_header = self.heap.read_header(current_addr)?;
+            let (header_tag, header_size, kept_dtor_shield) = if self.heap.is_multithreaded() {
+                let pre_header_opt = match self.heap.read_header(current_addr) {
+                    Ok(pre_header) => Some(pre_header),
+                    Err(err) => {
+                        if deferred_error.is_none() {
+                            deferred_error = Some(err);
+                        }
+                        continue;
+                    }
+                };
+                let (can_cycle, has_dtor) = if let Some(pre_header) = pre_header_opt {
                     if pre_header.tag == BlockTag::Object {
                         let vtable_id = self.heap.read_u32(current_addr).unwrap_or(0);
-                        !self.context.is_class_acyclic(vtable_id)
+                        let is_acyclic = self.context.is_class_acyclic(vtable_id);
+                        let has_dtor = self
+                            .context
+                            .get_class_by_vtable_id(vtable_id)
+                            .and_then(|cls| cls.destructor_id)
+                            .is_some();
+                        (self.cycle_collector_enabled && !is_acyclic, has_dtor)
                     } else {
-                        crate::memory::layout::can_contain_references(pre_header.tag)
+                        (
+                            self.cycle_collector_enabled
+                                && crate::memory::layout::can_contain_references(pre_header.tag),
+                            false,
+                        )
                     }
                 } else {
-                    false
+                    (false, false)
                 };
-                let (new_rc, payload_size, block_tag, became_purple) =
-                    self.heap.buffer.atomic_dec_ref(current_addr, can_cycle)?;
+                let (new_rc, payload_size, block_tag, became_purple, dtor_shield) = if has_dtor {
+                    loop {
+                        match self
+                            .heap
+                            .buffer
+                            .atomic_dec_ref_if_gt_one(current_addr, can_cycle)
+                        {
+                            Ok(Some((rc, sz, tag, purple))) => {
+                                break Ok((rc, sz, tag, purple, false));
+                            }
+                            Ok(None) => match self.heap.try_claim_mt_destructor(current_addr) {
+                                Ok(crate::memory::heap::MtDtorClaim::Claimed(sz, tag)) => {
+                                    break Ok((0, sz, tag, false, true));
+                                }
+                                Ok(crate::memory::heap::MtDtorClaim::Retry) => continue,
+                                Ok(crate::memory::heap::MtDtorClaim::AlreadyInFlight) => {
+                                    break Ok((1, 0, BlockTag::Object, false, false));
+                                }
+                                Err(err) => break Err(err),
+                            },
+                            Err(err) => break Err(err),
+                        }
+                    }
+                    .unwrap_or_else(|err| {
+                        if deferred_error.is_none() {
+                            deferred_error = Some(err);
+                        }
+                        (
+                            crate::memory::layout::MAX_REF_COUNT,
+                            0,
+                            BlockTag::Object,
+                            false,
+                            false,
+                        )
+                    })
+                } else {
+                    match self.heap.buffer.atomic_dec_ref(current_addr, can_cycle) {
+                        Ok((rc, sz, tag, purple)) => (rc, sz, tag, purple, false),
+                        Err(err) => {
+                            if deferred_error.is_none() {
+                                deferred_error = Some(err);
+                            }
+                            continue;
+                        }
+                    }
+                };
                 if new_rc == crate::memory::layout::MAX_REF_COUNT {
                     continue;
                 }
@@ -1330,9 +1490,17 @@ impl VirtualMachine {
                     }
                     continue;
                 }
-                (block_tag, payload_size)
+                (block_tag, payload_size, dtor_shield)
             } else {
-                let header = self.heap.read_header(current_addr)?;
+                let header = match self.heap.read_header(current_addr) {
+                    Ok(hdr) => hdr,
+                    Err(err) => {
+                        if deferred_error.is_none() {
+                            deferred_error = Some(err);
+                        }
+                        continue;
+                    }
+                };
                 if header.ref_count == crate::memory::layout::MAX_REF_COUNT {
                     continue;
                 }
@@ -1350,7 +1518,11 @@ impl VirtualMachine {
                             self.arc_cycle_collector_candidates += 1;
                         }
                     }
-                    self.heap.write_header(current_addr, updated_header)?;
+                    if let Err(err) = self.heap.write_header(current_addr, updated_header)
+                        && deferred_error.is_none()
+                    {
+                        deferred_error = Some(err);
+                    }
                     if self.cycle_collector_enabled
                         && self.purple_buffer.len() >= self.cycle_threshold
                     {
@@ -1358,12 +1530,24 @@ impl VirtualMachine {
                     }
                     continue;
                 }
-                (header.tag, header.size)
+                let has_dtor = header.tag == BlockTag::Object
+                    && self
+                        .context
+                        .get_class_by_vtable_id(self.heap.read_u32(current_addr).unwrap_or(0))
+                        .and_then(|cls| cls.destructor_id)
+                        .is_some();
+                // Keep ref_count == 1 while a custom destructor executes in ST mode
+                // so resurrecting `this` increments 1 -> 2 and safely survives teardown.
+                (header.tag, header.size, has_dtor)
             };
 
             // ref_count hit 0!
             if header_tag == BlockTag::ObjectPod || header_tag == BlockTag::ArrayPrimitive {
-                self.heap.deallocate_pod_fast(current_addr, header_size)?;
+                if let Err(err) = self.heap.deallocate_pod_fast(current_addr, header_size)
+                    && deferred_error.is_none()
+                {
+                    deferred_error = Some(err);
+                }
                 continue;
             }
 
@@ -1396,13 +1580,18 @@ impl VirtualMachine {
                     // If the guest destructor resurrected `this` (e.g. stored it in a global),
                     // decrement the destructor's own ref and keep the object alive.
                     if self.heap.is_multithreaded() {
-                        if let Ok((new_rc, _, _, _)) =
+                        if kept_dtor_shield {
+                            if self.heap.finish_mt_destructor_and_dec_ref(current_addr) {
+                                continue;
+                            }
+                        } else if let Ok((new_rc, _, _, _)) =
                             self.heap.buffer.atomic_dec_ref(current_addr, false)
                             && new_rc > 0
                         {
                             continue;
                         }
-                    } else if let Ok(mut post_header) = self.heap.read_header(current_addr)
+                    } else if kept_dtor_shield
+                        && let Ok(mut post_header) = self.heap.read_header(current_addr)
                         && post_header.ref_count > 1
                     {
                         if post_header.ref_count != crate::memory::layout::MAX_REF_COUNT {
@@ -1477,7 +1666,8 @@ impl VirtualMachine {
                     }
                 }
             } else if header_tag == BlockTag::Tuple {
-                let count = self.heap.read_u32(current_addr).unwrap_or(0);
+                let max_count = (header_size.saturating_sub(8)) / 16;
+                let count = self.heap.read_u32(current_addr).unwrap_or(0).min(max_count);
                 for index in 0..count {
                     let elem_addr = current_addr + 8 + (index as usize * 16) as u32;
                     let tag_raw = self.heap.read_u64(elem_addr).unwrap_or(0);
@@ -1490,7 +1680,12 @@ impl VirtualMachine {
                     }
                 }
             } else if header_tag == BlockTag::Closure {
-                let cap_count = self.heap.read_u32(current_addr + 4).unwrap_or(0);
+                let max_count = (header_size.saturating_sub(8)) / 16;
+                let cap_count = self
+                    .heap
+                    .read_u32(current_addr + 4)
+                    .unwrap_or(0)
+                    .min(max_count);
                 for index in 0..cap_count {
                     let cell_addr = current_addr + 8 + (index as usize * 16) as u32;
                     let tag_raw = self.heap.read_u64(cell_addr).unwrap_or(0);
@@ -1504,10 +1699,15 @@ impl VirtualMachine {
                 }
             }
 
-            if self.heap.is_multithreaded() {
-                self.heap.force_deallocate(current_addr)?;
+            let dealloc_res = if self.heap.is_multithreaded() {
+                self.heap.force_deallocate(current_addr)
             } else {
-                self.heap.deallocate(current_addr)?;
+                self.heap.deallocate(current_addr)
+            };
+            if let Err(err) = dealloc_res
+                && deferred_error.is_none()
+            {
+                deferred_error = Some(err);
             }
         }
 
@@ -1682,6 +1882,7 @@ impl VirtualMachine {
             }
         }
 
+        let mut inserted_active = Vec::with_capacity(batch.reclaimed_addresses.len());
         for &block_addr in &batch.reclaimed_addresses {
             if let Ok(mut block_header) = self.heap.read_header(block_addr) {
                 block_header.color = crate::memory::layout::GcColor::Black;
@@ -1689,6 +1890,9 @@ impl VirtualMachine {
                     block_header.ref_count = 1;
                 }
                 if let Err(err) = self.heap.write_header(block_addr, block_header) {
+                    for prev_addr in inserted_active {
+                        self.active_destructors.remove(&prev_addr);
+                    }
                     if stw_start_gate.is_some() {
                         self.thread_manager.end_stw_pause();
                     }
@@ -1697,6 +1901,7 @@ impl VirtualMachine {
                 }
             }
             self.active_destructors.insert(block_addr);
+            inserted_active.push(block_addr);
         }
 
         // Release STW only after all surviving external refcounts and cycle shields are restored;
@@ -1721,13 +1926,37 @@ impl VirtualMachine {
             }
         }
 
-        let mut external_children = Vec::new();
+        // Transitively keep any cycle peers reachable from a resurrected object alive.
+        let mut live_reclaimed: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        let mut resurrect_queue: Vec<u32> = Vec::new();
         for &block_addr in &batch.reclaimed_addresses {
-            let resurrected = self
+            if self
                 .heap
                 .read_header(block_addr)
-                .is_ok_and(|post_header| post_header.ref_count > 1);
-            if resurrected {
+                .is_ok_and(|post_header| post_header.ref_count > 1)
+                && live_reclaimed.insert(block_addr)
+            {
+                resurrect_queue.push(block_addr);
+            }
+        }
+        while let Some(live_addr) = resurrect_queue.pop() {
+            for child_addr in crate::memory::cycle_collector::get_outgoing_references(
+                &self.heap,
+                &self.context,
+                live_addr,
+            ) {
+                if child_addr > 0
+                    && reclaimed_set.contains(&child_addr)
+                    && live_reclaimed.insert(child_addr)
+                {
+                    resurrect_queue.push(child_addr);
+                }
+            }
+        }
+
+        let mut external_children = Vec::new();
+        for &block_addr in &batch.reclaimed_addresses {
+            if live_reclaimed.contains(&block_addr) {
                 continue;
             }
             for child_addr in crate::memory::cycle_collector::get_outgoing_references(
@@ -1744,15 +1973,40 @@ impl VirtualMachine {
             let _ = self.release_reference(external_addr);
         }
 
+        // Restore internal trial-decremented edges among transitively resurrected cycle peers
+        // before dropping the temporary +1 destructor shield on every `live_reclaimed` node.
+        if !live_reclaimed.is_empty() {
+            for ((parent_addr, child_addr), decremented_count) in &batch.trial_decrements {
+                if live_reclaimed.contains(parent_addr) && live_reclaimed.contains(child_addr) {
+                    if self.heap.is_multithreaded() {
+                        let _ = self
+                            .heap
+                            .buffer
+                            .atomic_add_ref(*child_addr, *decremented_count);
+                    } else if let Ok(mut child_header) = self.heap.read_header(*child_addr)
+                        && child_header.ref_count != crate::memory::layout::MAX_REF_COUNT
+                    {
+                        child_header.ref_count = child_header
+                            .ref_count
+                            .saturating_add(*decremented_count)
+                            .min(crate::memory::layout::MAX_REF_COUNT.saturating_sub(1));
+                        let _ = self.heap.write_header(*child_addr, child_header);
+                    }
+                }
+            }
+        }
+
         for &block_addr in &batch.reclaimed_addresses {
             self.active_destructors.remove(&block_addr);
         }
         for block_addr in batch.reclaimed_addresses {
-            if let Ok(mut post_header) = self.heap.read_header(block_addr)
-                && post_header.ref_count > 1
-            {
-                if post_header.ref_count != crate::memory::layout::MAX_REF_COUNT {
-                    post_header.ref_count -= 1;
+            if live_reclaimed.contains(&block_addr) {
+                if self.heap.is_multithreaded() {
+                    let _ = self.heap.buffer.atomic_dec_ref(block_addr, false);
+                } else if let Ok(mut post_header) = self.heap.read_header(block_addr)
+                    && post_header.ref_count != crate::memory::layout::MAX_REF_COUNT
+                {
+                    post_header.ref_count = post_header.ref_count.saturating_sub(1);
                     let _ = self.heap.write_header(block_addr, post_header);
                 }
                 continue;
@@ -2210,25 +2464,91 @@ impl VirtualMachine {
                 // Pack CLI arguments as ArrayRef of String
                 let args_len = self.context.options.args.len();
                 let args_arr_addr = self.heap.allocate(8 + args_len * 8, BlockTag::ArrayRef)?;
-                self.heap.write_u32(args_arr_addr, args_len as u32)?;
-                self.heap.write_u8(args_arr_addr + 4, 8)?;
-                self.heap.write_u8(args_arr_addr + 7, 13)?; // 13 is String ref tag
+                let pack_result = (|| -> Result<(), RuntimeError> {
+                    self.heap.write_u32(args_arr_addr, args_len as u32)?;
+                    self.heap.write_u8(args_arr_addr + 4, 8)?;
+                    self.heap.write_u8(args_arr_addr + 7, 13)?; // 13 is String ref tag
 
-                for (arg_idx, arg_str) in self.context.options.args.iter().enumerate() {
-                    let bytes = arg_str.as_bytes();
-                    let str_addr = self.heap.allocate(bytes.len(), BlockTag::String)?;
-                    self.heap.write_bytes(str_addr, bytes)?;
-                    let elem_addr = args_arr_addr + 8 + (arg_idx * 8) as u32;
-                    self.heap
-                        .write_u64(elem_addr, Value::Ref(str_addr).to_raw_u64())?;
+                    for (arg_idx, arg_str) in self.context.options.args.iter().enumerate() {
+                        let bytes = arg_str.as_bytes();
+                        let str_addr = self.heap.allocate(bytes.len(), BlockTag::String)?;
+                        if let Err(err) = self.heap.write_bytes(str_addr, bytes) {
+                            let _ = self.heap.force_deallocate(str_addr);
+                            return Err(err);
+                        }
+                        let elem_addr = args_arr_addr + 8 + (arg_idx * 8) as u32;
+                        if let Err(err) = self
+                            .heap
+                            .write_u64(elem_addr, Value::Ref(str_addr).to_raw_u64())
+                        {
+                            let _ = self.heap.force_deallocate(str_addr);
+                            return Err(err);
+                        }
+                    }
+                    Ok(())
+                })();
+                if let Err(err) = pack_result {
+                    let _ = self.release_reference(args_arr_addr);
+                    return Err(err);
                 }
 
                 entry_args.push(Value::Ref(args_arr_addr));
             }
 
-            let loop_res = match self.push_frame(entry_id, 0, &entry_args) {
-                Ok(()) => self.run_loop(0),
-                Err(err) => Err(err),
+            let loop_res = if self.entry_thread_mode == crate::options::ThreadMode::Os {
+                let entry_symbol = self
+                    .context
+                    .get_function(entry_id)
+                    .map(|func| func.symbol.clone())
+                    .unwrap_or_else(|| format!("#{entry_id}"));
+                let handle = self.spawn_entry(&entry_symbol, &entry_args)?;
+                let waiter = Arc::clone(&self.thread_handle);
+                let _ = self
+                    .thread_manager
+                    .join_thread(Some(&waiter), &handle, None);
+                let captured = handle.extra.get().and_then(|extra| {
+                    extra
+                        .entry_result
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .take()
+                });
+                match captured {
+                    Some(Ok(val)) => {
+                        self.last_return_value = val;
+                        Ok(())
+                    }
+                    Some(Err(err)) => Err(err),
+                    None => Ok(()),
+                }
+            } else if self.guest_thread_mode == crate::options::ThreadMode::Fiber
+                && crate::vm::fiber::fibers_supported()
+            {
+                let mut scheduler = crate::vm::fiber::FiberScheduler::new();
+                let root_handle = Arc::clone(&self.thread_handle);
+                let args_for_root = entry_args.clone();
+                let root_id = scheduler.spawn_fiber(
+                    root_handle,
+                    Box::new(move |fiber_vm| {
+                        fiber_vm.push_frame(entry_id, 0, &args_for_root)?;
+                        fiber_vm.run_loop(0)?;
+                        Ok(fiber_vm.last_return_value)
+                    }),
+                    0,
+                    true,
+                )?;
+                match scheduler.run_until_complete(self, root_id) {
+                    Ok(val) => {
+                        self.last_return_value = val;
+                        Ok(())
+                    }
+                    Err(err) => Err(err),
+                }
+            } else {
+                match self.push_frame(entry_id, 0, &entry_args) {
+                    Ok(()) => self.run_loop(0),
+                    Err(err) => Err(err),
+                }
             };
             let entry_return_value = self.last_return_value;
 
@@ -2329,8 +2649,8 @@ impl VirtualMachine {
                 }
                 BlockTag::String => {
                     let preview_len = (payload_size as usize).min(32);
-                    if let Ok(bytes) = heap.read_bytes(payload_addr, preview_len) {
-                        let lossy = String::from_utf8_lossy(bytes);
+                    if let Ok(bytes) = heap.read_bytes_vec(payload_addr, preview_len) {
+                        let lossy = String::from_utf8_lossy(&bytes);
                         let escaped: String = lossy
                             .chars()
                             .map(|ch| match ch {
@@ -2884,8 +3204,8 @@ mod tests {
         vm.thread_manager
             .mark_thread_starting(&worker)
             .expect("start worker");
-        worker.in_native_call.store(true, Ordering::Release);
-        worker.in_vm_callback.store(true, Ordering::Release);
+        worker.in_native_call.store(1, Ordering::Release);
+        worker.in_vm_callback.store(1, Ordering::Release);
         vm.purple_buffer.push(u32::MAX);
 
         assert_eq!(vm.collect_cycles().expect("deferred collection"), 0);
@@ -2894,8 +3214,8 @@ mod tests {
         assert!(vm.stw_backoff_until.is_some());
         assert_eq!(vm.stw_backoff_ms, 50);
 
-        worker.in_vm_callback.store(false, Ordering::Release);
-        worker.in_native_call.store(false, Ordering::Release);
+        worker.in_vm_callback.store(0, Ordering::Release);
+        worker.in_native_call.store(0, Ordering::Release);
         vm.thread_manager.mark_thread_finished(&worker);
     }
 

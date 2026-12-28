@@ -10,7 +10,7 @@
 
 ## Summary
 
-The Host VM Embedding subsystem defines the public Rust API surface through which host applications—such as the `solix` CLI runner, the `solix test` harness, the Debug Adapter Protocol (DAP) server, and custom Rust embedders—configure, load, execute, and tear down Solix bytecode programs. Rather than exposing raw interpreter internals or unvalidated memory pointers, the embedding layer enforces a strict three-stage lifecycle: declarative configuration via [`RuntimeOptions`](runtime_options.md), AOT-verified multi-binary linking via [`RuntimeContext`](runtime_context.md), and stateful execution via [`VirtualMachine`](virtual_machine.md).
+The Host VM Embedding subsystem defines the public Rust API surface through which host applications, such as the `solix` CLI runner, the `solix test` harness, the Debug Adapter Protocol (DAP) server, and custom Rust embedders, configure, load, execute, and tear down Solix bytecode programs. Rather than exposing raw interpreter internals or unvalidated memory pointers, the embedding layer enforces a strict three-stage lifecycle: declarative configuration via [`RuntimeOptions`](runtime_options.md), AOT-verified multi-binary linking via [`RuntimeContext`](runtime_context.md), and stateful execution via [`VirtualMachine`](virtual_machine.md).
 
 This separation isolates untrusted or untuned configuration inputs from execution hot loops. Both `options.rs` and `context.rs` compile under `#![forbid(unsafe_code)]`, guaranteeing that binary deserialization, dependency SemVer resolution, SHA-256 verification, symbol deduplication, and Tier 1 bytecode verification cannot introduce memory corruption. Only once a `RuntimeContext` has been constructed and verified does `VirtualMachine` allocate the [`VirtualHeap`](../memory/virtual_heap.md), intern constant-pool strings, and enter `#![deny(unsafe_op_in_unsafe_fn)]` dispatch code.
 
@@ -32,11 +32,11 @@ A host application begins by building a `RuntimeOptions` struct specifying heap 
 ## References
 
 ### Uses / Redirects To
-- [Runtime Configuration (`RuntimeOptions`)](runtime_options.md) — Specifies the `#![forbid(unsafe_code)]` builder API, default resource limits, JIT override policy, cycle-collector thresholds, and stdout/stderr `OutputSink` interception.
-- [Coordinated Binary Context (`RuntimeContext`)](runtime_context.md) — Specifies multi-binary loading, SemVer/SHA-256 dependency resolution, symbol deduplication (`R0024`), instruction relocation, and Tier 1 verification.
-- [Virtual Machine Lifecycle (`VirtualMachine`)](virtual_machine.md) — Specifies VM construction, `@init` static initialization, `execute()` and `invoke_entry()` dispatch, `VmTelemetry`, and RAII `shutdown()`.
+- [Runtime Configuration (`RuntimeOptions`)](runtime_options.md): Specifies the `#![forbid(unsafe_code)]` builder API, default resource limits, JIT override policy, cycle-collector thresholds, and stdout/stderr `OutputSink` interception.
+- [Coordinated Binary Context (`RuntimeContext`)](runtime_context.md): Specifies multi-binary loading, SemVer/SHA-256 dependency resolution, symbol deduplication (`R0024`), instruction relocation, and Tier 1 verification.
+- [Virtual Machine Lifecycle (`VirtualMachine`)](virtual_machine.md): Specifies VM construction, `@init` static initialization, `execute()` and `invoke_entry()` dispatch, `VmTelemetry`, and RAII `shutdown()`.
 
 ### Used By / Referenced From
-- [Runtime Index](../README.md) — Parent runtime architecture index linking embedding, loader, execution, memory, FFI, and error specifications.
-- [Toolchain Run Command](../../toolchain/commands/run.md) — Documents how `solix run` translates CLI flags into `RuntimeOptions` and drives `VirtualMachine::execute()`.
-- [DAP Launch](../../toolchain/services/dap/launch.md) — Documents how the debug adapter attaches `VmDebugHook` and `OutputSink` to a `VirtualMachine` instance.
+- [Runtime Index](../README.md): Parent runtime architecture index linking embedding, loader, execution, memory, FFI, and error specifications.
+- [Toolchain Run Command](../../toolchain/commands/run.md): Documents how `solix run` translates CLI flags into `RuntimeOptions` and drives `VirtualMachine::execute()`.
+- [DAP Launch](../../toolchain/services/dap/session_and_launch.md): Documents how the debug adapter attaches `VmDebugHook` and `OutputSink` to a `VirtualMachine` instance.

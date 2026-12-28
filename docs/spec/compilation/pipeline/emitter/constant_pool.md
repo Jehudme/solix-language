@@ -37,11 +37,11 @@ If no matching entry is found, `push_value` checks whether `self.values.len() >=
 ## References
 
 ### Uses / Redirects To
-- [Emitter Index](README.md) — Situates constant pool building within the overall emitter architecture.
-- [SLXB Format](../../outputs/slxb_format.md) — Defines how `ConstantPool` is serialized into the binary container.
-- [Runtime VM ISA](../../../runtime/execution/isa.md) — Specifies `LoadConst`, `LoadI64`, and `LoadF64` instruction encodings that index the constant pool.
-- [Emission Errors](../../diagnostics/emission_errors.md) — Documents `E0301` (`ConstantPoolOverflow`) raised when the 65,535-entry limit is exceeded.
+- [Emitter Index](README.md): Situates constant pool building within the overall emitter architecture.
+- [SLXB Format](../../outputs/slxb_format.md): Defines how `ConstantPool` is serialized into the binary container.
+- [Runtime VM ISA](../../../runtime/execution/isa.md): Specifies `LoadConst`, `LoadI64`, and `LoadF64` instruction encodings that index the constant pool.
+- [Emission Errors](../../diagnostics/emission_errors.md): Documents `E0301` (`ConstantPoolOverflow`) raised when the 65,535-entry limit is exceeded.
 
 ### Used By / Referenced From
-- [Emitter Index](README.md) — Indexes this specification as the literal deduplication module.
-- [Bytecode Emitter Driver](bytecode_emitter.md) — Borrows a shared `ConstantPoolBuilder` across `@init`, class methods, functions, and lambdas.
+- [Emitter Index](README.md): Indexes this specification as the literal deduplication module.
+- [Bytecode Emitter Driver](bytecode_emitter.md): Borrows a shared `ConstantPoolBuilder` across `@init`, class methods, functions, and lambdas.

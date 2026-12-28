@@ -30,13 +30,9 @@ pub const DEEP_INHERITANCE_THRESHOLD: usize = 6;
 pub const EXCESSIVE_PARAMETERS_THRESHOLD: usize = 8;
 
 fn span_text(source: &str, span: Span) -> &str {
-    let start = span.start as usize;
-    let end = span.end as usize;
-    if start <= end && end <= source.len() {
-        &source[start..end]
-    } else {
-        ""
-    }
+    source
+        .get(span.start as usize..span.end as usize)
+        .unwrap_or("")
 }
 
 fn is_ignored_name(name: &str) -> bool {

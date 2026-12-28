@@ -65,7 +65,7 @@ For `+`, if either operand has type `string`, the expression performs string con
 
 ## Observable ARC & Runtime Guarantees
 
-Scalar binary operations operate strictly on unboxed values with zero heap allocation and zero ARC overhead. String concatenation (`+`) allocates a fresh immutable UTF-8 `string` with reference count `1` and deterministically releases any temporary non-borrowed operand references once concatenation completes. Similarly, string/reference equality checks and overloaded class operators deterministically release temporary operand references after evaluation, and short-circuit `&&` / `||` never evaluate—or allocate temporaries for—the right-hand operand when the left-hand result already determines the outcome.
+Scalar binary operations operate strictly on unboxed values with zero heap allocation and zero ARC overhead. String concatenation (`+`) allocates a fresh immutable UTF-8 `string` with reference count `1` and deterministically releases any temporary non-borrowed operand references once concatenation completes. Similarly, string/reference equality checks and overloaded class operators deterministically release temporary operand references after evaluation, and short-circuit `&&` / `||` never evaluate, or allocate temporaries for, the right-hand operand when the left-hand result already determines the outcome.
 
 > [!NOTE]
 > **Compiler & Runtime Lowering:** Type promotion, sibling literal coercion, and operator overload lookup are implemented in [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md). Bytecode opcode selection, short-circuit branch lowering, and temporary ARC release barriers are detailed in [Bytecode Emitter](../../compilation/pipeline/emitter/bytecode_emitter.md), [ARC Insertion](../../compilation/pipeline/emitter/arc_insertion.md), the [64-Bit Register VM ISA](../../runtime/execution/isa.md), and [Runtime Trap Codes](../../runtime/errors/runtime_traps.md).
@@ -74,7 +74,7 @@ Scalar binary operations operate strictly on unboxed values with zero heap alloc
 
 The valid program below demonstrates precedence across arithmetic, unsigned (logical) versus signed (arithmetic) right shifts, string concatenation, short-circuit `&&`, and class operator overloading:
 
-```solix
+```solix,compile_fail
 package app.binary_demo;
 
 import solix.io.Console;
@@ -153,18 +153,18 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Expressions Index](README.md) — Catalogs all 21 expression forms and the complete 15-tier precedence ladder.
-- [Unary Expressions](unary.md) — Defines higher-precedence prefix and postfix operators parsed beneath multiplicative binary tiers.
-- [Ternary Conditional Expression](ternary.md) — Defines the lower-precedence conditional operator wrapping logical OR expressions.
-- [Operator Overloads](../statements/declarations/operator.md) — Specifies class operator overload declarations invoked by binary operators.
-- [Static Type System](../types.md) — Defines numeric widening, binary promotion priority, `string` typing, and `bool` semantics.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Documents Pass 3 operand promotion, literal coercion, and operator overload resolution.
-- [ARC Insertion](../../compilation/pipeline/emitter/arc_insertion.md) — Governs temporary reference release across string concatenation and overloaded operators.
-- [64-Bit Register VM ISA](../../runtime/execution/isa.md) — Specifies the arithmetic, bitwise, shift, comparison, and branch opcodes.
-- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md) — Documents `R0003` (`DivideByZero`) and `R0026` (`InvalidOperand`).
+- [Expressions Index](README.md): Catalogs all 21 expression forms and the complete 15-tier precedence ladder.
+- [Unary Expressions](unary.md): Defines higher-precedence prefix and postfix operators parsed beneath multiplicative binary tiers.
+- [Ternary Conditional Expression](ternary.md): Defines the lower-precedence conditional operator wrapping logical OR expressions.
+- [Operator Overloads](../statements/declarations/operator.md): Specifies class operator overload declarations invoked by binary operators.
+- [Static Type System](../types.md): Defines numeric widening, binary promotion priority, `string` typing, and `bool` semantics.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Documents Pass 3 operand promotion, literal coercion, and operator overload resolution.
+- [ARC Insertion](../../compilation/pipeline/emitter/arc_insertion.md): Governs temporary reference release across string concatenation and overloaded operators.
+- [64-Bit Register VM ISA](../../runtime/execution/isa.md): Specifies the arithmetic, bitwise, shift, comparison, and branch opcodes.
+- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md): Documents `R0003` (`DivideByZero`) and `R0026` (`InvalidOperand`).
 
 ### Used By / Referenced From
-- [Expressions Index](README.md) — Indexes binary expressions among Solix's value-producing expression forms.
-- [Expression Statement](../statements/expression_statement.md) — Rejects standalone pure binary expressions with `E0324` while allowing side-effecting subexpressions.
-- [Assignment Expressions](assignment.md) — Shares arithmetic and string concatenation semantics across compound assignment operators (`+=`, `-=`, `*=`, `/=`, `%=`).
-- [Ternary Conditional Expression](ternary.md) — Uses logical OR expressions as its condition predicate.
+- [Expressions Index](README.md): Indexes binary expressions among Solix's value-producing expression forms.
+- [Expression Statement](../statements/expression_statement.md): Rejects standalone pure binary expressions with `E0324` while allowing side-effecting subexpressions.
+- [Assignment Expressions](assignment.md): Shares arithmetic and string concatenation semantics across compound assignment operators (`+=`, `-=`, `*=`, `/=`, `%=`).
+- [Ternary Conditional Expression](ternary.md): Uses logical OR expressions as its condition predicate.

@@ -320,6 +320,14 @@ fn prune_dead_functions_post_opt(
     };
 
     enqueue_func(entry_id, &mut live_funcs, &mut work_queue);
+    for hook in program
+        .attributes
+        .init_hooks
+        .iter()
+        .chain(program.attributes.deinit_hooks.iter())
+    {
+        enqueue_func(hook.func_id as usize, &mut live_funcs, &mut work_queue);
+    }
     for attr_entry in &program.attributes.entries {
         if attr_entry.target_kind == solix_common::bytecode::AttributeTargetKind::Function
             && attr_entry.attribute.attr_symbol
@@ -1167,8 +1175,10 @@ fn eliminate_redundant_loads(
                 let base = inst.src1();
                 let offset = inst.src2();
                 let flags = inst.flags();
-                let is_move = op == OpCode::SetField && (flags & 0x01) != 0;
-                let is_weak = op == OpCode::SetField && (flags & 0x02) != 0;
+                let is_weak = op == OpCode::SetField
+                    && (flags & solix_common::bytecode::instruction::FLAG_WEAK) != 0;
+                let is_move = op == OpCode::SetField
+                    && (flags & solix_common::bytecode::instruction::FLAG_MOVE) != 0;
                 // Invalidate all entries matching `offset` to stay alias-safe.
                 field_cache.retain(|entry| entry.1 != offset);
                 evicted_fields.retain(|entry| entry.1 != offset);
@@ -3965,7 +3975,9 @@ fn elide_fresh_null_set_fields(function: &mut CompiledFunction) {
         {
             // Mutating any field invalidates whole-object all-zero state (and `[move]` clears src).
             fresh_zero_regs.remove(inst.src1());
-            if raw == OpCode::SetField as u8 && (inst.flags() & 0x01) != 0 {
+            if raw == OpCode::SetField as u8
+                && (inst.flags() & solix_common::bytecode::instruction::FLAG_MOVE) != 0
+            {
                 block_null_regs.remove(inst.dst());
             }
             continue;

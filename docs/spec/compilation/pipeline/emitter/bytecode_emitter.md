@@ -34,7 +34,7 @@ Following static initialization, the driver evaluates compile-time integer const
 When `emit_expression(&mut self, expr: &Expression, target_reg: Option<u16>)` lowers an expression, `resolve_dst(target_reg)` either reuses `target_reg` or allocates a fresh temporary register. Identifier lookups follow a deterministic resolution hierarchy: local variables in `RegisterAllocator` come first (returning `local_reg` directly when `target_reg` is `None`, or emitting `OpCode::Mov` when `dst != local_reg`), followed by first-class function references (`OpCode::PackClosure` with zero captures), local module static slots (`OpCode::GetStatic`), unresolved `Type::FunctionPointer` symbols (raising `E0312` `EmissionError::SymbolNotFound`), and finally external static symbols (`OpCode::GetStaticGlobal` with a mangled constant-pool string). For `instanceof` and reference casts targeting external classes or interfaces, `Emitter<'ctx>` emits `OpCode::Instanceof` / `OpCode::CastCheck` with `flags = 14` and a constant-pool index holding the mangled external class symbol (rather than a local stub `vtable_id`), which the runtime resolves and quickens to `flags = 0` on first execution and the JIT resolves at compile time. When a cast expression lacks a bound `node_types` entry, lowering falls back to the syntactic `target_type` lexeme and external symbol resolution instead of defaulting to `tag:3`.
 
 > [!WARNING]
-> If an expression or compilation unit exceeds architectural bounds during lowering—such as more than `65,535` constants (`E0301`), more than `65,535` registers in a frame (`E0302`), more than `255` arguments in a single call window (`E0303`), a branch offset outside signed 32-bit range (`E0304`), or a function ID above the 16-bit direct-call limit (`E0311`)—`EmitterPhase` aborts and propagates the corresponding `EmissionError`.
+> If an expression or compilation unit exceeds architectural bounds during lowering, such as more than `65,535` constants (`E0301`), more than `65,535` registers in a frame (`E0302`), more than `255` arguments in a single call window (`E0303`), a branch offset outside signed 32-bit range (`E0304`), or a function ID above the 16-bit direct-call limit (`E0311`), `EmitterPhase` aborts and propagates the corresponding `EmissionError`.
 
 All instructions emitted through `emit_instruction` are recorded into `CompiledFunction::instructions` together with source-map entries when a `Span` is provided. Reference-typed registers are registered in `CompiledFunction::reference_registers` via `track_reference_register`, keeping the sorted list exact for runtime [ARC insertion](arc_insertion.md) and frame unwinding.
 
@@ -51,19 +51,19 @@ In the final assembly stage, `emit_context` invokes `reachability::apply_reachab
 ## References
 
 ### Uses / Redirects To
-- [Emitter Index](README.md) — Provides the architectural overview of all twelve emitter submodules.
-- [Register Allocator](register_allocator.md) — Specifies how `Emitter<'ctx>` allocates local variables, scratch temporaries, and contiguous call windows.
-- [Constant Pool](constant_pool.md) — Explains how literal numbers and mangled symbol strings are deduplicated into `ConstantPool`.
-- [Control Flow Lowering](control_flow.md) — Details how `Emitter<'ctx>` lowers statements, loops, and jump backpatching.
-- [Object Model Lowering](object_model.md) — Documents class layout compilation, field access, arrays, tuples, and virtual dispatch.
-- [Closures Lowering](closures.md) — Explains lambda capture analysis and `@lambda_<id>` function synthesis.
-- [Static Layout](static_layout.md) — Specifies module static slot assignment and `@init` synthesis.
-- [Static Linker](static_linker.md) — Details reachability pruning and static dependency merging run at the end of `emit_context`.
-- [API Export](api_export.md) — Explains `ExportManifest` and compressed AST serialization.
-- [SLXB Format](../../outputs/slxb_format.md) — Defines the binary container schema for `BinaryProgram`.
-- [Runtime VM ISA](../../../runtime/execution/isa.md) — Defines the 64-bit opcodes emitted by `Emitter<'ctx>`.
-- [Emission Errors](../../diagnostics/emission_errors.md) — Catalogs `E0301`–`E0314` diagnostics returned by `emit_context`.
+- [Emitter Index](README.md): Provides the architectural overview of all twelve emitter submodules.
+- [Register Allocator](register_allocator.md): Specifies how `Emitter<'ctx>` allocates local variables, scratch temporaries, and contiguous call windows.
+- [Constant Pool](constant_pool.md): Explains how literal numbers and mangled symbol strings are deduplicated into `ConstantPool`.
+- [Control Flow Lowering](control_flow.md): Details how `Emitter<'ctx>` lowers statements, loops, and jump backpatching.
+- [Object Model Lowering](object_model.md): Documents class layout compilation, field access, arrays, tuples, and virtual dispatch.
+- [Closures Lowering](closures.md): Explains lambda capture analysis and `@lambda_<id>` function synthesis.
+- [Static Layout](static_layout.md): Specifies module static slot assignment and `@init` synthesis.
+- [Static Linker](static_linker.md): Details reachability pruning and static dependency merging run at the end of `emit_context`.
+- [API Export](api_export.md): Explains `ExportManifest` and compressed AST serialization.
+- [SLXB Format](../../outputs/slxb_format.md): Defines the binary container schema for `BinaryProgram`.
+- [Runtime VM ISA](../../../runtime/execution/isa.md): Defines the 64-bit opcodes emitted by `Emitter<'ctx>`.
+- [Emission Errors](../../diagnostics/emission_errors.md): Catalogs `E0301`–`E0314` diagnostics returned by `emit_context`.
 
 ### Used By / Referenced From
-- [Emitter Index](README.md) — Lists this driver as the primary orchestration entrypoint of the emitter subsystem.
-- [Pipeline Index](../README.md) — Routes compilation from optimization into `emit_context`.
+- [Emitter Index](README.md): Lists this driver as the primary orchestration entrypoint of the emitter subsystem.
+- [Pipeline Index](../README.md): Routes compilation from optimization into `emit_context`.

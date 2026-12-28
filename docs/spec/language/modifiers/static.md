@@ -32,7 +32,7 @@ static_method_decl ::= [ visibility_modifier ] "static" [ "final" | "inline" | "
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
-During [Pass 2 type hierarchy construction](../../compilation/pipeline/binder/type_hierarchy.md), `static` triggers several critical validation checks across class, constructor, and interface declarations. Constructors exist solely to initialize newly allocated instances and interface methods define instance dispatch contracts, so Pass 2 rejects `Modifier::Static` on both constructors and interface methods with `E0275` (`ModifierNotApplicableToDeclaration`, alongside `E0280` `StaticOnConstructorOrDestructor` for constructor/destructor checks). On class methods, `static` cannot coexist with `virtual`, `override`, or `abstract` (`E0274` `ConflictingModifierCombination`), because static methods bind directly to the declaring class without VTable indirection or polymorphic overriding. Furthermore, `static` fields cannot carry the [`weak`](weak.md) qualifier in semantic design—`weak` applies to instance reference fields tracked in `ClassLayout::weak_field_offsets` rather than `StaticLayout` slots.
+During [Pass 2 type hierarchy construction](../../compilation/pipeline/binder/type_hierarchy.md), `static` triggers several critical validation checks across class, constructor, and interface declarations. Constructors exist solely to initialize newly allocated instances and interface methods define instance dispatch contracts, so Pass 2 rejects `Modifier::Static` on both constructors and interface methods with `E0275` (`ModifierNotApplicableToDeclaration`, alongside `E0280` `StaticOnConstructorOrDestructor` for constructor/destructor checks). On class methods, `static` cannot coexist with `virtual`, `override`, or `abstract` (`E0274` `ConflictingModifierCombination`), because static methods bind directly to the declaring class without VTable indirection or polymorphic overriding. Furthermore, `static` fields cannot carry the [`weak`](weak.md) qualifier in semantic design, `weak` applies to instance reference fields tracked in `ClassLayout::weak_field_offsets` rather than `StaticLayout` slots.
 
 In [Pass 3 type checking](../../compilation/pipeline/binder/type_checking.md), `static` governs both member-resolution syntax and receiver availability. Whenever `TypeCheckingVisitor` evaluates a class `MemberAccess` expression, it inspects `child_entry.is_static` and the `is_scope_resolution` flag (`::` vs `.`). Reading or writing a `static` field through an instance dot expression (`instance.static_field`) emits `E0226` (`StaticAccessViaDot`), while accessing a non-`static`, non-`const` field via scope resolution (`ClassName::instance_field`) emits `E0227` (`InstanceAccessViaScopeResolution`). Similarly, invoking an instance method via `ClassName::instance_method(...)` emits `E0263` (`InstanceMethodAccessViaStatic`), while invoking a `static` method through an instance receiver triggers `E0262` (`StaticMethodAccessViaInstance`).
 
@@ -42,7 +42,7 @@ Program entry point discovery in `binder.rs` depends directly on `static`: `bind
 
 ## Ownership, Lowering, and Runtime Behavior
 
-In the [emitter pipeline](../../../../crates/solix-compilation/src/phases/emitter/pipeline.rs) and [`static_layout.rs`](../../compilation/pipeline/emitter/static_layout.md), `static` fields and `static` methods lower into distinct runtime representations. For fields, `StaticLayout::assign_static` allocates a sequential 0-based `u32` slot index for every `static` class field (keyed by `<package>::<Class>::<field>`) and top-level variable. `topologically_sort_static_variables` orders all `static` field initializers so dependencies precede dependents, and `synthesize_module_init_with_options` emits bytecode for `@init` (`<pkg>::@init` when packaged) executing each initializer expression and storing its result via `OpCode::SetStatic`. If a `static` field holds a reference type, `@init` manages reference ownership when storing into the static partition, and the [VirtualHeap](../../runtime/memory/virtual_heap.md) retains static-partition values for the lifetime of the `VirtualMachine` until shutdown cleanup.
+In the `emitter pipeline` and [`static_layout.rs`](../../compilation/pipeline/emitter/static_layout.md), `static` fields and `static` methods lower into distinct runtime representations. For fields, `StaticLayout::assign_static` allocates a sequential 0-based `u32` slot index for every `static` class field (keyed by `<package>::<Class>::<field>`) and top-level variable. `topologically_sort_static_variables` orders all `static` field initializers so dependencies precede dependents, and `synthesize_module_init_with_options` emits bytecode for `@init` (`<pkg>::@init` when packaged) executing each initializer expression and storing its result via `OpCode::SetStatic`. If a `static` field holds a reference type, `@init` manages reference ownership when storing into the static partition, and the [VirtualHeap](../../runtime/memory/virtual_heap.md) retains static-partition values for the lifetime of the `VirtualMachine` until shutdown cleanup.
 
 Within the declaring `.slxb` module, expressions reading or writing a `static` field emit `OpCode::GetStatic` and `OpCode::SetStatic` referencing the module-local slot index. When referencing an exported `static` field from an `extern` dependency module, `Emitter` emits `OpCode::GetStaticGlobal` and `OpCode::SetStaticGlobal` keyed by mangled symbol entries in the constant pool (`<pkg>#<sha256_16>::<Symbol>`), and `ExportManifest` records the field under `exported_statics` with `DeclarationModifier::Static`.
 
@@ -77,7 +77,7 @@ public class Main {
 
 Attempting to place `static` on free functions or constructors, combine `static` with `virtual`, reference `this` inside a `static` method, or access a `static` field via `.` triggers distinct compile-time errors:
 
-```solix
+```solix,compile_fail
 package demo.invalid_static;
 
 // Anti-Pattern: 'static' on a free function triggers E0174 (StaticOnFreeFunction)
@@ -118,18 +118,18 @@ Each invalid construct above fails deterministically before bytecode emission: `
 ## References
 
 ### Uses / Redirects To
-- [Modifiers Index](README.md) — Parent modifiers overview comparing storage and dispatch modifiers.
-- [Modifier `const`](const.md) — Frequently combined with `static` (`public static const`) for immutable class constants.
-- [Modifier `virtual`](virtual.md) — Mutually exclusive with `static` (`E0274`) because `static` methods do not use VTables.
-- [Scope Resolution Expression](../expressions/scope_resolution.md) — Documents `::` syntax required to access `static` fields and methods.
-- [This Expression](../expressions/this.md) — Explains why `this` is restricted to non-`static` instance methods (`E0260`).
-- [Static Layout Emitter](../../compilation/pipeline/emitter/static_layout.md) — Details `StaticLayout` slot assignment and topological `@init` code generation.
-- [Static Initialization Loader](../../runtime/loader/static_initialization.md) — Explains post-order `@init` execution inside `VirtualMachine::new_initialized`.
-- [Entry Resolution](../../runtime/loader/entry_resolution.md) — Documents `static main()` entrypoint discovery and signature checks (`E0243`, `E0244`).
-- [Binder Diagnostics](../../compilation/diagnostics/binder_errors.md) — Catalogs `E0226`, `E0227`, `E0260`, `E0262`, `E0263`, `E0274`, `E0275`, and `E0319`.
+- [Modifiers Index](README.md): Parent modifiers overview comparing storage and dispatch modifiers.
+- [Modifier `const`](const.md): Frequently combined with `static` (`public static const`) for immutable class constants.
+- [Modifier `virtual`](virtual.md): Mutually exclusive with `static` (`E0274`) because `static` methods do not use VTables.
+- [Scope Resolution Expression](../expressions/scope_resolution.md): Documents `::` syntax required to access `static` fields and methods.
+- [This Expression](../expressions/this.md): Explains why `this` is restricted to non-`static` instance methods (`E0260`).
+- [Static Layout Emitter](../../compilation/pipeline/emitter/static_layout.md): Details `StaticLayout` slot assignment and topological `@init` code generation.
+- [Static Initialization Loader](../../runtime/loader/static_initialization.md): Explains post-order `@init` execution inside `VirtualMachine::new_initialized`.
+- [Entry Resolution](../../runtime/loader/entry_resolution.md): Documents `static main()` entrypoint discovery and signature checks (`E0243`, `E0244`).
+- [Binder Diagnostics](../../compilation/diagnostics/binder_errors.md): Catalogs `E0226`, `E0227`, `E0260`, `E0262`, `E0263`, `E0274`, `E0275`, and `E0319`.
 
 ### Used By / Referenced From
-- [Modifiers Index](README.md) — Lists `static` in the normative modifier matrix and navigation index.
-- [Field Declaration](../statements/declarations/field.md) — Explains how `static` relocates field storage from heap instances to the VM static partition.
-- [Method & Function Declaration](../statements/declarations/method.md) — Explains `static` class methods and program entry points.
-- [Virtual Machine ISA](../../runtime/execution/isa.md) — Executes `GetStatic`, `SetStatic`, `GetStaticGlobal`, and `SetStaticGlobal` instructions lowered from `static` fields.
+- [Modifiers Index](README.md): Lists `static` in the normative modifier matrix and navigation index.
+- [Field Declaration](../statements/declarations/field.md): Explains how `static` relocates field storage from heap instances to the VM static partition.
+- [Method & Function Declaration](../statements/declarations/method.md): Explains `static` class methods and program entry points.
+- [Virtual Machine ISA](../../runtime/execution/isa.md): Executes `GetStatic`, `SetStatic`, `GetStaticGlobal`, and `SetStaticGlobal` instructions lowered from `static` fields.

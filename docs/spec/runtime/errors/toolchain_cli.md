@@ -14,7 +14,7 @@ Diagnostics `E0351`–`E0353` are CLI-level toolchain error codes emitted by `so
 
 ## Diagnostic Catalog
 
-### `E0351` — Entrypoint Symbol Not Found
+### `E0351` - Entrypoint Symbol Not Found
 
 **Trigger Condition:** Emitted by `crates/solix-toolchain/src/commands/run.rs` when an explicit `--entry <SYMBOL>` override or manifest-configured entrypoint symbol does not exist in the loaded program or container.
 
@@ -22,7 +22,7 @@ Diagnostics `E0351`–`E0353` are CLI-level toolchain error codes emitted by `so
 Runtime error: [E0351] Specified entrypoint symbol '<symbol>' was not found in the loaded program or container.
 ```
 
-### `E0352` — Documentation Output Write Failure
+### `E0352` - Documentation Output Write Failure
 
 **Trigger Condition:** Emitted by `crates/solix-toolchain/src/commands/doc.rs` when `solix doc` fails to create the `--output` directory or fails to write generated HTML or Markdown documentation files (`README.md`, `style.css`, `index.html`, or per-type pages).
 
@@ -30,7 +30,7 @@ Runtime error: [E0351] Specified entrypoint symbol '<symbol>' was not found in t
 [E0352] Failed to create documentation output directory '<dir>'
 ```
 
-### `E0353` — Documentation Source Discovery Failure
+### `E0353` - Documentation Source Discovery Failure
 
 **Trigger Condition:** Emitted by `crates/solix-toolchain/src/commands/doc.rs` when `solix doc` fails to parse a project manifest, fails to read a source directory or `.slx` file, or discovers zero `.slx` source files in the target workspace.
 
@@ -43,10 +43,10 @@ Runtime error: [E0351] Specified entrypoint symbol '<symbol>' was not found in t
 ## References
 
 ### Uses / Redirects To
-- [Runtime Errors Index](README.md) — Parent runtime errors group.
-- [Toolchain Run Command](../../toolchain/commands/run.md) — Documents `--entry` and `[E0351]`.
-- [Toolchain Doc Command](../../toolchain/commands/doc.md) — Documents `[E0352]` and `[E0353]`.
-- [Documentation Generator](../../toolchain/tools/doc_generator.md) — Documents source discovery (`[E0353]`) and output rendering (`[E0352]`).
+- [Runtime Errors Index](README.md): Parent runtime errors group.
+- [Toolchain Run Command](../../toolchain/commands/run.md): Documents `--entry` and `[E0351]`.
+- [Toolchain Doc Command](../../toolchain/commands/doc.md): Documents `[E0352]` and `[E0353]`.
+- [Documentation Generator](../../toolchain/tools/doc_generator.md): Documents source discovery (`[E0353]`) and output rendering (`[E0352]`).
 
 ### Used By / Referenced From
-- [Runtime Errors Index](README.md) — Parent runtime errors group.
+- [Runtime Errors Index](README.md): Parent runtime errors group.

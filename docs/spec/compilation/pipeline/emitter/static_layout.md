@@ -12,7 +12,7 @@
 
 Solix allocates all module-level globals and class `static` fields inside a contiguous per-binary static memory partition managed at runtime by `VirtualHeap` and populated before `main()` executes. During bytecode emission, [`static_layout.rs`](../../../../../crates/solix-compilation/src/phases/emitter/static_layout.rs) assigns each static symbol a deterministic, zero-based `u32` slot index via `StaticLayout` and synthesizes the module initializer function (`@init`, or `<pkg>::@init` when package-qualified) at function index `0`.
 
-Because static field initializers may reference other static variables declared later in the same file or across separate compilation units, emitting initializers in source order would observe uninitialized zero/null slots. To guarantee deterministic initialization order, `BinderPhase` first validates that static initializer dependencies form a directed acyclic graph—rejecting cycles with diagnostic `E0319`—and `static_layout.rs` then topologically sorts `StaticVariableDecl` entries before emitting `OpCode::SetStatic` instructions into `@init`.
+Because static field initializers may reference other static variables declared later in the same file or across separate compilation units, emitting initializers in source order would observe uninitialized zero/null slots. To guarantee deterministic initialization order, `BinderPhase` first validates that static initializer dependencies form a directed acyclic graph, rejecting cycles with diagnostic `E0319`, and `static_layout.rs` then topologically sorts `StaticVariableDecl` entries before emitting `OpCode::SetStatic` instructions into `@init`.
 
 > [!NOTE]
 > For how the runtime executes `@init` across dynamically and statically linked dependency graphs before entering `main()`, consult [Static Initialization](../../../runtime/loader/static_initialization.md) and [Virtual Heap](../../../runtime/memory/virtual_heap.md).
@@ -21,7 +21,7 @@ Because static field initializers may reference other static variables declared 
 
 `StaticLayout` maintains three fields: `symbol_to_slot: HashMap<String, u32>`, `static_symbols_map: Vec<(String, u32)>`, and `static_space_size: u32`. Calling `StaticLayout::assign_static` checks whether `symbol` already has an assigned slot; if not, it allocates the current `static_space_size`, increments `static_space_size` with `saturating_add(1)`, inserts the mapping into `symbol_to_slot`, and appends `(symbol, slot)` to `static_symbols_map` for serialization into the `.slxb` container.
 
-`StaticLayout::lookup_slot` resolves a static symbol to its `Option<u32>` slot index during instruction emission (`OpCode::GetStatic` and `OpCode::SetStatic`). When a static field can be referenced under multiple names—such as an unqualified `Class::field` alongside its package-qualified `pkg::Class::field`, or a top-level module `static` referenced by its short name—`StaticLayout::alias_slot` registers the alias in `symbol_to_slot` pointing to the existing slot without adding duplicate entries to `static_symbols_map` or inflating `static_space_size`.
+`StaticLayout::lookup_slot` resolves a static symbol to its `Option<u32>` slot index during instruction emission (`OpCode::GetStatic` and `OpCode::SetStatic`). When a static field can be referenced under multiple names, such as an unqualified `Class::field` alongside its package-qualified `pkg::Class::field`, or a top-level module `static` referenced by its short name, `StaticLayout::alias_slot` registers the alias in `symbol_to_slot` pointing to the existing slot without adding duplicate entries to `static_symbols_map` or inflating `static_space_size`.
 
 ## Topological Ordering and `E0319` Cycle Detection
 
@@ -41,12 +41,12 @@ For each declaration in the topologically sorted list that carries an `init_expr
 ## References
 
 ### Uses / Redirects To
-- [Binder Diagnostics](../../diagnostics/binder_errors.md) — Documents `CyclicStaticFieldDependency` (`E0319`) emitted when static initializers form a dependency cycle.
-- [External Mangler](external_mangler.md) — Supplies `<pkg>#<sha256_16>::` qualification when `@init` expressions reference external dependency types, functions, or statics.
-- [Static Linker](static_linker.md) — Relocates dependency `static_space_size`, `static_symbols_map`, and dependency `@init` functions during static linking.
-- [Runtime Static Initialization](../../../runtime/loader/static_initialization.md) — Specifies how the VM executes `@init` functions across dependency modules prior to `main()`.
+- [Binder Diagnostics](../../diagnostics/binder_errors.md): Documents `CyclicStaticFieldDependency` (`E0319`) emitted when static initializers form a dependency cycle.
+- [External Mangler](external_mangler.md): Supplies `<pkg>#<sha256_16>::` qualification when `@init` expressions reference external dependency types, functions, or statics.
+- [Static Linker](static_linker.md): Relocates dependency `static_space_size`, `static_symbols_map`, and dependency `@init` functions during static linking.
+- [Runtime Static Initialization](../../../runtime/loader/static_initialization.md): Specifies how the VM executes `@init` functions across dependency modules prior to `main()`.
 
 ### Used By / Referenced From
-- [Bytecode Emitter Index](README.md) — Indexes static partition allocation and `@init` synthesis within the emitter subsystem.
-- [Compilation Architecture](../../../../architecture/compilation.md) — Describes how `@init` at function ID `0` fits into the overall compilation pipeline.
-- [SLXB Format](../../outputs/slxb_format.md) — Persists `static_space_size` and `static_symbols_map` in the binary container header.
+- [Bytecode Emitter Index](README.md): Indexes static partition allocation and `@init` synthesis within the emitter subsystem.
+- [Compilation Architecture](../../../../architecture/compilation.md): Describes how `@init` at function ID `0` fits into the overall compilation pipeline.
+- [SLXB Format](../../outputs/slxb_format.md): Persists `static_space_size` and `static_symbols_map` in the binary container header.

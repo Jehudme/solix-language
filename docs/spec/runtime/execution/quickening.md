@@ -10,7 +10,7 @@
 
 ## Summary
 
-Solix bytecode emits symbolic and polymorphic instructions (`CallSymbol`, `CallExtern`, `CallVirtual`, `AllocObjectExtern`, `GetStaticGlobal`, `SetStaticGlobal`) when targets live across module boundaries, reside in host native plugins, or depend on runtime receiver types. Executing constant-pool string lookups or vtable resolutions on every iteration would bottleneck hot loops, so `VirtualMachine` performs **in-place quickening** on first execution—rewriting the 8-byte [ISA](isa.md) instruction word directly to a specialized direct opcode.
+Solix bytecode emits symbolic and polymorphic instructions (`CallSymbol`, `CallExtern`, `CallVirtual`, `AllocObjectExtern`, `GetStaticGlobal`, `SetStaticGlobal`) when targets live across module boundaries, reside in host native plugins, or depend on runtime receiver types. Executing constant-pool string lookups or vtable resolutions on every iteration would bottleneck hot loops, so `VirtualMachine` performs **in-place quickening** on first execution, rewriting the 8-byte [ISA](isa.md) instruction word directly to a specialized direct opcode.
 
 For virtual method calls (`CallVirtual`), where the target depends on the dynamic receiver's `vtable_id`, quickening pairs with a per-call-site **monomorphic inline cache** (`MonomorphicCallSite`) stored in `VirtualMachine::monomorphic_call_caches`. On a cache hit, `CallVirtualDirect` bypasses `flat_vtables` indexing entirely; on a cache miss (polymorphic call site), the VM de-quickens the instruction back to `CallVirtual` with bit 15 (`0x8000`) set so the site never thrashes between quickened and unquickened states.
 
@@ -57,14 +57,14 @@ On subsequent executions, `CallVirtualDirect` reads the receiver's `vtable_id` a
 ## References
 
 ### Uses / Redirects To
-- [Execution Index](README.md) — Parent execution subsystem overview.
-- [VM ISA](isa.md) — `Format Call`, `CallSymbol`, `CallExtern`, `CallNativeDirect`, `CallVirtual`, and `CallVirtualDirect` encodings.
-- [Objects & VTables](objects_and_vtables.md) — `flat_vtables` and `vtable_id` layout used by `MonomorphicCallSite`.
-- [Interpreter Dispatch](interpreter.md) — `run_fast_trap` hot loop that executes quickened instructions.
-- [Native Registry](native_registry.md) — Resolves host callbacks during `CallSymbol` and `CallExtern` quickening.
-- [Cranelift JIT](jit/README.md) — Consumes `monomorphic_call_caches` for guarded native devirtualization.
-- [Runtime Traps](../errors/runtime_traps.md) — `R0007` (`FunctionNotFound`) when symbolic resolution fails.
+- [Execution Index](README.md): Parent execution subsystem overview.
+- [VM ISA](isa.md): `Format Call`, `CallSymbol`, `CallExtern`, `CallNativeDirect`, `CallVirtual`, and `CallVirtualDirect` encodings.
+- [Objects & VTables](objects_and_vtables.md): `flat_vtables` and `vtable_id` layout used by `MonomorphicCallSite`.
+- [Interpreter Dispatch](interpreter.md): `run_fast_trap` hot loop that executes quickened instructions.
+- [Native Registry](native_registry.md): Resolves host callbacks during `CallSymbol` and `CallExtern` quickening.
+- [Cranelift JIT](jit/README.md): Consumes `monomorphic_call_caches` for guarded native devirtualization.
+- [Runtime Traps](../errors/runtime_traps.md): `R0007` (`FunctionNotFound`) when symbolic resolution fails.
 
 ### Used By / Referenced From
-- [Execution Index](README.md) — Parent execution group.
-- [Call Frames](call_frames.md) — Maintains `FunctionCodeSpan::inst_ptr` updated by `patch_instruction`.
+- [Execution Index](README.md): Parent execution group.
+- [Call Frames](call_frames.md): Maintains `FunctionCodeSpan::inst_ptr` updated by `patch_instruction`.

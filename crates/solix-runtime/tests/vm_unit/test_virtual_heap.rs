@@ -87,8 +87,8 @@ fn test_dynamic_allocation_isolation_and_zero_init() {
     assert_eq!(header.ref_count, 1);
 
     // Verify payload is zero-initialized
-    let payload = heap.read_bytes(addr, 16).unwrap();
-    assert_eq!(payload, &[0u8; 16]);
+    let payload = heap.read_bytes_vec(addr, 16).unwrap();
+    assert_eq!(payload.as_slice(), &[0u8; 16]);
 
     // Verify static variable was not overwritten
     assert_eq!(heap.read_static_u64(0).unwrap(), 0xCAFEBABE);

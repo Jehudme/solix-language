@@ -10,11 +10,11 @@
 
 ## Summary
 
-Solix supports declarative **attribute annotations** (`@AttributeName(...)`) modeled as `abstract` subclasses of the empty marker base class `solix.core.Attribute`. Attributes attach structured compile-time constant metadata—and optional generic type arguments—to classes, interfaces, enums, enum variants, fields, methods, free functions, constructors, destructors, operators, formal parameters, and compound `{ ... }` block statements (`@Attr(...) { ... }`).
+Solix supports declarative **attribute annotations** (`@AttributeName(...)`) modeled as `abstract` subclasses of the empty marker base class `solix.core.Attribute`. Attributes attach structured compile-time constant metadata, and optional generic type arguments, to classes, interfaces, enums, enum variants, fields, methods, free functions, constructors, destructors, operators, formal parameters, and compound `{ ... }` block statements (`@Attr(...) { ... }`).
 
 Attribute classes cannot be instantiated with `new` because every subclass of `Attribute` must be declared `abstract` (`E0341`, `E0217`). Their instance fields carry compile-time constant values (`bool`, integer/unsigned primitives, `float32`/`float64`, `char`, `string`, enums, or 1D arrays of those types) and optional constant defaults.
 
-For the normative specification of every built-in enum, meta-attribute, compiler hint, and diagnostic attribute, see [Built-in Attributes](builtins.md). For hands-on examples and patterns, see the [Attributes Guide](../../../guide/attributes.md).
+For the normative specification of every built-in enum, meta-attribute, compiler hint, and diagnostic attribute, see [Built-in Attributes](builtins.md). For hands-on examples and patterns, see the [Attributes Guide](../../../guide/12_attributes.md).
 
 ## Syntax
 
@@ -64,10 +64,10 @@ public class Ticket {
 - **Type argument deduction:** When `<...>` is omitted at a use site, the binder deduces each generic parameter from the constant argument expressions passed to fields of that parameter type. Conflicting types across fields sharing the same type parameter fail with `E0352` (`InvalidAttributeTypeArg`).
 - **Field validation:** Generic fields are validated for constant compatibility (`E0347`) at each use site after substituting the concrete type arguments.
 - **Built-in marker bounds:** `solix.core` provides empty `abstract` marker classes recognized by the monomorphizer and binder in `<T : Bound>` constraints:
-  - `PrimitiveNumber` — any signed/unsigned integer or floating-point primitive (`int8`..`int64`, `uint8`..`uint64`, `float32`, `float64`).
-  - `PrimitiveArray` — any array type (`T[]`).
-  - `PrimitiveNumberArray` — any array of primitive numeric elements (`int32[]`, `float64[]`, etc.).
-  - `Attribute` — any `abstract` subclass of `solix.core.Attribute` (used by `@Requires<T : Attribute>` and `@ConflictsWith<T : Attribute>`).
+  - `PrimitiveNumber` - any signed/unsigned integer or floating-point primitive (`int8`..`int64`, `uint8`..`uint64`, `float32`, `float64`).
+  - `PrimitiveArray` - any array type (`T[]`).
+  - `PrimitiveNumberArray` - any array of primitive numeric elements (`int32[]`, `float64[]`, etc.).
+  - `Attribute` - any `abstract` subclass of `solix.core.Attribute` (used by `@Requires<T : Attribute>` and `@ConflictsWith<T : Attribute>`).
 
 ## Core Prelude Types (`solix.core`)
 
@@ -122,7 +122,7 @@ The VM registers low-level native functions in `crates/solix-runtime/src/native/
 - `__solix_reflect_get_class_name(class_id) -> string`
 - `__solix_reflect_get_method_owner_class(func_id) -> int64`
 - `__solix_reflect_get_exception_type_name(err) -> string`
-- `__solix_reflect_invoke_static(func_id) -> void` — preserves any uncaught guest exception thrown by the callee in `pending_jit_exception` and rethrows it into the caller's `try`/`catch` handlers (interpreter and JIT modes).
+- `__solix_reflect_invoke_static(func_id) -> void` - preserves any uncaught guest exception thrown by the callee in `pending_jit_exception` and rethrows it into the caller's `try`/`catch` handlers (interpreter and JIT modes).
 
 ## Diagnostics (`E0340`–`E0353`)
 
@@ -150,12 +150,12 @@ Attempting `new MyAttr()` is rejected by the existing abstract-instantiation che
 ## References
 
 ### Uses / Redirects To
-- [Built-in Attributes](builtins.md) — Normative reference for every built-in meta-attribute, hint, conditional, and diagnostic attribute.
-- [Attributes User Guide](../../../guide/attributes.md) — Practical tutorial covering built-ins, custom attributes, templates, `@Conditional`, and reflection.
-- [`.slxb` Bytecode Container Format](../../compilation/outputs/slxb_format.md) — Defines Section 8 (`AttributeMetadataTable`) and `attr_flags` in `.slxb` v1.5.
-- [Backward Compatibility & Versioning Policy](../../compatibility.md) — Tracks `.slxb` v1.5 backward acceptance of v1.0–v1.4 containers.
-- [Compiler Warning Diagnostics](../../compilation/diagnostics/warning_codes.md) — Catalogs `W0500`–`W0503` emitted by built-in diagnostic attributes and narrowing.
+- [Built-in Attributes](builtins.md): Normative reference for every built-in meta-attribute, hint, conditional, and diagnostic attribute.
+- [Attributes User Guide](../../../guide/12_attributes.md): Practical tutorial covering built-ins, custom attributes, templates, `@Conditional`, and reflection.
+- [`.slxb` Bytecode Container Format](../../compilation/outputs/slxb_format.md): Defines Section 8 (`AttributeMetadataTable`) and `attr_flags` in `.slxb` v1.5.
+- [Backward Compatibility](../../cicd/backward_compatibility.md): Tracks `.slxb` v1.5 backward acceptance of v1.0–v1.4 containers.
+- [Compiler Warning Diagnostics](../../compilation/diagnostics/warning_codes.md): Catalogs `W0500`–`W0503` emitted by built-in diagnostic attributes and narrowing.
 
 ### Used By / Referenced From
-- [Language Specifications Index](../README.md) — Links this specification folder from the language category overview.
-- [Built-in Attributes](builtins.md) — Inherits syntax, retention, and diagnostic rules from this overview.
+- [Language Specifications Index](../README.md): Links this specification folder from the language category overview.
+- [Built-in Attributes](builtins.md): Inherits syntax, retention, and diagnostic rules from this overview.

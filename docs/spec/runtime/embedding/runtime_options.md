@@ -12,7 +12,7 @@
 
 `RuntimeOptions` is the declarative, `#![forbid(unsafe_code)]` configuration struct and fluent builder API used by Rust embedders and the `solix` CLI to parameterize a Solix virtual machine before any bytecode is loaded or heap memory is allocated. It centralizes resource bounds (`heap_size`, `max_call_stack_depth`), execution-engine policies (`safe_mode`, `jit_mode`, `track_metrics`, `sandboxed`), Bacon–Rajan cycle-collector tuning (`cycle_collector`, `cycle_threshold`, `cycle_budget_us`), program inputs (`binaries`, `binary_paths`, `native_libraries`, `entry_point`, `args`), and host integration hooks (`native_functions`, `solver`, `verify_checksums`, `output_sink`).
 
-Because `RuntimeOptions` is consumed by [`RuntimeContext::new`](runtime_context.md) rather than mutated mid-execution, all security-sensitive and structural choices—such as whether SHA-256 checksums are enforced or whether non-sandboxed native operations are blocked—are locked in before bytecode verification and symbol resolution begin. This immutability boundary prevents guest code or dynamically loaded shared libraries from weakening host-imposed limits after initialization.
+Because `RuntimeOptions` is consumed by [`RuntimeContext::new`](runtime_context.md) rather than mutated mid-execution, all security-sensitive and structural choices, such as whether SHA-256 checksums are enforced or whether non-sandboxed native operations are blocked, are locked in before bytecode verification and symbol resolution begin. This immutability boundary prevents guest code or dynamically loaded shared libraries from weakening host-imposed limits after initialization.
 
 > [!NOTE]
 > When `solix run` or `solix test` constructs `RuntimeOptions` from CLI arguments, invalid cycle-collector parameters (such as `--cycle-threshold 0`) are rejected before VM creation with diagnostic [`E0341`](../errors/cycle_config.md).
@@ -58,6 +58,8 @@ When executing packaged containers (`"package"` for `.slxp`/`.slxpac`/`.slxarc`,
 | `cycle_budget_us` | `Option<u64>` | `None` | `with_cycle_budget_us` |
 | `thread_stop_timeout_ms` | `u64` | `5000` | `with_thread_stop_timeout_ms` |
 | `thread_stop_budget` | `u64` | `10_000` | `with_thread_stop_budget` |
+| `entry_thread_mode` | `ThreadMode` | `ThreadMode::Fiber` | `with_entry_thread_mode` |
+| `guest_thread_mode` | `Option<ThreadMode>` | `None` (inherits `.slxb`, fallback `Os`) | `with_guest_thread_mode` |
 | `verify_checksums` | `bool` | `true` | `with_verify_checksums` |
 | `native_functions` | `HashMap<String, NativeFunction>` | `HashMap::new()` | `with_native_function` |
 | `solver` | `Option<Arc<dyn ModuleSolver>>` | `None` | `with_solver` |
@@ -68,12 +70,12 @@ When executing packaged containers (`"package"` for `.slxp`/`.slxpac`/`.slxarc`,
 ## References
 
 ### Uses / Redirects To
-- [Embedding Index](README.md) — Parent embedding group outlining the three-stage host embedding lifecycle.
-- [Coordinated Binary Context (`RuntimeContext`)](runtime_context.md) — Consumes `RuntimeOptions` to load binaries, verify checksums, and build flat dispatch tables.
-- [Virtual Machine Lifecycle (`VirtualMachine`)](virtual_machine.md) — Applies `heap_size`, `safe_mode`, `jit_mode`, `cycle_*`, and `output_sink` during execution.
-- [Cycle Collector Configuration Diagnostic (`E0341`)](../errors/cycle_config.md) — Documents CLI validation of `--cycle-threshold` and `--cycle-budget-us` before `RuntimeOptions` construction.
-- [JIT Eligibility](../execution/jit/eligibility.md) — Specifies how `jit_mode: Option<JitMode>` overrides per-function Cranelift compilation policies.
+- [Embedding Index](README.md): Parent embedding group outlining the three-stage host embedding lifecycle.
+- [Coordinated Binary Context (`RuntimeContext`)](runtime_context.md): Consumes `RuntimeOptions` to load binaries, verify checksums, and build flat dispatch tables.
+- [Virtual Machine Lifecycle (`VirtualMachine`)](virtual_machine.md): Applies `heap_size`, `safe_mode`, `jit_mode`, `cycle_*`, and `output_sink` during execution.
+- [Cycle Collector Configuration Diagnostic (`E0341`)](../errors/cycle_config.md): Documents CLI validation of `--cycle-threshold` and `--cycle-budget-us` before `RuntimeOptions` construction.
+- [JIT Eligibility](../execution/jit/eligibility.md): Specifies how `jit_mode: Option<JitMode>` overrides per-function Cranelift compilation policies.
 
 ### Used By / Referenced From
-- [Embedding Index](README.md) — Parent embedding group.
-- [Toolchain Run Command](../../toolchain/commands/run.md) — Maps `solix run` flags onto `RuntimeOptions` builder methods.
+- [Embedding Index](README.md): Parent embedding group.
+- [Toolchain Run Command](../../toolchain/commands/run.md): Maps `solix run` flags onto `RuntimeOptions` builder methods.

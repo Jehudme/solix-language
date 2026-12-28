@@ -97,13 +97,14 @@ impl RegisterAllocator {
     /// # Errors
     /// Returns `EmissionError::RegisterOverflow` if parameter count exceeds `u16::MAX`.
     pub fn alloc_param(&mut self, name: impl Into<String>) -> Result<u16, EmissionError> {
-        let reg = self.scopes[0].allocated.len() as u16;
-        if (reg as usize) >= MAX_REGISTERS_PER_FRAME {
+        let count = self.scopes[0].allocated.len();
+        if count >= MAX_REGISTERS_PER_FRAME {
             return Err(EmissionError::RegisterOverflow {
-                register_index: reg as usize,
+                register_index: count,
                 max: MAX_REGISTERS_PER_FRAME,
             });
         }
+        let reg = count as u16;
         let var_name = name.into();
         self.scopes[0].bindings.insert(var_name, reg);
         self.scopes[0].allocated.push(reg);

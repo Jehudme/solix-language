@@ -1,0 +1,29 @@
+# `InvalidCastException` (`solix.core.InvalidCastException`)
+
+| Field | Value |
+| :--- | :--- |
+| **Tier** | Leaf Specification |
+| **Architecture** | `language` |
+| **Status** | Normative Reference |
+| **Source Scope** | [`crates/solix-compilation/src/prelude.slx`](../../../../../crates/solix-compilation/src/prelude.slx) |
+| **Last Verified** | `2026-12-27` |
+
+## Summary
+
+Extends [`RuntimeException`](runtime_exception.md). Thrown when a runtime downcast fails compatibility checks. Default message: `"Specified cast is not valid."`.
+
+## Constructors
+
+- `public InvalidCastException()`
+- `public InvalidCastException(string message)`
+- `public InvalidCastException(string message, Exception cause)`
+
+---
+
+## References
+
+### Uses / Redirects To
+- [RuntimeException](runtime_exception.md): Direct superclass.
+
+### Used By / Referenced From
+- [Exception Built-ins](README.md): Lists `InvalidCastException` in the hierarchy.

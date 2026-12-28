@@ -40,11 +40,11 @@ When `solix run` executes with `--metrics` or `--verbose`, the runner combines V
 ## References
 
 ### Uses / Redirects To
-- [Compile Command](../commands/compile.md) — Documents `--time` and `--metrics [text|json]` flags that emit `CompileMetricsReport`.
-- [Run Command](../commands/run.md) — Documents `--verbose` and `--metrics [text|json]` flags that emit `RunMetricsReport`.
-- [Compilation Specifications](../../compilation/README.md) — Defines `solix_compilation::PhaseMetric` and compiler phase boundaries measured in `CompileMetricsReport`.
-- [Runtime Specifications](../../runtime/README.md) — Defines VM instruction dispatch, ARC heap tracking, quickening, and Cranelift JIT counters surfaced in `RunMetricsReport`.
+- [Compile Command](../commands/compile.md): Documents `--time` and `--metrics [text|json]` flags that emit `CompileMetricsReport`.
+- [Run Command](../commands/run.md): Documents `--verbose` and `--metrics [text|json]` flags that emit `RunMetricsReport`.
+- [Compilation Specifications](../../compilation/README.md): Defines `solix_compilation::PhaseMetric` and compiler phase boundaries measured in `CompileMetricsReport`.
+- [Runtime Specifications](../../runtime/README.md): Defines VM instruction dispatch, ARC heap tracking, quickening, and Cranelift JIT counters surfaced in `RunMetricsReport`.
 
 ### Used By / Referenced From
-- [CLI Core Index](README.md) — Parent index categorizing telemetry reporting as a core CLI infrastructure module.
-- [CLI Argument Dispatcher](dispatcher.md) — Parses `--metrics` on both the fast-path `solix run` parser and `clap` subcommands.
+- [CLI Core Index](README.md): Parent index categorizing telemetry reporting as a core CLI infrastructure module.
+- [CLI Argument Dispatcher](dispatcher.md): Parses `--metrics` on both the fast-path `solix run` parser and `clap` subcommands.

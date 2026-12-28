@@ -112,6 +112,10 @@ fn read_string_arg(vm: &VirtualMachine, val: Value) -> Result<String, RuntimeErr
                 && let Ok(raw) = vm.heap.read_u64(addr + 8)
                 && let Value::Ref(str_addr) = Value::from_raw_u64(raw)
                 && str_addr > 0
+                && vm
+                    .heap
+                    .read_header(str_addr)
+                    .is_ok_and(|str_hdr| str_hdr.tag == BlockTag::String)
             {
                 return vm.heap.read_string(str_addr);
             }
@@ -138,22 +142,47 @@ fn target_kind_from_int(raw: i64) -> Option<AttributeTargetKind> {
 fn alloc_string(vm: &mut VirtualMachine, text: &str) -> Result<Value, RuntimeError> {
     let bytes = text.as_bytes();
     let str_addr = vm.heap.allocate(bytes.len(), BlockTag::String)?;
-    vm.heap.write_bytes(str_addr, bytes)?;
+    if let Err(err) = vm.heap.write_bytes(str_addr, bytes) {
+        let _ = vm.release_reference(str_addr);
+        return Err(err);
+    }
     Ok(Value::Ref(str_addr))
 }
 
 fn alloc_string_array(vm: &mut VirtualMachine, items: &[String]) -> Result<Value, RuntimeError> {
-    let arr_addr = vm.heap.allocate(8 + items.len() * 8, BlockTag::ArrayRef)?;
-    vm.heap.write_u32(arr_addr, items.len() as u32)?;
-    vm.heap.write_u8(arr_addr + 4, 8)?;
-    vm.heap.write_u8(arr_addr + 7, 13)?; // String ref tag
-    for (idx, item) in items.iter().enumerate() {
-        let bytes = item.as_bytes();
-        let str_addr = vm.heap.allocate(bytes.len(), BlockTag::String)?;
-        vm.heap.write_bytes(str_addr, bytes)?;
-        let elem_addr = arr_addr + 8 + (idx * 8) as u32;
-        vm.heap
-            .write_u64(elem_addr, Value::Ref(str_addr).to_raw_u64())?;
+    let payload_len = items
+        .len()
+        .checked_mul(8)
+        .and_then(|bytes| bytes.checked_add(8))
+        .ok_or(RuntimeError::OutOfMemory {
+            requested: usize::MAX,
+            available: 0,
+        })?;
+    let arr_addr = vm.heap.allocate(payload_len, BlockTag::ArrayRef)?;
+    if let Err(err) = (|| -> Result<(), RuntimeError> {
+        vm.heap.write_u32(arr_addr, items.len() as u32)?;
+        vm.heap.write_u8(arr_addr + 4, 8)?;
+        vm.heap.write_u8(arr_addr + 7, 13)?; // String ref tag
+        for (idx, item) in items.iter().enumerate() {
+            let bytes = item.as_bytes();
+            let str_addr = vm.heap.allocate(bytes.len(), BlockTag::String)?;
+            if let Err(err) = vm.heap.write_bytes(str_addr, bytes) {
+                let _ = vm.release_reference(str_addr);
+                return Err(err);
+            }
+            let elem_addr = arr_addr + 8 + (idx * 8) as u32;
+            if let Err(err) = vm
+                .heap
+                .write_u64(elem_addr, Value::Ref(str_addr).to_raw_u64())
+            {
+                let _ = vm.release_reference(str_addr);
+                return Err(err);
+            }
+        }
+        Ok(())
+    })() {
+        let _ = vm.release_reference(arr_addr);
+        return Err(err);
     }
     Ok(Value::Ref(arr_addr))
 }
@@ -163,7 +192,10 @@ fn alloc_i64_array(vm: &mut VirtualMachine, values: &[u32]) -> Result<Value, Run
         alloc_array_trap(&mut vm.heap, values.len(), 8, 7, 0).map_err(|trap| trap.into_inner())?;
     for (idx, &item) in values.iter().enumerate() {
         let elem_addr = arr_addr + 8 + (idx * 8) as u32;
-        vm.heap.write_u64(elem_addr, u64::from(item))?;
+        if let Err(err) = vm.heap.write_u64(elem_addr, u64::from(item)) {
+            let _ = vm.release_reference(arr_addr);
+            return Err(err);
+        }
     }
     Ok(Value::Ref(arr_addr))
 }
@@ -316,10 +348,7 @@ fn reflect_get_attr_field_string(
         Some(AttributeValue::Enum { variant_name, .. }) => variant_name.clone(),
         _ => String::new(),
     };
-    let bytes = text.as_bytes();
-    let str_addr = vm.heap.allocate(bytes.len(), BlockTag::String)?;
-    vm.heap.write_bytes(str_addr, bytes)?;
-    Ok(Value::Ref(str_addr))
+    alloc_string(vm, &text)
 }
 
 fn reflect_get_attr_field_int(
@@ -328,6 +357,7 @@ fn reflect_get_attr_field_int(
 ) -> Result<Value, RuntimeError> {
     let num = match lookup_field(vm, args)? {
         Some(AttributeValue::Int(val)) => *val,
+        Some(AttributeValue::UInt(val)) => *val as i64,
         Some(AttributeValue::Enum { value, .. }) => *value,
         Some(AttributeValue::Char(ch)) => i64::from(*ch as u32),
         _ => 0,
@@ -363,9 +393,9 @@ fn reflect_invoke_static(vm: &mut VirtualMachine, args: &[Value]) -> Result<Valu
     vm.capture_pending_exception = true;
     let invoke_result = (|| -> Result<Value, RuntimeError> {
         let target_depth = vm.call_frames.len();
-        vm.push_frame(func_id, 0, &[])?;
+        vm.push_frame(func_id, u16::MAX, &[])?;
         vm.run_loop(target_depth)?;
-        Ok(Value::Null)
+        Ok(std::mem::replace(&mut vm.last_return_value, Value::Null))
     })();
     vm.capture_pending_exception = prev_capture;
     invoke_result

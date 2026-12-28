@@ -592,8 +592,8 @@ impl WorkspaceManager {
                     for span in &package_statement.path {
                         let start_index = span.start as usize;
                         let end_index = span.end as usize;
-                        if end_index <= snapshot.source_text.len() {
-                            segments.push(&snapshot.source_text[start_index..end_index]);
+                        if let Some(segment) = snapshot.source_text.get(start_index..end_index) {
+                            segments.push(segment);
                         }
                     }
                     segments.join(".")
@@ -1163,11 +1163,9 @@ impl WorkspaceManager {
                     {
                         let span = *first_seg_span;
                         let text = &context.sources[ast_cursor];
-                        if (span.end as usize) <= text.len() {
-                            text[span.start as usize..span.end as usize].to_string()
-                        } else {
-                            String::new()
-                        }
+                        text.get(span.start as usize..span.end as usize)
+                            .unwrap_or("")
+                            .to_string()
                     } else {
                         String::new()
                     };
@@ -1339,8 +1337,14 @@ impl WorkspaceManager {
             source_map,
         };
 
-        self.snapshots
-            .insert(target_uri.clone(), final_snapshot.clone());
+        if self
+            .documents
+            .get(target_uri)
+            .is_some_and(|doc| doc.version == version)
+        {
+            self.snapshots
+                .insert(target_uri.clone(), final_snapshot.clone());
+        }
         final_snapshot
     }
 }
@@ -1353,9 +1357,15 @@ fn collect_slx_files_recursive(dir: &Path, result: &mut Vec<PathBuf>) {
 
     for entry in read_dir.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
             collect_slx_files_recursive(&path, result);
-        } else if path.is_file() && path.extension().is_some_and(|ext| ext == "slx") {
+        } else if meta.is_file() && path.extension().is_some_and(|ext| ext == "slx") {
             result.push(path);
         }
     }

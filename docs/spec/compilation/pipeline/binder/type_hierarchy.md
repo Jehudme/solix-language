@@ -41,12 +41,12 @@ After processing class methods, constructors, destructors, operators, and nested
 ## References
 
 ### Uses / Redirects To
-- [Binder Index](README.md) — Parent overview of the semantic binder pipeline.
-- [Symbol Discovery](symbol_discovery.md) — Produces the `SymbolTable` entries consumed by Pass 2.
-- [Type Resolver](type_resolver.md) — Lowers superclass, interface, field, and method `TypeAnnotation`s during Pass 2.
-- [Class Layout](layout.md) — Specifies the `ClassLayout` struct and byte-offset/vtable invariants populated by Pass 2.
-- [Binder Errors](../../diagnostics/binder_errors.md) — Documents all `E0204`, `E0205`, `E0206`, `E0207`, `E0235`, `E0237`, `E0264`, `E0267`, `E0282`, `E0283`, and `E0323` diagnostics.
+- [Binder Index](README.md): Parent overview of the semantic binder pipeline.
+- [Symbol Discovery](symbol_discovery.md): Produces the `SymbolTable` entries consumed by Pass 2.
+- [Type Resolver](type_resolver.md): Lowers superclass, interface, field, and method `TypeAnnotation`s during Pass 2.
+- [Class Layout](layout.md): Specifies the `ClassLayout` struct and byte-offset/vtable invariants populated by Pass 2.
+- [Binder Errors](../../diagnostics/binder_errors.md): Documents all `E0204`, `E0205`, `E0206`, `E0207`, `E0235`, `E0237`, `E0264`, `E0267`, `E0282`, `E0283`, and `E0323` diagnostics.
 
 ### Used By / Referenced From
-- [Binder Index](README.md) — Invokes `execute_pass2_type_hierarchy` as the second semantic pass inside `bind_context`.
-- [Type Checking](type_checking.md) — Queries Pass 2 `layouts`, `vtable_methods`, and `parent_symbol` links during expression and call checking.
+- [Binder Index](README.md): Invokes `execute_pass2_type_hierarchy` as the second semantic pass inside `bind_context`.
+- [Type Checking](type_checking.md): Queries Pass 2 `layouts`, `vtable_methods`, and `parent_symbol` links during expression and call checking.

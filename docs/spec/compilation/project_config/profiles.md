@@ -107,17 +107,17 @@ Finally, `resolve_profile` normalizes shared library lists. If either `user_conf
 ## References
 
 ### Uses / Redirects To
-- [Project Config Index](README.md) — Parent configuration category indexing profiles alongside schema, target kinds, presets, visibility, and errors.
-- [Project Manifest Schema (`manifest.yaml`)](manifest_schema.md) — Defines the `ProfileConfig` YAML keys, anchors, and `vars:` section consumed by profile resolution.
-- [Compilation Target Kinds (`executable` vs `library`)](target_kinds.md) — Specifies `apply_target_kind_defaults` behavior for `executable` and `library` profiles.
-- [Optimization Level Presets (`0..=3`)](optimization_presets.md) — Specifies `apply_optimization_defaults` and how explicit `ProfileConfig` fields override presets.
-- [Manifest Validation Errors (`E0401`–`E0405`)](manifest_errors.md) — Documents `E0402` (`DeprecatedInherits`) and `E0403` (`MissingReleaseProfile`).
-- [Compilation Options](../inputs/compilation_options.md) — Consumes `ResolvedProfile` fields to configure compiler phases.
-- [Project Builder](../bundling/project_builder.md) — Drives profile-scoped native builds, hooks, and packaging during `solix build`.
+- [Project Config Index](README.md): Parent configuration category indexing profiles alongside schema, target kinds, presets, visibility, and errors.
+- [Project Manifest Schema (`manifest.yaml`)](manifest_schema.md): Defines the `ProfileConfig` YAML keys, anchors, and `vars:` section consumed by profile resolution.
+- [Compilation Target Kinds (`executable` vs `library`)](target_kinds.md): Specifies `apply_target_kind_defaults` behavior for `executable` and `library` profiles.
+- [Optimization Level Presets (`0..=3`)](optimization_presets.md): Specifies `apply_optimization_defaults` and how explicit `ProfileConfig` fields override presets.
+- [Manifest Validation Errors (`E0401`–`E0405`)](manifest_errors.md): Documents `E0402` (`DeprecatedInherits`) and `E0403` (`MissingReleaseProfile`).
+- [Compilation Options](../inputs/compilation_options.md): Consumes `ResolvedProfile` fields to configure compiler phases.
+- [Project Builder](../bundling/project_builder.md): Drives profile-scoped native builds, hooks, and packaging during `solix build`.
 
 ### Used By / Referenced From
-- [Project Config Index](README.md) — Parent configuration group.
-- [Toolchain Add Command](../../toolchain/commands/add.md) — Edits `profiles.<name>.dependencies` in `manifest.yaml`.
-- [Toolchain Check Command](../../toolchain/commands/check.md) — Validates manifest profiles before running semantic checks.
-- [Toolchain Compile Command](../../toolchain/commands/compile.md) — Resolves compile profiles from `manifest.yaml`.
-- [Toolchain Build Command](../../toolchain/commands/build.md) — Resolves target profiles to drive packaged builds.
+- [Project Config Index](README.md): Parent configuration group.
+- [Toolchain Add Command](../../toolchain/commands/add.md): Edits `profiles.<name>.dependencies` in `manifest.yaml`.
+- [Toolchain Check Command](../../toolchain/commands/check.md): Validates manifest profiles before running semantic checks.
+- [Toolchain Compile Command](../../toolchain/commands/compile.md): Resolves compile profiles from `manifest.yaml`.
+- [Toolchain Build Command](../../toolchain/commands/build.md): Resolves target profiles to drive packaged builds.

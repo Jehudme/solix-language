@@ -66,11 +66,19 @@ pub fn apply_os_thread_name(handle: Option<PlatformThreadHandle>, thread_name: &
     #[cfg(target_os = "linux")]
     {
         // Linux limits `pthread_setname_np` to 15 bytes + NUL terminator.
+        let mut byte_len = 0usize;
         let truncated: String = thread_name
-            .bytes()
-            .take(15)
-            .filter(|byte_val| *byte_val != 0)
-            .map(|byte_val| byte_val as char)
+            .chars()
+            .filter(|ch| *ch != '\0')
+            .take_while(|ch| {
+                let next_len = byte_len + ch.len_utf8();
+                if next_len <= 15 {
+                    byte_len = next_len;
+                    true
+                } else {
+                    false
+                }
+            })
             .collect();
         let Ok(c_name) = std::ffi::CString::new(truncated) else {
             return false;

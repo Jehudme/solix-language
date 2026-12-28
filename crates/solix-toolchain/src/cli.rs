@@ -167,13 +167,29 @@ pub struct WikiArgs {
     #[arg(long)]
     pub no_open: bool,
 
-    /// Export a copy of the offline HTML documentation portal to a target directory
-    #[arg(short, long, value_name = "DIR")]
+    /// Export a copy of the offline documentation portal to a target directory or `.zip` archive
+    #[arg(short, long, value_name = "PATH")]
     pub output: Option<PathBuf>,
 
     /// Print only the resolved `index.html` filesystem path
     #[arg(long)]
     pub path: bool,
+
+    /// Render offline HTML docs for a package target (project directory, `.slxp` archive, or installed `<name>[@<version>]`)
+    #[arg(long, value_name = "TARGET")]
+    pub pkg: Option<String>,
+
+    /// Export raw Markdown package docs instead of rendered HTML (use with `--pkg`)
+    #[arg(long)]
+    pub raw: bool,
+
+    /// Optional package store root directory override when resolving `--pkg` and dependencies
+    #[arg(long, value_name = "DIR")]
+    pub pkg_dir: Option<PathBuf>,
+
+    /// Include installed package documentation alongside the main Solix wiki
+    #[arg(long)]
+    pub with_packages: bool,
 }
 
 /// Arguments for `solix build`.
@@ -227,6 +243,14 @@ pub struct BuildArgs {
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
 
+    /// Stamp preferred guest thread execution mode (`os`, `fiber`) into compiled `.slxb`
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub thread_mode: Option<String>,
+
+    /// Stamp recommended dynamic heap size hint (e.g. "32MB", "64MB", "1GB") into compiled `.slxb`
+    #[arg(long)]
+    pub heap_size: Option<String>,
+
     /// Explicit compilation target kind ('executable' or 'library')
     #[arg(long, value_parser = ["executable", "library"])]
     pub kind: Option<String>,
@@ -246,6 +270,14 @@ pub struct BuildArgs {
     /// Disable pre-emission AST dead-code pruning
     #[arg(long, conflicts_with = "strip_dead_code")]
     pub no_strip_dead_code: bool,
+
+    /// Bundle package documentation (`docs/`) into the built `.slxp` archive
+    #[arg(long, conflicts_with = "no_docs")]
+    pub docs: bool,
+
+    /// Disable bundling package documentation (`docs/`) into the built `.slxp` archive
+    #[arg(long, conflicts_with = "docs")]
+    pub no_docs: bool,
 
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
@@ -404,6 +436,14 @@ pub struct CompileSourceArgs {
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
 
+    /// Stamp preferred guest thread execution mode (`os`, `fiber`) into compiled `.slxb`
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub thread_mode: Option<String>,
+
+    /// Stamp recommended dynamic heap size hint (e.g. "32MB", "64MB", "1GB") into compiled `.slxb`
+    #[arg(long)]
+    pub heap_size: Option<String>,
+
     /// Explicit compilation target kind ('executable' or 'library')
     #[arg(long, value_parser = ["executable", "library"])]
     pub kind: Option<String>,
@@ -423,6 +463,14 @@ pub struct CompileSourceArgs {
     /// Disable pre-emission AST dead-code pruning
     #[arg(long, conflicts_with = "strip_dead_code")]
     pub no_strip_dead_code: bool,
+
+    /// Bundle package documentation (`docs/`) into the output metadata/options
+    #[arg(long, conflicts_with = "no_docs")]
+    pub docs: bool,
+
+    /// Disable bundling package documentation (`docs/`)
+    #[arg(long, conflicts_with = "docs")]
+    pub no_docs: bool,
 
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
@@ -500,6 +548,14 @@ pub struct CompilePackageArgs {
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
 
+    /// Stamp preferred guest thread execution mode (`os`, `fiber`) into compiled `.slxb`
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub thread_mode: Option<String>,
+
+    /// Stamp recommended dynamic heap size hint (e.g. "32MB", "64MB", "1GB") into compiled `.slxb`
+    #[arg(long)]
+    pub heap_size: Option<String>,
+
     /// Explicit compilation target kind ('executable' or 'library')
     #[arg(long, value_parser = ["executable", "library"])]
     pub kind: Option<String>,
@@ -519,6 +575,14 @@ pub struct CompilePackageArgs {
     /// Disable pre-emission AST dead-code pruning
     #[arg(long, conflicts_with = "strip_dead_code")]
     pub no_strip_dead_code: bool,
+
+    /// Bundle package documentation (`docs/`) into the output metadata/options
+    #[arg(long, conflicts_with = "no_docs")]
+    pub docs: bool,
+
+    /// Disable bundling package documentation (`docs/`)
+    #[arg(long, conflicts_with = "docs")]
+    pub no_docs: bool,
 
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
@@ -653,6 +717,14 @@ pub struct CompileArgs {
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
 
+    /// Stamp preferred guest thread execution mode (`os`, `fiber`) into compiled `.slxb`
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub thread_mode: Option<String>,
+
+    /// Stamp recommended dynamic heap size hint (e.g. "32MB", "64MB", "1GB") into compiled `.slxb`
+    #[arg(long)]
+    pub heap_size: Option<String>,
+
     /// Explicit compilation target kind ('executable' or 'library')
     #[arg(long, value_parser = ["executable", "library"])]
     pub kind: Option<String>,
@@ -672,6 +744,14 @@ pub struct CompileArgs {
     /// Disable pre-emission AST dead-code pruning
     #[arg(long, conflicts_with = "strip_dead_code")]
     pub no_strip_dead_code: bool,
+
+    /// Bundle package documentation (`docs/`) into the output metadata/options
+    #[arg(long, conflicts_with = "no_docs")]
+    pub docs: bool,
+
+    /// Disable bundling package documentation (`docs/`)
+    #[arg(long, conflicts_with = "docs")]
+    pub no_docs: bool,
 
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
@@ -755,9 +835,9 @@ pub struct RunPackageArgs {
     #[arg(long)]
     pub pkg_dir: Option<PathBuf>,
 
-    /// Virtual heap size limit (e.g., "32MB", "64MB") [default: 32MB]
-    #[arg(long, default_value = "32MB")]
-    pub heap_size: String,
+    /// Override dynamic heap size limit (e.g., "32MB", "64MB"); defaults to largest `.slxb` hint or 32MB
+    #[arg(long)]
+    pub heap_size: Option<String>,
 
     /// Maximum call stack depth limit [default: 1024]
     #[arg(long, default_value_t = 1024)]
@@ -786,6 +866,14 @@ pub struct RunPackageArgs {
     /// Global Cranelift JIT mode override (`off`, `tiered`, `eager`); defaults to per-function binary metadata
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
+
+    /// Override guest `new Thread()` execution mode (`os`, `fiber`); defaults to `.slxb` preference or `os`
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub thread_mode: Option<String>,
+
+    /// Override host entry execution mode (`fiber` default, or `os` for testing/embedding)
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub entry_thread_mode: Option<String>,
 
     /// Fail immediately if any non-native Solix function fails JIT compilation (testing/diagnostics)
     #[arg(long)]
@@ -885,9 +973,9 @@ pub struct RunSourceArgs {
     #[arg(long)]
     pub pkg_dir: Option<PathBuf>,
 
-    /// Virtual heap size limit [default: 32MB]
-    #[arg(long, default_value = "32MB")]
-    pub heap_size: String,
+    /// Override dynamic heap size limit (e.g., "32MB", "64MB"); defaults to largest `.slxb` hint or 32MB
+    #[arg(long)]
+    pub heap_size: Option<String>,
 
     /// Maximum call stack depth limit [default: 1024]
     #[arg(long, default_value_t = 1024)]
@@ -916,6 +1004,14 @@ pub struct RunSourceArgs {
     /// Global Cranelift JIT mode override (`off`, `tiered`, `eager`); defaults to per-function binary metadata
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
+
+    /// Override guest `new Thread()` execution mode (`os`, `fiber`); defaults to `.slxb` preference or `os`
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub thread_mode: Option<String>,
+
+    /// Override host entry execution mode (`fiber` default, or `os` for testing/embedding)
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub entry_thread_mode: Option<String>,
 
     /// Fail immediately if any non-native Solix function fails JIT compilation (testing/diagnostics)
     #[arg(long)]
@@ -1012,9 +1108,9 @@ pub struct RunArgs {
     #[arg(long, default_value_t = 8)]
     pub inline_threshold: usize,
 
-    /// Virtual heap size limit (e.g., "32MB", "64MB") [default: 32MB]
-    #[arg(long, default_value = "32MB")]
-    pub heap_size: String,
+    /// Override dynamic heap size limit (e.g., "32MB", "64MB"); defaults to largest `.slxb` hint or 32MB
+    #[arg(long)]
+    pub heap_size: Option<String>,
 
     /// Maximum call stack depth limit [default: 1024]
     #[arg(long, default_value_t = 1024)]
@@ -1043,6 +1139,14 @@ pub struct RunArgs {
     /// Global Cranelift JIT mode override (`off`, `tiered`, `eager`); defaults to per-function binary metadata
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
+
+    /// Override guest `new Thread()` execution mode (`os`, `fiber`); defaults to `.slxb` preference or `os`
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub thread_mode: Option<String>,
+
+    /// Override host entry execution mode (`fiber` default, or `os` for testing/embedding)
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub entry_thread_mode: Option<String>,
 
     /// Fail immediately if any non-native Solix function fails JIT compilation (testing/diagnostics)
     #[arg(long)]
@@ -1718,6 +1822,14 @@ pub struct TestArgs {
     /// Global Cranelift JIT mode override (`off`, `tiered`, `eager`)
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
+
+    /// Override guest `new Thread()` execution mode (`os`, `fiber`); defaults to `.slxb` preference or `os`
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub thread_mode: Option<String>,
+
+    /// Override host entry execution mode (`fiber` default, or `os` for testing/embedding)
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub entry_thread_mode: Option<String>,
 }
 
 /// Arguments for `solix init`.

@@ -43,10 +43,10 @@ To eliminate additional ARC traffic on escaping stores, [`BytecodeOptimizerPhase
 ## References
 
 ### Uses / Redirects To
-- [Optimizer Index](README.md) — Indexes `escape_analysis.rs` as part of the post-emission optimization pipeline.
-- [Bytecode Peephole Optimizer (`bytecode_optimizer.rs`)](bytecode_optimizer.md) — Invokes `apply_scalar_replacement` and `apply_arc_elision` and performs `FLAG_MOVE` store fusion.
-- [Optimization Presets](../../project_config/optimization_presets.md) — Controls `bytecode_optimization` activation across optimization levels.
+- [Optimizer Index](README.md): Indexes `escape_analysis.rs` as part of the post-emission optimization pipeline.
+- [Bytecode Peephole Optimizer (`bytecode_optimizer.rs`)](bytecode_optimizer.md): Invokes `apply_scalar_replacement` and `apply_arc_elision` and performs `FLAG_MOVE` store fusion.
+- [Optimization Presets](../../project_config/optimization_presets.md): Controls `bytecode_optimization` activation across optimization levels.
 
 ### Used By / Referenced From
-- [Optimizer Index](README.md) — Links to `escape_analysis.md` from the optimization passes catalog.
-- [Bytecode Peephole Optimizer (`bytecode_optimizer.rs`)](bytecode_optimizer.md) — Calls `EscapeFunctionSummaries::from_functions`, `apply_scalar_replacement`, and `apply_arc_elision` at the start of `BytecodeOptimizerPhase`.
+- [Optimizer Index](README.md): Links to `escape_analysis.md` from the optimization passes catalog.
+- [Bytecode Peephole Optimizer (`bytecode_optimizer.rs`)](bytecode_optimizer.md): Calls `EscapeFunctionSummaries::from_functions`, `apply_scalar_replacement`, and `apply_arc_elision` at the start of `BytecodeOptimizerPhase`.

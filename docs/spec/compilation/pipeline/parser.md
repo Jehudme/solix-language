@@ -60,15 +60,15 @@ Inside `ParserState`, three mechanisms prevent cascading false-positive diagnost
 ## References
 
 ### Uses / Redirects To
-- [Pipeline Index](README.md) — Documents `ParserPhase` ordering and profile behavior.
-- [Lexer Phase](lexer.md) — Produces the `Token` streams consumed by `ParserPhase`.
-- [Dependency Resolution](dependency_resolution.md) — Handles `resolve_extern_import` calls triggered by `ParserPhase`.
-- [AST Visitor](ast_visitor.md) — Provides immutable traversal over the `ProgramAst` produced by `ParserPhase`.
-- [Statements Index](../../language/statements/README.md) — Specifies declaration and statement AST structures.
-- [Expressions Index](../../language/expressions/README.md) — Specifies expression AST structures and operator precedence.
-- [Attribute Annotations](../../language/attributes/README.md) — Documents `parse_attributes` and `AttributeAnnotation` (including optional generic `type_args` `<TypeArg, ...>`) / `AttributeArg` attachment across declarations, members, variants, parameters, and `{ ... }` block statements (`BlockStatement::attributes`).
-- [Parser Errors](../diagnostics/parser_errors.md) — Documents `E0101`–`E0200` syntax error diagnostics.
+- [Pipeline Index](README.md): Documents `ParserPhase` ordering and profile behavior.
+- [Lexer Phase](lexer.md): Produces the `Token` streams consumed by `ParserPhase`.
+- [Dependency Resolution](dependency_resolution.md): Handles `resolve_extern_import` calls triggered by `ParserPhase`.
+- [AST Visitor](ast_visitor.md): Provides immutable traversal over the `ProgramAst` produced by `ParserPhase`.
+- [Statements Index](../../language/statements/README.md): Specifies declaration and statement AST structures.
+- [Expressions Index](../../language/expressions/README.md): Specifies expression AST structures and operator precedence.
+- [Attribute Annotations](../../language/attributes/README.md): Documents `parse_attributes` and `AttributeAnnotation` (including optional generic `type_args` `<TypeArg, ...>`) / `AttributeArg` attachment across declarations, members, variants, parameters, and `{ ... }` block statements (`BlockStatement::attributes`).
+- [Parser Errors](../diagnostics/parser_errors.md): Documents `E0101`–`E0200` syntax error diagnostics.
 
 ### Used By / Referenced From
-- [Pipeline Index](README.md) — Lists `ParserPhase` as Phase 2 of the compilation pipeline.
-- [Binder Index](binder/README.md) — Consumes `context.ast` produced by `ParserPhase` for semantic analysis.
+- [Pipeline Index](README.md): Lists `ParserPhase` as Phase 2 of the compilation pipeline.
+- [Binder Index](binder/README.md): Consumes `context.ast` produced by `ParserPhase` for semantic analysis.

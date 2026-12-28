@@ -10,7 +10,7 @@
 
 ## Summary
 
-The `protected` modifier defines inheritance-scoped visibility for class fields, methods, and constructors, permitting access from within the declaring class and from any direct or transitive subclass declared with `extends`, while prohibiting access from unrelated classes or free functions. It bridges the gap between [`public`](public.md) API exposure and [`private`](private.md) isolation by allowing an extensible base class—particularly an [`abstract`](abstract.md) base class—to expose extension hooks, shared state, or base constructors to derived implementations without making those internals part of the general caller surface.
+The `protected` modifier defines inheritance-scoped visibility for class fields, methods, and constructors, permitting access from within the declaring class and from any direct or transitive subclass declared with `extends`, while prohibiting access from unrelated classes or free functions. It bridges the gap between [`public`](public.md) API exposure and [`private`](private.md) isolation by allowing an extensible base class, particularly an [`abstract`](abstract.md) base class, to expose extension hooks, shared state, or base constructors to derived implementations without making those internals part of the general caller surface.
 
 Across the compiler pipeline, `protected` participates in syntactic validation, inheritance hierarchy checks, member access verification, and library leak auditing. The lexer produces `TokenKind::KeywordProtected`, and `Parser::parse_modifiers` records `Modifier::Protected` exclusively on class fields, methods, and constructors. In Pass 2 of the [semantic binder](../../compilation/pipeline/binder/type_hierarchy.md), `protected` composes with `virtual`, `override`, `abstract`, `final`, `static`, `const`, `weak`, `inline`, `native`, and `extern`, while being rejected on interface methods (`E0275`). In Pass 3, `TypeCheckingVisitor` verifies every `MemberAccess` targeting a `protected` member using `is_subclass_or_same(current_class, owner_class)` and emits `E0209` (`ProtectedAccessViolation`) when invoked outside the inheritance hierarchy.
 
@@ -89,9 +89,9 @@ public class Main {
 }
 ```
 
-Here, `ValidationStep` legitimately chains to the `protected` base constructor via `: super(label_text)` and implements `protected abstract compute_weight()` via `protected override`, while `Main::main` interacts strictly through the `public` `execute_step()` interface. Conversely, calling or reading a `protected` member from an unrelated class—or placing `protected` on a top-level class or interface method—triggers compile-time errors:
+Here, `ValidationStep` legitimately chains to the `protected` base constructor via `: super(label_text)` and implements `protected abstract compute_weight()` via `protected override`, while `Main::main` interacts strictly through the `public` `execute_step()` interface. Conversely, calling or reading a `protected` member from an unrelated class, or placing `protected` on a top-level class or interface method, triggers compile-time errors:
 
-```solix
+```solix,compile_fail
 package demo.invalid_protected;
 
 public class BaseRecord {
@@ -121,19 +121,19 @@ In this counter-example, the parser rejects `protected class IllegalTopLevel` wi
 ## References
 
 ### Uses / Redirects To
-- [Modifiers Index](README.md) — Parent modifiers overview comparing visibility qualifiers across declaration kinds.
-- [Modifier `public`](public.md) — Unrestricted visibility modifier for caller-facing APIs.
-- [Modifier `private`](private.md) — Tighter encapsulation modifier forbidding even subclass access.
-- [Modifier `abstract`](abstract.md) — Frequently paired with `protected` on base constructors and template-method hooks.
-- [Modifier `virtual`](virtual.md) — Enables dynamic dispatch for `protected virtual` extension points.
-- [Modifier `override`](override.md) — Required on subclasses reimplementing `protected virtual` or `protected abstract` methods.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Details Pass 3 `is_subclass_or_same` access verification (`E0209`).
-- [Binder Visibility Audit](../../compilation/pipeline/binder/visibility_audit.md) — Explains why `protected` members of `public` classes are checked for `E0328` leaks.
-- [API Export Emitter](../../compilation/pipeline/emitter/api_export.md) — Documents how `protected` members appear in exported library headers.
-- [Binder Diagnostics](../../compilation/diagnostics/binder_errors.md) — Catalogs `E0209`, `E0275`, and `E0328`.
+- [Modifiers Index](README.md): Parent modifiers overview comparing visibility qualifiers across declaration kinds.
+- [Modifier `public`](public.md): Unrestricted visibility modifier for caller-facing APIs.
+- [Modifier `private`](private.md): Tighter encapsulation modifier forbidding even subclass access.
+- [Modifier `abstract`](abstract.md): Frequently paired with `protected` on base constructors and template-method hooks.
+- [Modifier `virtual`](virtual.md): Enables dynamic dispatch for `protected virtual` extension points.
+- [Modifier `override`](override.md): Required on subclasses reimplementing `protected virtual` or `protected abstract` methods.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Details Pass 3 `is_subclass_or_same` access verification (`E0209`).
+- [Binder Visibility Audit](../../compilation/pipeline/binder/visibility_audit.md): Explains why `protected` members of `public` classes are checked for `E0328` leaks.
+- [API Export Emitter](../../compilation/pipeline/emitter/api_export.md): Documents how `protected` members appear in exported library headers.
+- [Binder Diagnostics](../../compilation/diagnostics/binder_errors.md): Catalogs `E0209`, `E0275`, and `E0328`.
 
 ### Used By / Referenced From
-- [Modifiers Index](README.md) — Lists `protected` in the normative modifier matrix and navigation index.
-- [Field Declaration](../statements/declarations/field.md) — Documents `protected` fields shared with subclasses.
-- [Method & Function Declaration](../statements/declarations/method.md) — Documents `protected` template hooks and overrides.
-- [Constructor Declaration](../statements/declarations/constructor.md) — Documents `protected` constructors invoked via `: super(...)`.
+- [Modifiers Index](README.md): Lists `protected` in the normative modifier matrix and navigation index.
+- [Field Declaration](../statements/declarations/field.md): Documents `protected` fields shared with subclasses.
+- [Method & Function Declaration](../statements/declarations/method.md): Documents `protected` template hooks and overrides.
+- [Constructor Declaration](../statements/declarations/constructor.md): Documents `protected` constructors invoked via `: super(...)`.

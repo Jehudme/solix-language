@@ -36,8 +36,8 @@ pub fn code_lenses(workspace: &WorkspaceManager, snapshot: &AnalysisSnapshot) ->
         for span in &package_statement.path {
             let start_index = span.start as usize;
             let end_index = span.end as usize;
-            if end_index <= snapshot.source_text.len() {
-                segments.push(&snapshot.source_text[start_index..end_index]);
+            if let Some(segment) = snapshot.source_text.get(start_index..end_index) {
+                segments.push(segment);
             }
         }
         segments.join("::")

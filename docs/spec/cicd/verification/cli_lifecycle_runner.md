@@ -10,7 +10,7 @@
 
 ## Summary
 
-The CLI lifecycle test matrix provides hermetic, end-to-end verification of the `solix` toolchain binary across Linux, macOS, and Windows runners. Rather than testing individual subcommands in isolation against mocked state, [`test_cli_lifecycle_matrix.py`](../../../../scripts/tests/test_cli_lifecycle_matrix.py) executes a continuous 14-phase developer workflow in a fresh temporary directory—from scaffolding a new project and formatting source code through building, running on the VM, inspecting containers, exporting/installing/listing/uninstalling packages, generating offline documentation, cleaning caches, and checking daemon protocol entrypoints.
+The CLI lifecycle test matrix provides hermetic, end-to-end verification of the `solix` toolchain binary across Linux, macOS, and Windows runners. Rather than testing individual subcommands in isolation against mocked state, [`test_cli_lifecycle_matrix.py`](../../../../scripts/tests/test_cli_lifecycle_matrix.py) executes a continuous 14-phase developer workflow in a fresh temporary directory, from scaffolding a new project and formatting source code through building, running on the VM, inspecting containers, exporting/installing/listing/uninstalling packages, generating offline documentation, cleaning caches, and checking daemon protocol entrypoints.
 
 Complementing the full binary matrix, [`test_scaffold.py`](../../../../scripts/tests/test_scaffold.py) unit-tests `solix_scaffold.py` directly to guarantee that newly scaffolded projects resolve and pin the active bundled `solix` standard library version accurately, honor `--no-std` freestanding mode, and respect explicit dependency version overrides.
 
@@ -39,7 +39,7 @@ python3 -m unittest scripts/tests/test_scaffold.py -v
 | :--- | :--- | :--- |
 | `--solix-binary <path>` | Auto-resolved | Explicit path to the `solix` executable (`main()` exits `1` if missing; `unittest` skips via `SkipTest`). |
 | `--pure-solix-only` | `false` | Executes all 14 lifecycle phases while skipping Docker-backed `solix new native` plugin builds. |
-| Exit `0` / `1` | — | Exits `0` when all 14 phases and negative failure checks match expectations; exits `1` on first failing step. |
+| Exit `0` / `1` | - | Exits `0` when all 14 phases and negative failure checks match expectations; exits `1` on first failing step. |
 
 Each command invocation passes through `execute_step` (asserting exit code `0`) or `execute_step_expecting_failure` (asserting non-zero exit for negative checks such as `solix fmt --check` on unformatted code).
 
@@ -65,11 +65,11 @@ Phases 12 through 14 validate offline portal materialization, workspace hygiene,
 ## References
 
 ### Uses / Redirects To
-- [Verification Index](README.md) — Indexes all CI verification specifications and test runners.
-- [Toolchain Commands Index](../../toolchain/commands/README.md) — Normative reference for every `solix` CLI subcommand and flag exercised by the 14-phase matrix.
-- [CI Workflow](../workflows/ci.md) — Invokes `test_cli_lifecycle_matrix.py` across target platforms after building the toolchain binary.
+- [Verification Index](README.md): Indexes all CI verification specifications and test runners.
+- [Toolchain Commands Index](../../toolchain/commands/README.md): Normative reference for every `solix` CLI subcommand and flag exercised by the 14-phase matrix.
+- [CI Workflow](../workflows/ci.md): Invokes `test_cli_lifecycle_matrix.py` across target platforms after building the toolchain binary.
 
 ### Used By / Referenced From
-- [Verification Index](README.md) — Lists this specification as the normative reference for `test_cli_lifecycle_matrix.py` and `test_scaffold.py`.
-- [Governance & Docs Unit Tests (`test_governance_and_docs.py`)](governance_tests.md) — Asserts that `test_cli_lifecycle_matrix.py` is registered in CI and covers every active subcommand in `cli.rs`.
-- [CICD Architecture](../../../architecture/cicd.md) — Describes how the CLI lifecycle matrix validates end-to-end toolchain behavior.
+- [Verification Index](README.md): Lists this specification as the normative reference for `test_cli_lifecycle_matrix.py` and `test_scaffold.py`.
+- [Governance & Docs Unit Tests (`test_governance_and_docs.py`)](governance_tests.md): Asserts that `test_cli_lifecycle_matrix.py` is registered in CI and covers every active subcommand in `cli.rs`.
+- [CICD Architecture](../../../architecture/cicd.md): Describes how the CLI lifecycle matrix validates end-to-end toolchain behavior.

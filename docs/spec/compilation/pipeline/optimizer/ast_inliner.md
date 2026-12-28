@@ -27,7 +27,7 @@ Return-flow normalization enforces strict structural invariants for both void an
 
 ## Call-Site Expansion & Depth Guardrails
 
-During the second pass, `AstInlinerPhase` walks non-external top-level methods, class methods, and class constructors, invoking `transform_statement_list` with an initial inline depth of `0` and a monotonic `call_counter` used to hygienically rename inlined local variables. Within each scope, the pass also identifies eligible local lambda variables (`try_collect_local_lambda`) whose bodies fall within `inline_threshold` so direct lambda invocations can be expanded alongside named function and method calls.
+During the second pass, `AstInlinerPhase` walks non-external top-level methods, class methods, and class constructors, invoking `transform_statement_list` with an initial inline depth of `0` and a monotonic `call_counter` used to hygienically rename inlined local variables (collecting referenced identifiers across `Switch`, `Try`/`Catch`/`Finally`, `Throw`, `Assert`, `Exit`, and `Lambda` bodies via bounds-checked source slices). Within each scope, the pass also identifies eligible local lambda variables (`try_collect_local_lambda`) whose bodies fall within `inline_threshold` so direct lambda invocations can be expanded alongside named function and method calls.
 
 When an eligible call expression is encountered and `depth < MAX_INLINE_DEPTH` (`4`), arguments are bound to freshly generated local variables (preserving left-to-right evaluation order), the callee's statements are cloned with parameter references substituted, and any trailing `Statement::Return` expression is wired into the call-site expression result. Because expansion occurs prior to `EmitterPhase`, all newly synthesized statements inherit valid spans and semantic metadata without requiring bytecode-level register reallocation.
 
@@ -39,11 +39,11 @@ When an eligible call expression is encountered and `depth < MAX_INLINE_DEPTH` (
 ## References
 
 ### Uses / Redirects To
-- [Optimizer Index](README.md) — Places `AstInlinerPhase` as the pre-emission AST optimization stage.
-- [Optimization Presets](../../project_config/optimization_presets.md) — Defines `CompilationOptions::inline_threshold` across optimization levels `0..=3`.
-- [Bytecode Peephole Optimizer (`bytecode_optimizer.rs`)](bytecode_optimizer.md) — Documents post-emission leaf inlining and cleanup of AST-inlined code.
-- [ARC Escape Analysis (`escape_analysis.rs`)](escape_analysis.md) — Removes redundant `IncRef`/`DecRef` pairs introduced by local alias bindings during AST inlining.
+- [Optimizer Index](README.md): Places `AstInlinerPhase` as the pre-emission AST optimization stage.
+- [Optimization Presets](../../project_config/optimization_presets.md): Defines `CompilationOptions::inline_threshold` across optimization levels `0..=3`.
+- [Bytecode Peephole Optimizer (`bytecode_optimizer.rs`)](bytecode_optimizer.md): Documents post-emission leaf inlining and cleanup of AST-inlined code.
+- [ARC Escape Analysis (`escape_analysis.rs`)](escape_analysis.md): Removes redundant `IncRef`/`DecRef` pairs introduced by local alias bindings during AST inlining.
 
 ### Used By / Referenced From
-- [Optimizer Index](README.md) — Indexes `ast_inliner.rs` as the pre-emission AST inliner.
-- [Pipeline Index](../README.md) — Documents `AstInlinerPhase` execution prior to `EmitterPhase`.
+- [Optimizer Index](README.md): Indexes `ast_inliner.rs` as the pre-emission AST inliner.
+- [Pipeline Index](../README.md): Documents `AstInlinerPhase` execution prior to `EmitterPhase`.

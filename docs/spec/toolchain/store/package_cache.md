@@ -59,11 +59,11 @@ In addition to `FilesystemPackageCache` for primary `.slxb` binaries, `SlxpPacka
 ## References
 
 ### Uses / Redirects To
-- [Package Store Index](README.md) — Parent category overview for the local storage and caching subsystem.
-- [Local Package & Binary Store Layout](package_store.md) — Defines the package store and native cache directories consumed by `ClientModuleSolver`.
-- [Store & Registry SHA-256 Utilities](sha256_utils.md) — Provides `sha256_bytes`, `sha256_file`, and `format_hex_digest` used for discriminators and sidecar verification.
-- [Checksum Verification](../../compilation/dependency_system/checksum_verification.md) — Documents normative digest enforcement across dependency resolution and native loading.
+- [Package Store Index](README.md): Parent category overview for the local storage and caching subsystem.
+- [Local Package & Binary Store Layout](package_store.md): Defines the package store and native cache directories consumed by `ClientModuleSolver`.
+- [Store & Registry SHA-256 Utilities](sha256_utils.md): Provides `sha256_bytes`, `sha256_file`, and `format_hex_digest` used for discriminators and sidecar verification.
+- [Checksum Verification](../../compilation/dependency_system/checksum_verification.md): Documents normative digest enforcement across dependency resolution and native loading.
 
 ### Used By / Referenced From
-- [Package Store Index](README.md) — Indexes this specification as the contract for `~/.solix/cache/packages/`.
-- [Dependency Solver](../../compilation/dependency_system/solver.md) — Queries `PackageCache` implementations during `ClientModuleSolver` package loading.
+- [Package Store Index](README.md): Indexes this specification as the contract for `~/.solix/cache/packages/`.
+- [Dependency Solver](../../compilation/dependency_system/solver.md): Queries `PackageCache` implementations during `ClientModuleSolver` package loading.

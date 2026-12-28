@@ -300,14 +300,26 @@ pub(super) fn apply_bytecode_sroa(
             OpCode::SetField | OpCode::SetFieldI32 | OpCode::SetFieldF64 => {
                 let val = inst.dst() as usize;
                 let base = inst.src1() as usize;
-                let is_move = op == OpCode::SetField && (inst.flags() & 0x01) != 0;
-                let is_weak = op == OpCode::SetField && (inst.flags() & 0x02) != 0;
+                let flags = inst.flags();
+                let is_weak = op == OpCode::SetField
+                    && (flags & solix_common::bytecode::instruction::FLAG_WEAK) != 0;
+                let is_move = op == OpCode::SetField
+                    && (flags & solix_common::bytecode::instruction::FLAG_MOVE) != 0;
+                let field_tag = (flags >> 1) & 0x0F;
+                let is_ref_or_untagged_field =
+                    op == OpCode::SetField && (field_tag == 0 || field_tag == 12);
+                let is_ref_val =
+                    op == OpCode::SetField && function.reference_registers.contains(&(val as u16));
                 // Storing a candidate into another object field escapes it.
                 if val < MAX_SROA_REGS && candidates[val].is_some() {
                     escaped[val] = true;
                 }
                 if base < MAX_SROA_REGS
-                    && (is_move || is_weak || candidates[base].is_some_and(|info| info.is_tuple))
+                    && (is_move
+                        || is_weak
+                        || is_ref_val
+                        || is_ref_or_untagged_field
+                        || candidates[base].is_some_and(|info| info.is_tuple))
                 {
                     escaped[base] = true;
                 }
@@ -337,7 +349,13 @@ pub(super) fn apply_bytecode_sroa(
                 if base < MAX_SROA_REGS
                     && let Some(info) = candidates[base]
                 {
+                    let is_ref_store =
+                        (inst.flags() & solix_common::bytecode::instruction::FLAG_MOVE) != 0
+                            || function.reference_registers.contains(&(val_reg as u16))
+                            || ((inst.flags() >> 1) & 0x0F) == 12
+                            || ((inst.flags() >> 1) & 0x0F) == 0;
                     let idx_ok = info.is_tuple
+                        && !is_ref_store
                         && idx_reg < MAX_SROA_REGS
                         && const_i32[idx_reg].is_some_and(|idx_val| {
                             idx_val >= 0 && (idx_val as u16) < info.tuple_len
@@ -547,7 +565,9 @@ pub(super) fn apply_bytecode_sroa(
             let s_reg = next_free_reg as u16;
             next_free_reg += 1;
             field_to_reg.insert((base_reg, off), s_reg);
-            if op == OpCode::SetField && (inst.flags() & 0x01) != 0 {
+            if op == OpCode::SetField
+                && (inst.flags() & solix_common::bytecode::instruction::FLAG_MOVE) != 0
+            {
                 // Moved reference into scalarized field: keep ownership tracked.
                 ref_scalar_regs.push(s_reg);
             }

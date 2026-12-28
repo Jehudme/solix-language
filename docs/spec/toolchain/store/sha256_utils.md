@@ -15,7 +15,7 @@ The SHA-256 utility module provides self-contained, zero-dependency cryptographi
 The module exposes both a stateful incremental accumulator (`Sha256Hasher`) and ergonomic one-shot helpers (`sha256_bytes`, `sha256_hex`, `sha256_file`, and `format_hex_digest`). Because package archives and native shared libraries can span multiple megabytes, `sha256_file` streams file contents through a fixed 64 KiB (`65536`-byte) stack buffer rather than loading entire artifacts into heap memory, keeping memory overhead constant regardless of package size.
 
 > [!NOTE]
-> Downstream dependency-graph verification rules—including lockfile digest pinning and compiler diagnostic triggers on checksum mismatch—are specified in [Checksum Verification](../../compilation/dependency_system/checksum_verification.md).
+> Downstream dependency-graph verification rules, including lockfile digest pinning and compiler diagnostic triggers on checksum mismatch, are specified in [Checksum Verification](../../compilation/dependency_system/checksum_verification.md).
 
 ## FIPS 180-4 `Sha256Hasher` State Machine
 
@@ -42,11 +42,11 @@ To serve both binary-level integrity checks and JSON manifest serialization in [
 ## References
 
 ### Uses / Redirects To
-- [Package Store Index](README.md) — Parent category overview for the local storage and verification subsystem.
-- [Checksum Verification](../../compilation/dependency_system/checksum_verification.md) — Defines normative digest enforcement rules during dependency resolution and loading.
+- [Package Store Index](README.md): Parent category overview for the local storage and verification subsystem.
+- [Checksum Verification](../../compilation/dependency_system/checksum_verification.md): Defines normative digest enforcement rules during dependency resolution and loading.
 
 ### Used By / Referenced From
-- [Package Store Index](README.md) — Lists this specification as the cryptographic hashing foundation of the store subsystem.
-- [Local Package & Binary Store Layout](package_store.md) — Uses `sha256_file` to verify extracted native shared libraries in `ClientModuleSolver`.
-- [Extracted Archive & Native Build Caches](package_cache.md) — Uses `sha256_bytes`, `sha256_file`, and `format_hex_digest` for cache discriminators and `CachedPackageMeta` validation.
-- [Local Package Registry Index (`registry.json`)](registry.md) — Uses `sha256_file` and `sha256_hex` when backfilling unlisted store directories into `registry.json`.
+- [Package Store Index](README.md): Lists this specification as the cryptographic hashing foundation of the store subsystem.
+- [Local Package & Binary Store Layout](package_store.md): Uses `sha256_file` to verify extracted native shared libraries in `ClientModuleSolver`.
+- [Extracted Archive & Native Build Caches](package_cache.md): Uses `sha256_bytes`, `sha256_file`, and `format_hex_digest` for cache discriminators and `CachedPackageMeta` validation.
+- [Local Package Registry Index (`registry.json`)](registry.md): Uses `sha256_file` and `sha256_hex` when backfilling unlisted store directories into `registry.json`.

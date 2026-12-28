@@ -91,8 +91,8 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Primitives Index](README.md) — Shared integer literal grammar, lexical error codes, and universal scalar modifier/ARC rules.
-- [Static Type System](../types.md) — Numeric widening matrix, binary promotion priority, and assignability contracts.
-- [Cast Expression](../expressions/cast.md) — Explicit `cast(expr, int8)` two's complement truncation rules.
-- [Runtime Value Model](../../runtime/execution/value_model.md) — Register execution and packed scalar storage details.
-- [Runtime Traps](../../runtime/errors/runtime_traps.md) — `R0003` (`DivideByZero`), `R0006` (`InvalidCast`), and `R0026` (`InvalidOperand`).
+- [Primitives Index](README.md): Shared integer literal grammar, lexical error codes, and universal scalar modifier/ARC rules.
+- [Static Type System](../types.md): Numeric widening matrix, binary promotion priority, and assignability contracts.
+- [Cast Expression](../expressions/cast.md): Explicit `cast(expr, int8)` two's complement truncation rules.
+- [Runtime Value Model](../../runtime/execution/value_model.md): Register execution and packed scalar storage details.
+- [Runtime Traps](../../runtime/errors/runtime_traps.md): `R0003` (`DivideByZero`), `R0006` (`InvalidCast`), and `R0026` (`InvalidOperand`).

@@ -501,17 +501,28 @@ impl fmt::Display for DependencyRequirement {
         } else {
             ""
         };
+        let constraint_prefix = match self.constraint_kind {
+            VersionConstraintKind::Caret => "",
+            VersionConstraintKind::Tilde => "~",
+            VersionConstraintKind::Exact => "=",
+            VersionConstraintKind::GreaterOrEqual => ">=",
+            VersionConstraintKind::Any => "",
+        };
+        let version_display = if matches!(self.constraint_kind, VersionConstraintKind::Any) {
+            "*".to_string()
+        } else {
+            format!("{constraint_prefix}{}", self.version)
+        };
         if self.sha256.is_empty() {
             write!(
                 formatter,
-                "{}@{}{custom_profile_suffix}{visibility_suffix}",
-                base_name, self.version
+                "{base_name}@{version_display}{custom_profile_suffix}{visibility_suffix}"
             )
         } else {
             write!(
                 formatter,
-                "{}@{}{custom_profile_suffix}#{}{visibility_suffix}",
-                base_name, self.version, self.sha256
+                "{base_name}@{version_display}{custom_profile_suffix}#{}{visibility_suffix}",
+                self.sha256
             )
         }
     }
@@ -606,6 +617,37 @@ pub trait ModuleSolver: Send + Sync + fmt::Debug {
 
     /// Finds and loads the absolute highest installed version of `package_name`.
     fn resolve_latest(&self, package_name: &str) -> Result<SolvedPackage, SolverError>;
+
+    /// Resolves the highest installed version of `package_name` satisfying an explicit
+    /// [`VersionConstraintKind`] constraint (`*`, `^`, `~`, `=`, `>=`).
+    fn resolve_constraint(
+        &self,
+        package_name: &str,
+        required_version: PackageVersion,
+        constraint_kind: VersionConstraintKind,
+    ) -> Result<SolvedPackage, SolverError> {
+        match constraint_kind {
+            VersionConstraintKind::Any => self.resolve_latest(package_name),
+            VersionConstraintKind::Caret => self.resolve_compatible(package_name, required_version),
+            VersionConstraintKind::Tilde
+            | VersionConstraintKind::Exact
+            | VersionConstraintKind::GreaterOrEqual => {
+                let candidate = self.resolve_compatible(package_name, required_version)?;
+                if candidate
+                    .version
+                    .satisfies_constraint(&required_version, constraint_kind)
+                {
+                    Ok(candidate)
+                } else {
+                    Err(SolverError::NoCompatibleVersion {
+                        name: package_name.to_string(),
+                        required: required_version,
+                        available: vec![candidate.version],
+                    })
+                }
+            }
+        }
+    }
 
     /// Resolves a compatible package matching an explicit SHA-256 content digest when present.
     ///
@@ -719,6 +761,52 @@ impl ModuleSolver for InMemoryModuleSolver {
                 name: package_name.to_string(),
             })?;
         Ok(winning_entry.clone())
+    }
+
+    fn resolve_constraint(
+        &self,
+        package_name: &str,
+        required_version: PackageVersion,
+        constraint_kind: VersionConstraintKind,
+    ) -> Result<SolvedPackage, SolverError> {
+        if constraint_kind == VersionConstraintKind::Any {
+            return self.resolve_latest(package_name);
+        }
+        let package_entries =
+            self.packages
+                .get(package_name)
+                .ok_or_else(|| SolverError::PackageNotFound {
+                    name: package_name.to_string(),
+                })?;
+
+        let mut matching_entries: Vec<&SolvedPackage> = package_entries
+            .iter()
+            .filter(|candidate| {
+                candidate
+                    .version
+                    .satisfies_constraint(&required_version, constraint_kind)
+            })
+            .collect();
+
+        if matching_entries.is_empty() {
+            let available_versions: Vec<PackageVersion> =
+                package_entries.iter().map(|entry| entry.version).collect();
+            return Err(SolverError::NoCompatibleVersion {
+                name: package_name.to_string(),
+                required: required_version,
+                available: available_versions,
+            });
+        }
+
+        matching_entries.sort_by_key(|entry| entry.version);
+        let Some(winning_entry) = matching_entries.last() else {
+            return Err(SolverError::NoCompatibleVersion {
+                name: package_name.to_string(),
+                required: required_version,
+                available: Vec::new(),
+            });
+        };
+        Ok((*winning_entry).clone())
     }
 
     fn resolve_by_sha256(
@@ -1209,9 +1297,10 @@ impl ClientModuleSolver {
             }
 
             // 2. Cache miss: extract archive from scratch
-            let loaded_archive = crate::project::SlxpPackage::extract_and_load(
+            let loaded_archive = crate::project::SlxpPackage::extract_and_load_with_options(
                 &archive_candidate,
                 &extraction_target,
+                self.verify_checksums,
             )
             .map_err(|error| SolverError::ExtractionError {
                 reason: format!(
@@ -1290,11 +1379,15 @@ fn installed_profile_rank(directory: &Path) -> u8 {
         .or_else(|| directory.parent().and_then(Path::file_name))
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    if directory_name.contains("-release@") {
+    let name_before_at = directory_name
+        .split_once('@')
+        .map(|(prefix, _)| prefix)
+        .unwrap_or(&directory_name);
+    if name_before_at.ends_with("-release") {
         3
-    } else if directory_name.contains("-test@") {
+    } else if name_before_at.ends_with("-test") {
         1
-    } else if directory_name.contains("-debug@") {
+    } else if name_before_at.ends_with("-debug") {
         0
     } else {
         2
@@ -1415,12 +1508,16 @@ impl ClientModuleSolver {
     }
 
     fn find_container_in_dir(base_name: &str, winning_dir: &Path) -> Option<PathBuf> {
+        let exact_slxp = winning_dir.join(format!("{base_name}.slxp"));
+        if exact_slxp.is_file() {
+            return Some(exact_slxp);
+        }
         let exact_arc = winning_dir.join(format!("{base_name}.slxarc"));
-        if exact_arc.exists() {
+        if exact_arc.is_file() {
             return Some(exact_arc);
         }
         let exact_slxb = winning_dir.join(format!("{base_name}.slxb"));
-        if exact_slxb.exists() {
+        if exact_slxb.is_file() {
             return Some(exact_slxb);
         }
         if let Ok(entries) = fs::read_dir(winning_dir) {
@@ -1431,7 +1528,8 @@ impl ClientModuleSolver {
                         .extension()
                         .and_then(|ext| ext.to_str())
                         .is_some_and(|ext_str| {
-                            ext_str.eq_ignore_ascii_case("slxarc")
+                            ext_str.eq_ignore_ascii_case("slxp")
+                                || ext_str.eq_ignore_ascii_case("slxarc")
                                 || ext_str.eq_ignore_ascii_case("slxb")
                         })
                 {
@@ -1491,6 +1589,62 @@ impl ModuleSolver for ClientModuleSolver {
         let Some((winning_version, winning_dir)) = discovered_versions.last() else {
             return Err(SolverError::PackageNotFound {
                 name: package_name.to_string(),
+            });
+        };
+
+        self.load_package_from_dir(base_name, *winning_version, winning_dir)
+    }
+
+    fn resolve_constraint(
+        &self,
+        package_name: &str,
+        required_version: PackageVersion,
+        constraint_kind: VersionConstraintKind,
+    ) -> Result<SolvedPackage, SolverError> {
+        if constraint_kind == VersionConstraintKind::Any {
+            return self.resolve_latest(package_name);
+        }
+        let (base_name, req_profile) = if let Some(stripped) = package_name.strip_suffix("-debug") {
+            (stripped, Some("debug"))
+        } else if let Some(stripped) = package_name.strip_suffix("-release") {
+            (stripped, Some("release"))
+        } else if let Some(stripped) = package_name.strip_suffix("-test") {
+            (stripped, Some("test"))
+        } else {
+            (package_name, None)
+        };
+
+        let discovered_versions = self.scan_installed_versions(base_name, req_profile)?;
+        let mut matching_versions: Vec<(PackageVersion, PathBuf)> = discovered_versions
+            .iter()
+            .filter(|(version, _)| version.satisfies_constraint(&required_version, constraint_kind))
+            .cloned()
+            .collect();
+
+        if matching_versions.is_empty() {
+            let available_versions: Vec<PackageVersion> = discovered_versions
+                .into_iter()
+                .map(|(ver, _)| ver)
+                .collect();
+            return Err(SolverError::NoCompatibleVersion {
+                name: package_name.to_string(),
+                required: required_version,
+                available: available_versions,
+            });
+        }
+
+        matching_versions.sort_by(|(version_a, dir_a), (version_b, dir_b)| {
+            version_a
+                .cmp(version_b)
+                .then_with(|| installed_profile_rank(dir_a).cmp(&installed_profile_rank(dir_b)))
+                .then_with(|| dir_a.cmp(dir_b))
+        });
+
+        let Some((winning_version, winning_dir)) = matching_versions.last() else {
+            return Err(SolverError::NoCompatibleVersion {
+                name: package_name.to_string(),
+                required: required_version,
+                available: Vec::new(),
             });
         };
 

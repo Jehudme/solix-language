@@ -1,4 +1,4 @@
-# `solix update` — Dependency Refresh & Lockfile Sync
+# `solix update`
 
 | Field | Value |
 | :--- | :--- |
@@ -57,8 +57,8 @@ solix update . raylib --profile release
 ## References
 
 ### Uses / Redirects To
-- [`solix build`](build.md) — Verifies locked SHA-256 digests in `solix.lock` and auto-fetches missing `github:` dependencies.
-- [`solix install`](install.md) — Installs local archives, project directories, or `github:<owner>/<repo>[@<version>]` packages.
+- [`solix build`](build.md): Verifies locked SHA-256 digests in `solix.lock` and auto-fetches missing `github:` dependencies.
+- [`solix install`](install.md): Installs local archives, project directories, or `github:<owner>/<repo>[@<version>]` packages.
 
 ### Used By / Referenced From
-- [CLI Subcommands Reference Index](README.md) — Master index of all CLI subcommands.
+- [CLI Subcommands Reference Index](README.md): Master index of all CLI subcommands.

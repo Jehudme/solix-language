@@ -49,6 +49,10 @@ fn make_test_context(vm_pointer: *mut c_void) -> SolixVmContext {
         read_field_u64_by_offset: solix_vm_read_field_u64_by_offset,
         write_field_u64_by_offset: solix_vm_write_field_u64_by_offset,
         is_stop_requested: solix_runtime::native::ffi::solix_vm_is_stop_requested,
+        is_fiber_mode: solix_runtime::native::ffi::solix_vm_is_fiber_mode,
+        fiber_yield: solix_runtime::native::ffi::solix_vm_fiber_yield,
+        fiber_sleep_ms: solix_runtime::native::ffi::solix_vm_fiber_sleep_ms,
+        run_blocking: solix_runtime::native::ffi::solix_vm_run_blocking,
     }
 }
 
@@ -213,28 +217,28 @@ fn test_ffi_object_allocation_and_u64_fields() {
         "Object allocation must return non-zero address"
     );
 
-    // Write 64-bit field values at indices 0, 1, 2, 3
+    // Write 64-bit field values at explicit byte offsets 8, 16, 24, 32 (payload starts at +8)
     unsafe {
-        (context_wrapper.write_field_u64)(context_ptr, object_address, 0, 0x1122_3344_5566_7788);
-        (context_wrapper.write_field_u64)(context_ptr, object_address, 1, 0xAABB_CCDD_EEFF_0011);
-        (context_wrapper.write_field_u64)(context_ptr, object_address, 2, 1024);
-        (context_wrapper.write_field_u64)(context_ptr, object_address, 3, 2048);
+        (context_wrapper.write_field_u64)(context_ptr, object_address, 8, 0x1122_3344_5566_7788);
+        (context_wrapper.write_field_u64)(context_ptr, object_address, 16, 0xAABB_CCDD_EEFF_0011);
+        (context_wrapper.write_field_u64)(context_ptr, object_address, 24, 1024);
+        (context_wrapper.write_field_u64)(context_ptr, object_address, 32, 2048);
     }
 
     assert_eq!(
-        unsafe { (context_wrapper.read_field_u64)(context_ptr, object_address, 0) },
+        unsafe { (context_wrapper.read_field_u64)(context_ptr, object_address, 8) },
         0x1122_3344_5566_7788
     );
     assert_eq!(
-        unsafe { (context_wrapper.read_field_u64)(context_ptr, object_address, 1) },
+        unsafe { (context_wrapper.read_field_u64)(context_ptr, object_address, 16) },
         0xAABB_CCDD_EEFF_0011
     );
     assert_eq!(
-        unsafe { (context_wrapper.read_field_u64)(context_ptr, object_address, 2) },
+        unsafe { (context_wrapper.read_field_u64)(context_ptr, object_address, 24) },
         1024
     );
     assert_eq!(
-        unsafe { (context_wrapper.read_field_u64)(context_ptr, object_address, 3) },
+        unsafe { (context_wrapper.read_field_u64)(context_ptr, object_address, 32) },
         2048
     );
 }
@@ -423,7 +427,7 @@ fn test_ffi_allocators_checked_arithmetic_overflow_guards() {
     assert_eq!(overflow_chars, 0, "Overflowing char count must return null");
 
     let overflow_byte_array =
-        unsafe { solix_vm_alloc_byte_array(vm_pointer, std::ptr::null(), (u32::MAX / 8) + 10) };
+        unsafe { solix_vm_alloc_byte_array(vm_pointer, std::ptr::null(), overflow_count) };
     assert_eq!(
         overflow_byte_array, 0,
         "Overflowing byte count must return null"

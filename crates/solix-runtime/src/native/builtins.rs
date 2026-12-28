@@ -57,7 +57,11 @@ unsafe extern "C" fn unboxed_str_concat(
     let rhs_val = Value::from_raw_u64(rhs_bits);
     match builtin_str_concat(&mut vm, &[lhs_val, rhs_val]) {
         Ok(Value::Ref(addr)) => addr,
-        _ => 0,
+        Ok(_) => 0,
+        Err(err) => {
+            vm.pending_native_error = Some(err);
+            0
+        }
     }
 }
 
@@ -81,7 +85,11 @@ fn format_vm_value(vm: &VirtualMachine, val: &Value) -> String {
                     || header.tag == crate::memory::BlockTag::ObjectPod)
                     && let Ok(vtable_id) = vm.heap.read_u32(*addr)
                     && let Some(class_def) = vm.context.get_class_by_vtable_id(vtable_id)
-                    && class_def.symbol.ends_with("String")
+                    && (class_def.symbol == "String"
+                        || class_def.symbol == "solix::core::String"
+                        || class_def.symbol == "solix.core.String"
+                        || class_def.symbol == "std::core::String"
+                        || class_def.symbol == "std.core.String")
                     && let Ok(raw_field) = vm.heap.read_u64(*addr + 8)
                 {
                     let inner_val = Value::from_raw_u64(raw_field);
@@ -264,8 +272,8 @@ mod tests {
         let Value::Ref(out_addr) = res else {
             panic!("expected string ref, got {res:?}");
         };
-        let bytes = vm.heap.read_bytes(out_addr, 12).expect("read out");
-        assert_eq!(&bytes, b"FPS: 120true");
+        let bytes = vm.heap.read_bytes_vec(out_addr, 12).expect("read out");
+        assert_eq!(bytes.as_slice(), b"FPS: 120true");
         vm.release_reference(addr_a).expect("free a");
         vm.release_reference(addr_b).expect("free b");
         vm.release_reference(out_addr).expect("free out");

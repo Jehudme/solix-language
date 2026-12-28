@@ -52,11 +52,11 @@ When `light_ast_loader.rs::decode_body_ast` encounters a `PublicBodyAst` whose n
 ## References
 
 ### Uses / Redirects To
-- [Outputs Index](README.md) — Parent category overview indexing all compiler output specifications.
-- [`.slxb` Bytecode Container Format (`SLXB` v1.1)](slxb_format.md) — Specifies Section 6 (`ExportManifest`) and Section 7 (`exported_ast_bytes`) framing inside `.slxb` containers.
-- [Visibility Rules](../../compilation/project_config/visibility_rules.md) — Defines `public` vs `private` dependency visibility rules that govern `is_public_reexport` and type erasure.
+- [Outputs Index](README.md): Parent category overview indexing all compiler output specifications.
+- [`.slxb` Bytecode Container Format (`SLXB` v1.1)](slxb_format.md): Specifies Section 6 (`ExportManifest`) and Section 7 (`exported_ast_bytes`) framing inside `.slxb` containers.
+- [Visibility Rules](../../compilation/project_config/visibility_rules.md): Defines `public` vs `private` dependency visibility rules that govern `is_public_reexport` and type erasure.
 
 ### Used By / Referenced From
-- [Outputs Index](README.md) — Indexes this metadata specification alongside `.slxb` and `.slxasm`.
-- [API Export Phase](../pipeline/emitter/api_export.md) — Invokes `generate_public_api_ast` during the emitter phase to populate library exports.
-- [Toolchain Info Command](../../toolchain/commands/info.md) — Reads `PublicApiAst` (`resolve_public_api_ast().render_api_signature_summary()`) when inspecting library APIs via `solix info --api`.
+- [Outputs Index](README.md): Indexes this metadata specification alongside `.slxb` and `.slxasm`.
+- [API Export Phase](../pipeline/emitter/api_export.md): Invokes `generate_public_api_ast` during the emitter phase to populate library exports.
+- [Toolchain Info Command](../../toolchain/commands/info.md): Reads `PublicApiAst` (`resolve_public_api_ast().render_api_signature_summary()`) when inspecting library APIs via `solix info --api`.

@@ -142,20 +142,38 @@ impl JitSharedTable {
                                 &job.context,
                                 std::sync::Arc::clone(&job.shared),
                             ) else {
+                                let idx = job.func_id as usize;
+                                if let Some(osr_pc) = job.shared.osr_pcs.get(idx)
+                                    && job.osr_pc.is_some()
+                                {
+                                    osr_pc.store(u32::MAX, Ordering::Release);
+                                } else if let Some(state) = job.shared.states.get(idx) {
+                                    state.store(JitSharedTable::STATE_PENDING, Ordering::Release);
+                                }
                                 continue;
                             };
                             *guard = Some(Box::new(new_engine));
                         }
                         if let Some(engine) = guard.as_mut() {
                             if let Some(target_pc) = job.osr_pc {
-                                compiler::ensure_osr_compiled_with_context(
+                                if compiler::ensure_osr_compiled_with_context(
                                     &job.context,
                                     crate::options::JitMode::Tiered,
                                     false,
                                     engine,
                                     job.func_id,
                                     target_pc,
-                                );
+                                )
+                                .is_none()
+                                {
+                                    let idx = job.func_id as usize;
+                                    if let Some(osr_ptr) = job.shared.osr_ptrs.get(idx)
+                                        && osr_ptr.load(Ordering::Acquire) == 0
+                                        && let Some(osr_pc) = job.shared.osr_pcs.get(idx)
+                                    {
+                                        osr_pc.store(u32::MAX, Ordering::Release);
+                                    }
+                                }
                             } else {
                                 compiler::ensure_compiled_with_context(
                                     &job.context,
@@ -453,6 +471,7 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_trap_neg_shift: FuncId,
     pub rt_trap_stack_overflow: FuncId,
     pub rt_trap_type_mismatch: FuncId,
+    pub rt_drain_pending_native_error: FuncId,
     pub rt_values_equal: FuncId,
     pub rt_box_i64: FuncId,
     pub rt_get_tuple: FuncId,
@@ -666,6 +685,10 @@ impl JitEngine {
         builder.symbol(
             "solix_rt_trap_type_mismatch",
             rt_trap_type_mismatch as *const u8,
+        );
+        builder.symbol(
+            "solix_rt_drain_pending_native_error",
+            rt_drain_pending_native_error as *const u8,
         );
         builder.symbol("solix_rt_values_equal", rt_values_equal as *const u8);
         builder.symbol("solix_rt_box_i64", rt_box_i64 as *const u8);
@@ -1026,6 +1049,11 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
         rt_trap_type_mismatch: declare(
             "solix_rt_trap_type_mismatch",
             &[ptr_ty, types::I64, types::I32],
+            None,
+        )?,
+        rt_drain_pending_native_error: declare(
+            "solix_rt_drain_pending_native_error",
+            &[ptr_ty, types::I64],
             None,
         )?,
         rt_values_equal: declare(
@@ -1393,13 +1421,16 @@ pub(crate) fn try_invoke_jit(
                             len > 64 && len <= 4096
                         })
                     {
-                        let _ = vm.jit_shared.enqueue_bg_compile(BgCompileRequest {
+                        let enqueued = vm.jit_shared.enqueue_bg_compile(BgCompileRequest {
                             context: std::sync::Arc::clone(&vm.context),
                             shared: std::sync::Arc::clone(&vm.jit_shared),
                             engine: std::sync::Arc::clone(&vm.jit_engine),
                             func_id,
                             osr_pc: None,
                         });
+                        if !enqueued {
+                            shared_state.store(JitSharedTable::STATE_PENDING, Ordering::Release);
+                        }
                         return None;
                     }
                 }
@@ -1412,6 +1443,10 @@ pub(crate) fn try_invoke_jit(
                     if engine_guard.is_none() {
                         let Some(engine) = JitEngine::try_new(vm) else {
                             vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                            if let Some(shared_state) = vm.jit_shared.states.get(idx) {
+                                shared_state
+                                    .store(JitSharedTable::STATE_UNSUPPORTED, Ordering::Release);
+                            }
                             if vm.jit_strict {
                                 return Some(Err(jit_strict_trap(
                                     vm,
@@ -1426,6 +1461,10 @@ pub(crate) fn try_invoke_jit(
                     let engine = engine_guard.as_mut()?;
                     let Some(slot) = engine.slots.get_mut(idx) else {
                         vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                        if let Some(shared_state) = vm.jit_shared.states.get(idx) {
+                            shared_state
+                                .store(JitSharedTable::STATE_UNSUPPORTED, Ordering::Release);
+                        }
                         if vm.jit_strict {
                             return Some(Err(jit_strict_trap(vm, func_id, "missing JIT slot")));
                         }
@@ -1654,7 +1693,18 @@ pub(crate) fn try_osr_enter_or_schedule(
             reg_words[reg_idx] = bits;
         }
         // Transfer reference ownership from the interpreter frame into JIT OSR execution.
+        let skipped_regs: Vec<usize> = reg_types
+            .iter()
+            .enumerate()
+            .filter_map(|(reg_idx, &ty_code)| (ty_code >= 5).then_some(reg_idx))
+            .collect();
         for reg_idx in 0..num_regs {
+            if skipped_regs.contains(&reg_idx)
+                && let Value::Ref(addr) = vm.register_stack[reg_base + reg_idx]
+                && addr > 0
+            {
+                let _ = vm.release_reference(addr);
+            }
             vm.register_stack[reg_base + reg_idx] = Value::Null;
         }
 
@@ -1700,13 +1750,16 @@ pub(crate) fn try_osr_enter_or_schedule(
             )
             .is_ok()
         {
-            let _ = vm.jit_shared.enqueue_bg_compile(BgCompileRequest {
+            let enqueued = vm.jit_shared.enqueue_bg_compile(BgCompileRequest {
                 context: std::sync::Arc::clone(&vm.context),
                 shared: std::sync::Arc::clone(&vm.jit_shared),
                 engine: std::sync::Arc::clone(&vm.jit_engine),
                 func_id,
                 osr_pc: Some(target_pc),
             });
+            if !enqueued {
+                vm.jit_shared.osr_pcs[idx].store(u32::MAX, Ordering::Release);
+            }
         }
     }
     None
@@ -1919,7 +1972,11 @@ fn decode_jit_arg(
     arg_types_mask: u64,
     bool_args_mask: u32,
 ) -> Value {
-    let reg_ty = RegType::from_code((arg_types_mask >> (arg_idx * 3)) as u32);
+    let reg_ty = if arg_idx < MAX_JIT_CALL_ARGS {
+        RegType::from_code((arg_types_mask >> (arg_idx * 3)) as u32)
+    } else {
+        RegType::Boxed
+    };
     if reg_ty == RegType::I32
         && arg_idx < MAX_JIT_CALL_ARGS
         && (bool_args_mask & (1u32 << arg_idx)) != 0
@@ -1988,8 +2045,19 @@ unsafe fn finish_jit_slow_return(
     let ret_val = vm.last_return_value;
     vm.register_stack.truncate(arg_start);
     if let Err(trap) = unsafe { write_jit_return_value(ctx, vm, ret_val, out_ptr, ret_type_code) } {
+        if let Value::Ref(addr) = ret_val
+            && addr > 0
+        {
+            let _ = vm.release_reference(addr);
+        }
         ctx.set_trap(trap);
         return 1;
+    }
+    if (ret_type_code & 0xF) >= 5
+        && let Value::Ref(addr) = ret_val
+        && addr > 0
+    {
+        let _ = vm.release_reference(addr);
     }
     0
 }
@@ -2031,6 +2099,11 @@ unsafe fn invoke_native_callback_from_jit(
     match invoke_res {
         Ok(ret_val) => {
             if vm.halted {
+                if let Value::Ref(addr) = ret_val
+                    && addr > 0
+                {
+                    let _ = vm.release_reference(addr);
+                }
                 ctx.refresh_heap(vm);
                 ctx.has_trap = 1;
                 ctx.pending_trap = None;
@@ -2040,8 +2113,19 @@ unsafe fn invoke_native_callback_from_jit(
             if let Err(trap) =
                 unsafe { write_jit_return_value(ctx, vm, ret_val, out_ptr, ret_type_code) }
             {
+                if let Value::Ref(addr) = ret_val
+                    && addr > 0
+                {
+                    let _ = vm.release_reference(addr);
+                }
                 ctx.set_trap(trap);
                 return 1;
+            }
+            if (ret_type_code & 0xF) >= 5
+                && let Value::Ref(addr) = ret_val
+                && addr > 0
+            {
+                let _ = vm.release_reference(addr);
             }
             0
         }
@@ -2259,11 +2343,14 @@ fn sig_matches_caller(
     }
     if expected_ret_code < 5 {
         let caller_ret = RegType::from_code(expected_ret_code);
-        if let Some(callee_ret) = sig.return_type
-            && callee_ret != caller_ret
-        {
-            return false;
+        match sig.return_type {
+            Some(callee_ret) if callee_ret != caller_ret => return false,
+            None if caller_ret == RegType::Boxed => return false,
+            _ => {}
         }
+    } else if matches!(sig.return_type, Some(RegType::Ref | RegType::Boxed)) {
+        // Force slow path so `finish_jit_slow_return` releases unused owned Ref/Boxed returns.
+        return false;
     }
     true
 }
@@ -2601,6 +2688,29 @@ unsafe extern "C" fn rt_trap_type_mismatch(
     ctx.set_trap(VmTrap::type_mismatch(expected, &val));
 }
 
+unsafe extern "C" fn rt_drain_pending_native_error(ctx_ptr: *mut JitContext, boxed_ret: u64) {
+    if ctx_ptr.is_null() {
+        return;
+    }
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    let pending_err = vm.pending_native_error.take();
+    if pending_err.is_some() || ctx.has_trap != 0 {
+        if let Value::Ref(addr) = Value::from_raw_u64(boxed_ret)
+            && addr > 0
+        {
+            let _ = vm.release_reference(addr);
+        }
+        if let Some(err) = pending_err {
+            ctx.sync_to_vm(vm);
+            ctx.set_trap(VmTrap::from_error(err));
+        }
+    }
+    // Always refresh TLAB / bump_cursor after a native call taking SolixVmContext,
+    // since it may have allocated on the heap or triggered cycle collection.
+    ctx.refresh_heap(vm);
+}
+
 unsafe extern "C" fn rt_values_equal(lhs_bits: u64, rhs_bits: u64) -> u32 {
     let lhs = Value::from_raw_u64(lhs_bits);
     let rhs = Value::from_raw_u64(rhs_bits);
@@ -2721,12 +2831,29 @@ unsafe extern "C" fn rt_unpack_captures(
         ctx.set_trap(VmTrap::null_reference());
         return 1;
     };
+    let Ok(header) = vm.heap.read_header(closure_addr) else {
+        ctx.set_trap(VmTrap::null_reference());
+        return 1;
+    };
+    if header.tag != crate::memory::BlockTag::Closure {
+        ctx.set_trap(VmTrap::type_mismatch("closure", &Value::Ref(closure_addr)));
+        return 1;
+    }
+    let max_caps = (header.size.saturating_sub(8)) as usize / 16;
+    if cap_count as usize > max_caps {
+        ctx.set_trap(VmTrap::index_out_of_bounds(cap_count as i64, max_caps));
+        return 1;
+    }
     for idx in 0..cap_count as usize {
         let cell_addr = closure_addr + 8 + (idx * 16) as u32;
         let tag_raw = vm.heap.read_u64(cell_addr).unwrap_or(0);
         let payload_raw = vm.heap.read_u64(cell_addr + 8).unwrap_or(0);
         let cap_val = Value::from_tagged_parts(tag_raw, payload_raw);
-        let reg_ty = RegType::from_code((cap_types_mask >> (idx * 3)) as u32);
+        let reg_ty = if idx < 21 {
+            RegType::from_code((cap_types_mask >> (idx * 3)) as u32)
+        } else {
+            RegType::Boxed
+        };
         let bits = match value_to_jit_bits(cap_val, reg_ty) {
             Ok(bits) => bits,
             Err(trap) => {
@@ -2958,14 +3085,27 @@ unsafe extern "C" fn rt_safepoint_poll(ctx_ptr: *mut JitContext, is_entry: u8) -
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
     ctx.sync_to_vm(vm);
+    let mut flags = vm
+        .thread_handle
+        .safepoint_flags
+        .load(std::sync::atomic::Ordering::Acquire);
     if is_entry != 0 {
-        let flags = vm
-            .thread_handle
-            .safepoint_flags
-            .load(std::sync::atomic::Ordering::Acquire);
         if (flags & crate::vm::thread::BIT_STW_PAUSE) != 0 {
             vm.thread_manager
                 .wait_if_stw_paused_for(Some(&vm.thread_handle));
+            flags = vm
+                .thread_handle
+                .safepoint_flags
+                .load(std::sync::atomic::Ordering::Acquire);
+        }
+        if (flags & crate::vm::thread::BIT_COOPERATIVE_YIELD) != 0
+            && vm.active_destructors.is_empty()
+        {
+            crate::vm::fiber::maybe_preempt_on_safepoint();
+            flags = vm
+                .thread_handle
+                .safepoint_flags
+                .load(std::sync::atomic::Ordering::Acquire);
         }
         let global_abort = vm
             .thread_manager
@@ -3242,8 +3382,12 @@ unsafe extern "C" fn rt_pack_closure(
         let cell_addr = payload_addr + 8 + (index * 16) as u32;
         // SAFETY: `caps_ptr` points to `count` `u64` raw JIT register words on caller stack.
         let raw_word = unsafe { *caps_ptr.add(index) };
-        let reg_ty = RegType::from_code((cap_types_mask >> (index * 3)) as u32);
-        let is_bool = (cap_types_mask & (1u64 << (48 + index))) != 0;
+        let reg_ty = if index < 16 {
+            RegType::from_code((cap_types_mask >> (index * 3)) as u32)
+        } else {
+            RegType::Boxed
+        };
+        let is_bool = index < 16 && (cap_types_mask & (1u64 << (48 + index))) != 0;
         let cap_val = if reg_ty == RegType::Ref && raw_word == 0 {
             Value::Null
         } else if reg_ty == RegType::I32 && is_bool {
@@ -3290,6 +3434,15 @@ unsafe extern "C" fn rt_call_callable_slow(
     let (global_func_id, cap_count) = if (callee_ref & JIT_FNPTR_BIT) != 0 {
         (callee_ref & !JIT_FNPTR_BIT, 0)
     } else {
+        let Ok(header) = vm.heap.read_header(callee_ref) else {
+            ctx.set_trap(VmTrap::null_reference());
+            return 1;
+        };
+        if header.tag != crate::memory::BlockTag::Closure {
+            ctx.set_trap(VmTrap::type_mismatch("closure", &Value::Ref(callee_ref)));
+            return 1;
+        }
+        let max_caps = (header.size.saturating_sub(8)) / 16;
         let id = match vm.heap.read_u32(callee_ref) {
             Ok(id) => id,
             Err(err) => {
@@ -3297,7 +3450,7 @@ unsafe extern "C" fn rt_call_callable_slow(
                 return 1;
             }
         };
-        let caps = vm.heap.read_u32(callee_ref + 4).unwrap_or(0);
+        let caps = vm.heap.read_u32(callee_ref + 4).unwrap_or(0).min(max_caps);
         (id, caps)
     };
     let count = arg_count as usize;

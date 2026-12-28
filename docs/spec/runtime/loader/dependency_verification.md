@@ -28,7 +28,7 @@ For each popped `(requirement, requester_name)` pair, the resolver normalizes `r
 - **Pinned Hash Present:** The resolver probes `loaded_by_hash` for `(req_pkg, requirement.sha256)`. If found, it verifies `existing_version.is_compatible_with(&requirement.version)` and rejects version mismatches with `RuntimeError::DependencyError` (`R0023`). If not found and `verify_checksums` is `false`, it falls back to `loaded_by_name` for any SemVer-compatible unit.
 - **No Pinned Hash:** The resolver checks `loaded_by_name` for any loaded unit whose `PackageVersion` satisfies `requirement.version`. If a unit of the same package is loaded with an incompatible version, it immediately raises `R0023`.
 
-When no already-loaded binary satisfies the requirement, the loader requires `options.solver` to be configured; otherwise it fails with `R0023` (distinguishing checksum mismatches on already-loaded compatible versions from missing solvers). If a solver is present, it queries `solver.resolve_by_sha256(&lookup_name, requirement.version, &requirement.sha256)` where `lookup_name` appends `-{profile}` if `requirement.profile` is set. The returned `SolvedPackage` must pass both SemVer compatibility and—when `verify_checksums` is `true` and `requirement.sha256` is non-empty—exact SHA-256 equality (`R0023`). Both `solved_package.program` and all `solved_package.secondary_programs` are indexed, their transitive dependencies are pushed onto `work_queue`, and any bundled `native_libraries` paths are appended to `options.native_libraries` without duplicates.
+When no already-loaded binary satisfies the requirement, the loader requires `options.solver` to be configured; otherwise it fails with `R0023` (distinguishing checksum mismatches on already-loaded compatible versions from missing solvers). If a solver is present, it queries `solver.resolve_by_sha256(&lookup_name, requirement.version, &requirement.sha256)` where `lookup_name` appends `-{profile}` if `requirement.profile` is set. The returned `SolvedPackage` must pass both SemVer compatibility and, when `verify_checksums` is `true` and `requirement.sha256` is non-empty, exact SHA-256 equality (`R0023`). Both `solved_package.program` and all `solved_package.secondary_programs` are indexed, their transitive dependencies are pushed onto `work_queue`, and any bundled `native_libraries` paths are appended to `options.native_libraries` without duplicates.
 
 ## Content-Addressed Symbol Aliasing & `--no-verify`
 
@@ -50,12 +50,12 @@ For every retained library, if `options.verify_checksums` is `true`, the loader 
 ## References
 
 ### Uses / Redirects To
-- [Loader Index](README.md) — Places dependency and native verification as Stage 2 of the runtime loader pipeline.
-- [Binary Container Loader](binary_loader.md) — Computes single-pass `content_sha256` during `.slxb` deserialization and consumes `accepted_hash16_prefixes` during symbol registration.
-- [Checksum Verification](../../compilation/dependency_system/checksum_verification.md) — Specifies how the compiler records dependency hashes and `native_library_checksums` in `ExportManifest`.
-- [Dependency Solver](../../compilation/dependency_system/solver.md) — Specifies `PackageVersion` SemVer matching and `resolve_by_sha256` store resolution.
-- [Runtime Traps](../errors/runtime_traps.md) — Documents `R0023` (`DependencyError`) and `R0025` (`NativeLibraryChecksumMismatch`).
+- [Loader Index](README.md): Places dependency and native verification as Stage 2 of the runtime loader pipeline.
+- [Binary Container Loader](binary_loader.md): Computes single-pass `content_sha256` during `.slxb` deserialization and consumes `accepted_hash16_prefixes` during symbol registration.
+- [Checksum Verification](../../compilation/dependency_system/checksum_verification.md): Specifies how the compiler records dependency hashes and `native_library_checksums` in `ExportManifest`.
+- [Dependency Solver](../../compilation/dependency_system/solver.md): Specifies `PackageVersion` SemVer matching and `resolve_by_sha256` store resolution.
+- [Runtime Traps](../errors/runtime_traps.md): Documents `R0023` (`DependencyError`) and `R0025` (`NativeLibraryChecksumMismatch`).
 
 ### Used By / Referenced From
-- [Loader Index](README.md) — Indexes this specification as Stage 2 of the loader pipeline.
-- [Runtime Options](../embedding/runtime_options.md) — Documents `verify_checksums`, `solver`, and `native_libraries` fields on `RuntimeOptions`.
+- [Loader Index](README.md): Indexes this specification as Stage 2 of the loader pipeline.
+- [Runtime Options](../embedding/runtime_options.md): Documents `verify_checksums`, `solver`, and `native_libraries` fields on `RuntimeOptions`.

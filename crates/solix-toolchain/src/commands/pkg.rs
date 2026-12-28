@@ -29,19 +29,30 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Validates that a package, profile, or version identifier is a safe single path segment.
-fn validate_safe_store_segment(value: &str, kind: &str) -> Result<()> {
+pub(crate) fn validate_safe_store_segment(value: &str, kind: &str) -> Result<()> {
     let trimmed = value.trim();
     if trimmed.is_empty()
         || trimmed == "."
         || trimmed == ".."
         || trimmed.contains('/')
         || trimmed.contains('\\')
+        || trimmed.contains(':')
         || trimmed.contains("..")
         || trimmed.contains('\0')
         || Path::new(trimmed).is_absolute()
     {
         bail!(
             "Invalid {kind} identifier '{value}': path separators and traversal segments are forbidden."
+        );
+    }
+    if kind == "package"
+        && matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "packages" | "docs" | "wiki" | "native" | "registry"
+        )
+    {
+        bail!(
+            "Invalid package identifier '{value}': name conflicts with a reserved store directory."
         );
     }
     Ok(())
@@ -494,6 +505,10 @@ pub fn execute_install_package(args: InstallPackageArgs) -> Result<()> {
             no_embed_ast: false,
             strip_dead_code: false,
             no_strip_dead_code: false,
+            docs: false,
+            no_docs: false,
+            thread_mode: None,
+            heap_size: None,
             disasm: false,
             log_level: None,
             log_file: None,
@@ -575,6 +590,7 @@ pub fn execute_install_binaries(args: InstallBinariesArgs) -> Result<()> {
             .unwrap_or("binary")
             .to_string()
     };
+    validate_safe_store_segment(&binary_name, "binary name")?;
 
     let bin_store_dir = resolve_bin_store_dir(args.pkg_dir.as_deref());
     fs::create_dir_all(&bin_store_dir).with_context(|| {
@@ -714,6 +730,10 @@ pub fn execute_install(args: InstallArgs) -> Result<()> {
             no_embed_ast: false,
             strip_dead_code: false,
             no_strip_dead_code: false,
+            docs: false,
+            no_docs: false,
+            thread_mode: None,
+            heap_size: None,
             disasm: false,
             log_level: None,
             log_file: None,
@@ -851,6 +871,12 @@ pub fn execute_uninstall_package(args: UninstallPackageArgs) -> Result<()> {
 
     let (package_name, profile_filter, spec_version_part) = parse_package_spec(specification);
     validate_safe_store_segment(&package_name, "package")?;
+    if package_name.eq_ignore_ascii_case("cache")
+        || package_name.eq_ignore_ascii_case("bin")
+        || package_name.starts_with('.')
+    {
+        anyhow::bail!("Cannot uninstall reserved store directory '{package_name}'");
+    }
     if let Some(ref prof) = profile_filter {
         validate_safe_store_segment(prof, "profile")?;
     }
@@ -859,13 +885,6 @@ pub fn execute_uninstall_package(args: UninstallPackageArgs) -> Result<()> {
     }
     let version_target_ref = spec_version_part.as_deref();
     let profile_target_ref = profile_filter.as_deref();
-
-    let removed_records = registry.unregister_matching(
-        &package_name,
-        version_target_ref,
-        profile_target_ref,
-        Some("package"),
-    )?;
 
     let mut any_folder_removed = false;
     if store_directory.exists()
@@ -894,29 +913,58 @@ pub fn execute_uninstall_package(args: UninstallPackageArgs) -> Result<()> {
                     })
                 });
                 if is_archive_folder {
-                    let _ = fs::remove_dir_all(&entry_path);
+                    fs::remove_dir_all(&entry_path).with_context(|| {
+                        format!(
+                            "Failed to remove package directory '{}'",
+                            entry_path.display()
+                        )
+                    })?;
                     any_folder_removed = true;
                 }
             }
         }
     }
 
+    let removed_records = registry.unregister_matching(
+        &package_name,
+        version_target_ref,
+        profile_target_ref,
+        Some("package"),
+    )?;
+
     let legacy_package_folder = store_directory.join(&package_name);
     if legacy_package_folder.exists() {
         if let Some(version_target) = version_target_ref {
             let legacy_version_folder = legacy_package_folder.join(version_target);
             if legacy_version_folder.exists() {
-                let _ = fs::remove_dir_all(&legacy_version_folder);
+                fs::remove_dir_all(&legacy_version_folder).with_context(|| {
+                    format!(
+                        "Failed to remove legacy package directory '{}'",
+                        legacy_version_folder.display()
+                    )
+                })?;
                 any_folder_removed = true;
             }
         } else {
-            let _ = fs::remove_dir_all(&legacy_package_folder);
+            fs::remove_dir_all(&legacy_package_folder).with_context(|| {
+                format!(
+                    "Failed to remove legacy package directory '{}'",
+                    legacy_package_folder.display()
+                )
+            })?;
             any_folder_removed = true;
         }
         if let Ok(mut remaining) = fs::read_dir(&legacy_package_folder)
             && remaining.next().is_none()
+            && let Err(err) = fs::remove_dir(&legacy_package_folder)
+            && err.kind() != std::io::ErrorKind::NotFound
         {
-            let _ = fs::remove_dir(&legacy_package_folder);
+            return Err(err).with_context(|| {
+                format!(
+                    "Failed to remove empty legacy package directory '{}'",
+                    legacy_package_folder.display()
+                )
+            });
         }
     }
 
@@ -932,7 +980,12 @@ pub fn execute_uninstall_package(args: UninstallPackageArgs) -> Result<()> {
                 profile_target_ref,
             );
             if should_remove {
-                let _ = fs::remove_dir_all(entry_result.path());
+                fs::remove_dir_all(entry_result.path()).with_context(|| {
+                    format!(
+                        "Failed to remove native cache directory '{}'",
+                        entry_result.path().display()
+                    )
+                })?;
             }
         }
     }
@@ -974,7 +1027,8 @@ pub fn execute_uninstall_binaries(args: UninstallBinariesArgs) -> Result<()> {
     let binary_file = bin_store_dir.join(format!("{binary_name}.slxb"));
     let mut file_removed = false;
     if binary_file.exists() {
-        let _ = fs::remove_file(&binary_file);
+        fs::remove_file(&binary_file)
+            .with_context(|| format!("Failed to remove binary '{}'", binary_file.display()))?;
         file_removed = true;
     }
 
@@ -1015,6 +1069,12 @@ pub fn execute_uninstall(args: UninstallArgs) -> Result<()> {
 
     let (package_name, profile_filter, spec_version_part) = parse_package_spec(specification);
     validate_safe_store_segment(&package_name, "package")?;
+    if package_name.eq_ignore_ascii_case("cache")
+        || package_name.eq_ignore_ascii_case("bin")
+        || package_name.starts_with('.')
+    {
+        anyhow::bail!("Cannot uninstall reserved store directory '{package_name}'");
+    }
     if let Some(ref prof) = profile_filter {
         validate_safe_store_segment(prof, "profile")?;
     }
@@ -1023,9 +1083,6 @@ pub fn execute_uninstall(args: UninstallArgs) -> Result<()> {
     }
     let version_target_ref = spec_version_part.as_deref();
     let profile_target_ref = profile_filter.as_deref();
-
-    let removed_records =
-        registry.unregister(&package_name, version_target_ref, profile_target_ref)?;
 
     let mut any_folder_removed = false;
     if store_directory.exists()
@@ -1054,12 +1111,20 @@ pub fn execute_uninstall(args: UninstallArgs) -> Result<()> {
                     })
                 });
                 if is_archive_folder {
-                    let _ = fs::remove_dir_all(&entry_path);
+                    fs::remove_dir_all(&entry_path).with_context(|| {
+                        format!(
+                            "Failed to remove installed package directory '{}'",
+                            entry_path.display()
+                        )
+                    })?;
                     any_folder_removed = true;
                 }
             }
         }
     }
+
+    let removed_records =
+        registry.unregister(&package_name, version_target_ref, profile_target_ref)?;
 
     // Also check legacy nested structure: store_directory/<name>/<version>
     let legacy_package_folder = store_directory.join(&package_name);
@@ -1067,17 +1132,34 @@ pub fn execute_uninstall(args: UninstallArgs) -> Result<()> {
         if let Some(version_target) = version_target_ref {
             let legacy_version_folder = legacy_package_folder.join(version_target);
             if legacy_version_folder.exists() {
-                let _ = fs::remove_dir_all(&legacy_version_folder);
+                fs::remove_dir_all(&legacy_version_folder).with_context(|| {
+                    format!(
+                        "Failed to remove legacy package directory '{}'",
+                        legacy_version_folder.display()
+                    )
+                })?;
                 any_folder_removed = true;
             }
         } else {
-            let _ = fs::remove_dir_all(&legacy_package_folder);
+            fs::remove_dir_all(&legacy_package_folder).with_context(|| {
+                format!(
+                    "Failed to remove legacy package directory '{}'",
+                    legacy_package_folder.display()
+                )
+            })?;
             any_folder_removed = true;
         }
         if let Ok(mut remaining) = fs::read_dir(&legacy_package_folder)
             && remaining.next().is_none()
+            && let Err(err) = fs::remove_dir(&legacy_package_folder)
+            && err.kind() != std::io::ErrorKind::NotFound
         {
-            let _ = fs::remove_dir(&legacy_package_folder);
+            return Err(err).with_context(|| {
+                format!(
+                    "Failed to remove empty legacy package directory '{}'",
+                    legacy_package_folder.display()
+                )
+            });
         }
     }
 
@@ -1094,7 +1176,12 @@ pub fn execute_uninstall(args: UninstallArgs) -> Result<()> {
                 profile_target_ref,
             );
             if should_remove {
-                let _ = fs::remove_dir_all(entry_result.path());
+                fs::remove_dir_all(entry_result.path()).with_context(|| {
+                    format!(
+                        "Failed to remove native cache directory '{}'",
+                        entry_result.path().display()
+                    )
+                })?;
             }
         }
     }
@@ -1410,6 +1497,10 @@ pub fn execute_update(args: UpdateArgs) -> Result<()> {
                 no_embed_ast: false,
                 strip_dead_code: false,
                 no_strip_dead_code: false,
+                docs: false,
+                no_docs: false,
+                thread_mode: None,
+                heap_size: None,
                 disasm: false,
                 log_level: None,
                 log_file: None,
@@ -1452,7 +1543,7 @@ pub fn execute_update(args: UpdateArgs) -> Result<()> {
             let req =
                 DependencyRequirement::parse(&spec_str).map_err(|err| anyhow::anyhow!("{err}"))?;
             let solved = solver
-                .resolve_compatible(&req.name, req.version)
+                .resolve_constraint(&req.name, req.version, req.constraint_kind)
                 .map_err(|err| anyhow::anyhow!("{err}"))?;
             let lookup_name = if dep_spec.profile.is_empty() {
                 dep_name.clone()

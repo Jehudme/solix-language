@@ -1,4 +1,4 @@
-# `solix test` — Project Test Suite Execution
+# `solix test`
 
 | Field | Value |
 | :--- | :--- |
@@ -33,6 +33,8 @@ Positional arguments:
 | `--pkg-dir` | `<DIR>` | `~/.solix/packages` | Override the local package store root directory for dependency resolution. |
 | `--no-verify` (`--ignore-checksum`) | flag | `false` | Bypass cryptographic SHA-256 checksum verification for dependencies and native libraries. |
 | `--jit` | `<off\|tiered\|eager>` | Profile metadata | Global Cranelift JIT mode override applied to both the build and each test VM instance. |
+| `--thread-mode` | `<os\|fiber>` | `.slxb` header (`os`) | Override guest `new Thread()` execution mode for test execution. |
+| `--entry-thread-mode` | `<os\|fiber>` | `fiber` | Override host entrypoint execution mode (`fiber` default, or `os`). |
 
 ## Behavioral Workflow
 
@@ -77,12 +79,12 @@ Test result: ok. 2 passed; 0 failed.
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Lists all 19 Solix CLI subcommands and links to each command specification.
-- [CLI Dispatcher](../cli/dispatcher.md) — Documents global CLI argument parsing and subcommand dispatch.
-- [Project Builder](../../compilation/bundling/project_builder.md) — Specifies the build phases invoked by `solix test` to produce the test `.slxp` archive.
-- [Package Store](../store/package_store.md) — Describes the local package store directory overridden by `--pkg-dir`.
-- [Virtual Machine](../../runtime/embedding/virtual_machine.md) — Details VM frame execution and runtime error handling for each isolated test run.
+- [Commands Index](README.md): Lists all 19 Solix CLI subcommands and links to each command specification.
+- [CLI Dispatcher](../cli/dispatcher.md): Documents global CLI argument parsing and subcommand dispatch.
+- [Project Builder](../../compilation/bundling/project_builder.md): Specifies the build phases invoked by `solix test` to produce the test `.slxp` archive.
+- [Package Store](../store/package_store.md): Describes the local package store directory overridden by `--pkg-dir`.
+- [Virtual Machine](../../runtime/embedding/virtual_machine.md): Details VM frame execution and runtime error handling for each isolated test run.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Indexes `solix test` as the project test suite execution command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introduces `solix test` in the beginner CLI workflow guide.
+- [Commands Index](README.md): Indexes `solix test` as the project test suite execution command.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md): Introduces `solix test` in the beginner CLI workflow guide.

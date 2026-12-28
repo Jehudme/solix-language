@@ -1,0 +1,29 @@
+# `ArithmeticException` (`solix.core.ArithmeticException`)
+
+| Field | Value |
+| :--- | :--- |
+| **Tier** | Leaf Specification |
+| **Architecture** | `language` |
+| **Status** | Normative Reference |
+| **Source Scope** | [`crates/solix-compilation/src/prelude.slx`](../../../../../crates/solix-compilation/src/prelude.slx) |
+| **Last Verified** | `2026-12-27` |
+
+## Summary
+
+Extends [`RuntimeException`](runtime_exception.md). Thrown for arithmetic failures such as integer division or modulo by zero. Default message: `"Arithmetic error occurred."`.
+
+## Constructors
+
+- `public ArithmeticException()`
+- `public ArithmeticException(string message)`
+- `public ArithmeticException(string message, Exception cause)`
+
+---
+
+## References
+
+### Uses / Redirects To
+- [RuntimeException](runtime_exception.md): Direct superclass.
+
+### Used By / Referenced From
+- [Exception Built-ins](README.md): Lists `ArithmeticException` in the hierarchy.

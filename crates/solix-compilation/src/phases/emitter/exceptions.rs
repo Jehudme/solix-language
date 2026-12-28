@@ -82,6 +82,7 @@ impl<'ctx> Emitter<'ctx> {
 
             self.allocator.enter_scope();
             let catch_ref_mark = self.allocator.local_ref_alloc_history_len();
+            self.allocator.begin_try_scope();
             let var_name = self.get_lexeme(catch.variable_name).to_string();
             let catch_reg = self.allocator.alloc_local(var_name)?;
             self.track_reference_register(catch_reg);
@@ -117,6 +118,7 @@ impl<'ctx> Emitter<'ctx> {
             self.try_temp_ref_stack.push(Vec::new());
             self.emit_block_statement(&catch.block, loop_stack)?;
             let catch_temp_refs = self.try_temp_ref_stack.pop().unwrap_or_default();
+            self.allocator.end_try_scope();
 
             if try_stmt.finally_block.is_some() {
                 self.finally_stack.pop();
@@ -129,9 +131,18 @@ impl<'ctx> Emitter<'ctx> {
                     catch_cleanup_regs.push(reg);
                 }
             }
-            for reg in catch_temp_refs {
-                if !catch_cleanup_regs.contains(&reg) {
-                    catch_cleanup_regs.push(reg);
+            for reg in &catch_temp_refs {
+                if !catch_cleanup_regs.contains(reg) {
+                    catch_cleanup_regs.push(*reg);
+                }
+            }
+            if try_stmt.finally_block.is_none()
+                && let Some(enclosing_temps) = self.try_temp_ref_stack.last_mut()
+            {
+                for reg in catch_temp_refs {
+                    if !enclosing_temps.contains(&reg) {
+                        enclosing_temps.push(reg);
+                    }
                 }
             }
             for &try_reg in &try_ref_regs {
@@ -221,6 +232,10 @@ impl<'ctx> Emitter<'ctx> {
                 let after_rethrow_pc = self.function.instructions.len() as i32;
                 let skip_offset = after_rethrow_pc - skip_rethrow_jump as i32;
                 self.patch_jump_offset(skip_rethrow_jump as usize, skip_offset);
+                self.emit_instruction(
+                    Instruction::format_b(OpCode::LoadNull, 0, pending_register, 0),
+                    Some(try_stmt.span),
+                );
                 self.allocator.free_temp(pending_register);
             }
         } else {

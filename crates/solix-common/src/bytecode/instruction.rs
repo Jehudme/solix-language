@@ -260,24 +260,40 @@ impl fmt::Display for Instruction {
                 | OpCode::CallNativeDirect
                 | OpCode::CallVirtualDirect
                 | OpCode::PackClosure => {
-                    write!(
-                        f,
-                        "{:<14} r{}, target:{}, args:r{}..r{}",
-                        opcode.mnemonic(),
-                        self.call_dst(),
-                        self.call_target(),
-                        self.arg_base(),
-                        self.arg_base() + self.arg_count() as u16
-                    )
+                    let count = self.arg_count() as u16;
+                    if count == 0 {
+                        write!(
+                            f,
+                            "{:<14} r{}, target:{}, args:[]",
+                            opcode.mnemonic(),
+                            self.call_dst(),
+                            self.call_target(),
+                        )
+                    } else {
+                        write!(
+                            f,
+                            "{:<14} r{}, target:{}, args:r{}..r{}",
+                            opcode.mnemonic(),
+                            self.call_dst(),
+                            self.call_target(),
+                            self.arg_base(),
+                            self.arg_base().saturating_add(count).saturating_sub(1)
+                        )
+                    }
                 }
                 OpCode::UnpackCaptures => {
-                    write!(
-                        f,
-                        "{:<14} args:r{}..r{}",
-                        opcode.mnemonic(),
-                        self.arg_base(),
-                        self.arg_base() + self.arg_count() as u16
-                    )
+                    let count = self.arg_count() as u16;
+                    if count == 0 {
+                        write!(f, "{:<14} args:[]", opcode.mnemonic())
+                    } else {
+                        write!(
+                            f,
+                            "{:<14} args:r{}..r{}",
+                            opcode.mnemonic(),
+                            self.arg_base(),
+                            self.arg_base().saturating_add(count).saturating_sub(1)
+                        )
+                    }
                 }
                 OpCode::Jump | OpCode::JumpIfTrue | OpCode::JumpIfFalse => {
                     write!(

@@ -1,4 +1,4 @@
-# `solix uninstall` — Local Store Package & Binary Removal
+# `solix uninstall`
 
 | Field | Value |
 | :--- | :--- |
@@ -26,7 +26,7 @@ solix uninstall binaries <SPEC> [OPTIONS]
 ## Options & Flags
 
 Positional arguments:
-- `<SPEC>` (`all`): Package or binary specifier parsed into `(name, optional_profile, optional_version)` — accepts `<name>`, `<name>@<version>`, `<name>:<profile>`, or `<name>:<profile>@<version>`. Required in all forms.
+- `<SPEC>` (`all`): Package or binary specifier parsed into `(name, optional_profile, optional_version)` - accepts `<name>`, `<name>@<version>`, `<name>:<profile>`, or `<name>:<profile>@<version>`. Required in all forms.
 
 | Flag / Alias | Value | Default | Scope | Description |
 | :--- | :--- | :--- | :--- | :--- |
@@ -80,12 +80,12 @@ Uninstalled 2 matching entry(s) for 'mathkit' from /opt/solix-store
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Lists all 19 Solix CLI subcommands and links to each command specification.
-- [CLI Dispatcher](../cli/dispatcher.md) — Documents global CLI argument parsing and subcommand dispatch.
-- [Package Store](../store/package_store.md) — Specifies the `~/.solix/packages/` and `~/.solix/bin/` layouts cleaned during uninstallation.
-- [Package Cache](../store/package_cache.md) — Details the native extraction cache cleaned alongside package directories.
-- [Local Registry](../store/registry.md) — Documents `registry.json` record removal via `unregister` and `unregister_matching`.
+- [Commands Index](README.md): Lists all 19 Solix CLI subcommands and links to each command specification.
+- [CLI Dispatcher](../cli/dispatcher.md): Documents global CLI argument parsing and subcommand dispatch.
+- [Package Store](../store/package_store.md): Specifies the `~/.solix/packages/` and `~/.solix/bin/` layouts cleaned during uninstallation.
+- [Package Cache](../store/package_cache.md): Details the native extraction cache cleaned alongside package directories.
+- [Local Registry](../store/registry.md): Documents `registry.json` record removal via `unregister` and `unregister_matching`.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Indexes `solix uninstall` as the local store package and binary removal command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introduces `solix uninstall` in the beginner CLI workflow guide.
+- [Commands Index](README.md): Indexes `solix uninstall` as the local store package and binary removal command.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md): Introduces `solix uninstall` in the beginner CLI workflow guide.

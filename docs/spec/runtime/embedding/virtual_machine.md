@@ -87,16 +87,16 @@ Execution metrics are exposed via `telemetry() -> VmTelemetry` (`pure_execution_
 ## References
 
 ### Uses / Redirects To
-- [Embedding Index](README.md) — Parent embedding group outlining the host embedding pipeline.
-- [Coordinated Binary Context (`RuntimeContext`)](runtime_context.md) — Provides verified functions, `FunctionRuntimeMeta`, `flat_vtables`, and `@init` ordering to `VirtualMachine`.
-- [Interpreter Dispatch](../execution/interpreter.md) — Details `run_fast` and `run_fast_step` invoked by `run_loop` and `step`.
-- [Call Frames](../execution/call_frames.md) — Specifies `CallFrame` layout and `register_stack` windowing used by `push_frame` and `pop_frame`.
-- [Virtual Heap](../memory/virtual_heap.md) — Specifies `VirtualHeap` allocation, `BlockTag`, and `verify_clean_memory()`.
-- [ARC & Destructors](../memory/arc.md) — Details reference counting and destructor re-entrancy invariants.
-- [Cycle Collector](../memory/cycle_collector.md) — Specifies `collect_cycles_deferred` and `cycle_budget_us` deferral.
-- [Runtime Trap Codes (`R0000`–`R0027`)](../errors/runtime_traps.md) — Documents all `RuntimeError` variants and numeric exit codes returned by `execute()`.
+- [Embedding Index](README.md): Parent embedding group outlining the host embedding pipeline.
+- [Coordinated Binary Context (`RuntimeContext`)](runtime_context.md): Provides verified functions, `FunctionRuntimeMeta`, `flat_vtables`, and `@init` ordering to `VirtualMachine`.
+- [Interpreter Dispatch](../execution/interpreter.md): Details `run_fast` and `run_fast_step` invoked by `run_loop` and `step`.
+- [Call Frames](../execution/call_frames.md): Specifies `CallFrame` layout and `register_stack` windowing used by `push_frame` and `pop_frame`.
+- [Virtual Heap](../memory/virtual_heap.md): Specifies `VirtualHeap` allocation, `BlockTag`, and `verify_clean_memory()`.
+- [ARC & Destructors](../memory/arc.md): Details reference counting and destructor re-entrancy invariants.
+- [Cycle Collector](../memory/cycle_collector.md): Specifies `collect_cycles_deferred` and `cycle_budget_us` deferral.
+- [Runtime Trap Codes (`R0000`–`R0027`)](../errors/runtime_traps.md): Documents all `RuntimeError` variants and numeric exit codes returned by `execute()`.
 
 ### Used By / Referenced From
-- [Embedding Index](README.md) — Parent embedding group.
-- [Toolchain Run Command](../../toolchain/commands/run.md) — Invokes `VirtualMachine::new_initialized` and `VirtualMachine::execute()`.
-- [DAP Launch](../../toolchain/services/dap/launch.md) — Drives `VirtualMachine::step()` and `current_pc()` under debugger control.
+- [Embedding Index](README.md): Parent embedding group.
+- [Toolchain Run Command](../../toolchain/commands/run.md): Invokes `VirtualMachine::new_initialized` and `VirtualMachine::execute()`.
+- [DAP Launch](../../toolchain/services/dap/session_and_launch.md): Drives `VirtualMachine::step()` and `current_pc()` under debugger control.

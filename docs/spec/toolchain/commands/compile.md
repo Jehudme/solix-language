@@ -1,4 +1,4 @@
-# `solix compile` — Bytecode Container Compilation (`.slxb`)
+# `solix compile`
 
 | Field | Value |
 | :--- | :--- |
@@ -54,9 +54,12 @@ Positional arguments:
 | `-f`, `--force-install` (`--force`) | flag | `false` | `compile`, `source` | Overwrite an existing store installation when paired with `--install`. |
 | `--no-verify` (`--ignore-checksum`) | flag | `false` | `all` | Bypass cryptographic SHA-256 checksum verification on resolved dependencies. |
 | `--jit` | `<off\|tiered\|eager>` | Profile default | `all` | Stamp Cranelift JIT compilation mode into compiled functions. |
+| `--thread-mode` | `<os\|fiber>` | Profile default (`os`) | `all` | Stamp preferred guest `new Thread()` execution mode into compiled `.slxb` header flags. |
+| `--heap-size` | `<SIZE>` | Profile default (`None`) | `all` | Stamp recommended dynamic heap size hint (e.g. `64MB`, `256MB`, `1GB`) into compiled SLXB 1.6+ headers. |
 | `--kind` | `<executable\|library>` | Profile / inferred | `all` | Explicit compilation target kind (applies default `embed_ast` and `strip_dead_code`). |
 | `--embed-ast` / `--no-embed-ast` | mutually exclusive flags | Target-kind default | `all` | Force embedding or omitting `SLXAST01` export AST metadata for downstream imports. |
 | `--strip-dead-code` / `--no-strip-dead-code` | mutually exclusive flags | Target-kind default | `all` | Force enabling or disabling pre-emission AST dead-code pruning (requires a valid entrypoint). |
+| `--docs` / `--no-docs` | mutually exclusive flags | Profile default (`false`) | `all` | Force enabling or disabling `CompilationOptions::docs` for package documentation bundling. |
 | `--disasm` | flag | `false` | `all` | Emit a companion human-readable `.slxasm` bytecode disassembly alongside `.slxb`. |
 
 ## Behavioral Workflow
@@ -113,14 +116,14 @@ Installed package 'mathkit@1.0.0' into ~/.solix/packages/
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Parent CLI subcommand registry indexing all 19 `solix` commands.
-- [CLI Dispatcher](../cli/dispatcher.md) — Documents top-level `clap` parsing and command routing.
-- [Compilation Options](../../compilation/inputs/compilation_options.md) — Maps CLI compilation flags to `CompilationOptions` fields.
-- [SLXB Format](../../compilation/outputs/slxb_format.md) — Specifies the emitted `.slxb` binary container layout.
-- [SLXAST Metadata](../../compilation/outputs/slxast_metadata.md) — Explains the `SLXAST01` export metadata controlled by `--embed-ast` and `--no-embed-ast`.
-- [SLXASM Disassembly](../../compilation/outputs/slxasm_disassembly.md) — Documents the `.slxasm` output produced by `--disasm`.
-- [Telemetry](../cli/telemetry.md) — Defines the compiler metrics schema emitted by `--metrics`.
+- [Commands Index](README.md): Parent CLI subcommand registry indexing all 19 `solix` commands.
+- [CLI Dispatcher](../cli/dispatcher.md): Documents top-level `clap` parsing and command routing.
+- [Compilation Options](../../compilation/inputs/compilation_options.md): Maps CLI compilation flags to `CompilationOptions` fields.
+- [SLXB Format](../../compilation/outputs/slxb_format.md): Specifies the emitted `.slxb` binary container layout.
+- [SLXAST Metadata](../../compilation/outputs/slxast_metadata.md): Explains the `SLXAST01` export metadata controlled by `--embed-ast` and `--no-embed-ast`.
+- [SLXASM Disassembly](../../compilation/outputs/slxasm_disassembly.md): Documents the `.slxasm` output produced by `--disasm`.
+- [Telemetry](../cli/telemetry.md): Defines the compiler metrics schema emitted by `--metrics`.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Lists `solix compile` as the direct `.slxb` bytecode compilation command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Demonstrates standalone `.slx` compilation with `solix compile`.
+- [Commands Index](README.md): Lists `solix compile` as the direct `.slxb` bytecode compilation command.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md): Demonstrates standalone `.slx` compilation with `solix compile`.

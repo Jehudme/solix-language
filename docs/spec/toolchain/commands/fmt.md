@@ -1,4 +1,4 @@
-# `solix fmt` — Official Source Code Formatter
+# `solix fmt`
 
 | Field | Value |
 | :--- | :--- |
@@ -13,7 +13,7 @@
 The `solix fmt` subcommand enforces Solix's canonical source formatting rules across individual `.slx` files or workspace directory trees. Because it delegates directly to the shared `solix_lsp::format_source` engine used by the [Language Server](../services/lsp/README.md), CLI formatting, CI style gates, and IDE "Format Document" actions produce byte-for-byte identical output.
 
 > [!NOTE]
-> The underlying token and AST formatting rules—4-space indentation, brace placement, spacing, and comment preservation—are specified in [Formatter Tool](../tools/formatter.md).
+> The underlying token and AST formatting rules, 4-space indentation, brace placement, spacing, and comment preservation, are specified in [Formatter Tool](../tools/formatter.md).
 
 ## Synopsis
 
@@ -64,11 +64,11 @@ Would format: src/utils.slx
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Lists `solix fmt` alongside peer CLI subcommands in the toolchain command catalog.
-- [CLI Dispatcher](../cli/dispatcher.md) — Defines global CLI routing and clap argument parsing for `FmtArgs`.
-- [Formatter Tool](../tools/formatter.md) — Specifies the canonical `solix_lsp::format_source` formatting rules invoked by `solix fmt`.
-- [LSP Protocol Index](../services/lsp/README.md) — Documents the IDE formatting capability powered by the same formatting engine.
+- [Commands Index](README.md): Lists `solix fmt` alongside peer CLI subcommands in the toolchain command catalog.
+- [CLI Dispatcher](../cli/dispatcher.md): Defines global CLI routing and clap argument parsing for `FmtArgs`.
+- [Formatter Tool](../tools/formatter.md): Specifies the canonical `solix_lsp::format_source` formatting rules invoked by `solix fmt`.
+- [LSP Protocol Index](../services/lsp/README.md): Documents the IDE formatting capability powered by the same formatting engine.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Indexes `solix fmt` as the official source code formatter.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introduces `solix fmt` in the user-facing CLI walkthrough.
+- [Commands Index](README.md): Indexes `solix fmt` as the official source code formatter.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md): Introduces `solix fmt` in the user-facing CLI walkthrough.

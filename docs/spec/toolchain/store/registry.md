@@ -46,7 +46,7 @@ When loading an existing `registry.json` whose entries have an empty `platforms`
 
 If `registry.json` does not yet exist or if package folders exist on disk without corresponding `PackageRecord` entries, `PackageRegistry::load_or_sync` scans every non-hidden directory inside the store root (skipping `registry.json` and `cache`). It recognizes both profile-aware `<name>-<profile>@<version>` (or `<name>@<version>`) directories and legacy nested `<name>/<version>/` directories whose version segment parses as a valid `PackageVersion`.
 
-For each unlisted directory, `backfill_package_from_dir` locates `<name>.slxp`, `<name>.slxarc`, or `<name>.slxb` (falling back to the first matching extension in the directory). Archive candidates are inspected with `SlxpPackage::inspect` and hashed with `sha256_file` from [Store & Registry SHA-256 Utilities](sha256_utils.md), while standalone `.slxb` binaries are decoded with `BinaryProgram::from_bytes` and hashed with `sha256_hex`. Whenever any backfilled record is added—or when `registry.json` did not previously exist—`load_or_sync` calls `save()` to write the updated manifest.
+For each unlisted directory, `backfill_package_from_dir` locates `<name>.slxp`, `<name>.slxarc`, or `<name>.slxb` (falling back to the first matching extension in the directory). Archive candidates are inspected with `SlxpPackage::inspect` and hashed with `sha256_file` from [Store & Registry SHA-256 Utilities](sha256_utils.md), while standalone `.slxb` binaries are decoded with `BinaryProgram::from_bytes` and hashed with `sha256_hex`. Whenever any backfilled record is added, or when `registry.json` did not previously exist, `load_or_sync` calls `save()` to write the updated manifest.
 
 ## Querying, Registration & Unregistration
 
@@ -59,11 +59,11 @@ Mutations preserve uniqueness per `(name, build_profile, version)` triple. `Pack
 ## References
 
 ### Uses / Redirects To
-- [Package Store Index](README.md) — Parent category overview for the local storage subsystem.
-- [Local Package & Binary Store Layout](package_store.md) — Defines the `~/.solix/packages/` directory structure scanned by `load_or_sync`.
-- [Store & Registry SHA-256 Utilities](sha256_utils.md) — Supplies `sha256_file` and `sha256_hex` for backfill digest calculation.
-- [Checksum Verification](../../compilation/dependency_system/checksum_verification.md) — Specifies how recorded artifact and native library digests are enforced.
+- [Package Store Index](README.md): Parent category overview for the local storage subsystem.
+- [Local Package & Binary Store Layout](package_store.md): Defines the `~/.solix/packages/` directory structure scanned by `load_or_sync`.
+- [Store & Registry SHA-256 Utilities](sha256_utils.md): Supplies `sha256_file` and `sha256_hex` for backfill digest calculation.
+- [Checksum Verification](../../compilation/dependency_system/checksum_verification.md): Specifies how recorded artifact and native library digests are enforced.
 
 ### Used By / Referenced From
-- [Package Store Index](README.md) — Lists this specification as the normative contract for `registry.json`.
-- [Commands Index](../commands/README.md) — `solix install`, `solix uninstall`, `solix list`, and `solix export` read and mutate `PackageRegistry`.
+- [Package Store Index](README.md): Lists this specification as the normative contract for `registry.json`.
+- [Commands Index](../commands/README.md): `solix install`, `solix uninstall`, `solix list`, and `solix export` read and mutate `PackageRegistry`.

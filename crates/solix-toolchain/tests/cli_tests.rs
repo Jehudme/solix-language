@@ -711,7 +711,7 @@ fn test_cli_parse_flags_and_defaults() {
     if let Commands::Run(args) = run_cli.command {
         assert_eq!(args.binaries.len(), 2);
         assert_eq!(args.entry.as_deref(), Some("Custom::run"));
-        assert_eq!(args.heap_size, "128MB");
+        assert_eq!(args.heap_size.as_deref(), Some("128MB"));
         assert_eq!(args.max_stack, 4096);
         assert!(args.verbose);
         assert!(args.safe);
@@ -1439,7 +1439,6 @@ authors = ["Tester <tester@example.com>"]
 entrypoint = "Main::main"
 
 [profiles.test]
-inherits = "release"
 entrypoint = "TestRunner::main"
 "#;
     std::fs::write(stage_directory.join("manifest.toml"), manifest_toml).expect("write manifest");

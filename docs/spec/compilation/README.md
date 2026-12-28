@@ -36,21 +36,21 @@ Once inputs and dependencies are mounted, the [Compiler Pipeline](pipeline/READM
 ## References
 
 ### Uses / Redirects To
-- [Project Config Index](project_config/README.md) — Specifies `manifest.yaml` parsing, self-contained profiles, target kinds, optimization presets, visibility boundaries, and `E0401`–`E0405` diagnostics.
-- [Dependency System Index](dependency_system/README.md) — Specifies semantic version constraint resolution, `ModuleSolver`, and cryptographic SHA-256 dependency verification.
-- [Compiler Inputs Index](inputs/README.md) — Specifies `CompilationOptions`, source file management, span/token tracking, and pipeline telemetry contracts.
-- [Pipeline Index](pipeline/README.md) — Specifies the sequential compiler phases from dependency ingestion through lexing, parsing, binding, optimization, and emission.
-- [Bundling Index](bundling/README.md) — Specifies `ProjectBuilder`, `.slxp` ZIP container assembly, resource staging, and native cross-compilation bridges.
-- [Outputs Index](outputs/README.md) — Specifies `.slxb` binary sections, content-addressed symbol mangling, `.slxasm` disassembly, and `SLXAST01` export metadata.
-- [Diagnostics Index](diagnostics/README.md) — Specifies `miette`-backed diagnostic rendering and the complete `E0000`–`E0405` and `E9001` error catalogs.
+- [Project Config Index](project_config/README.md): Specifies `manifest.yaml` parsing, self-contained profiles, target kinds, optimization presets, visibility boundaries, and `E0401`–`E0405` diagnostics.
+- [Dependency System Index](dependency_system/README.md): Specifies semantic version constraint resolution, `ModuleSolver`, and cryptographic SHA-256 dependency verification.
+- [Compiler Inputs Index](inputs/README.md): Specifies `CompilationOptions`, source file management, span/token tracking, and pipeline telemetry contracts.
+- [Pipeline Index](pipeline/README.md): Specifies the sequential compiler phases from dependency ingestion through lexing, parsing, binding, optimization, and emission.
+- [Bundling Index](bundling/README.md): Specifies `ProjectBuilder`, `.slxp` ZIP container assembly, resource staging, and native cross-compilation bridges.
+- [Outputs Index](outputs/README.md): Specifies `.slxb` binary sections, content-addressed symbol mangling, `.slxasm` disassembly, and `SLXAST01` export metadata.
+- [Diagnostics Index](diagnostics/README.md): Specifies `miette`-backed diagnostic rendering and the complete `E0000`–`E0405` and `E9001` error catalogs.
 
 ### Used By / Referenced From
-- [Compilation Architecture](../../architecture/compilation.md) — Parent domain monograph that delegates formal subsystem contracts to these seven specification directories.
-- [Specifications Hub](../README.md) — Top-level specification portal indexing `compilation` alongside the other five Solix architectures.
-- [Project Config Index](project_config/README.md) — Direct child category covering project configuration and manifest validation.
-- [Dependency System Index](dependency_system/README.md) — Direct child category covering dependency resolution and verification.
-- [Compiler Inputs Index](inputs/README.md) — Direct child category covering compiler configuration inputs and source tracking.
-- [Pipeline Index](pipeline/README.md) — Direct child category covering the core compilation phases.
-- [Bundling Index](bundling/README.md) — Direct child category covering packaging and native build orchestration.
-- [Outputs Index](outputs/README.md) — Direct child category covering emitted binary and metadata formats.
-- [Diagnostics Index](diagnostics/README.md) — Direct child category covering compiler and manifest error catalogs.
+- [Compilation Architecture](../../architecture/compilation.md): Parent domain monograph that delegates formal subsystem contracts to these seven specification directories.
+- [Specifications Hub](../README.md): Top-level specification portal indexing `compilation` alongside the other five Solix architectures.
+- [Project Config Index](project_config/README.md): Direct child category covering project configuration and manifest validation.
+- [Dependency System Index](dependency_system/README.md): Direct child category covering dependency resolution and verification.
+- [Compiler Inputs Index](inputs/README.md): Direct child category covering compiler configuration inputs and source tracking.
+- [Pipeline Index](pipeline/README.md): Direct child category covering the core compilation phases.
+- [Bundling Index](bundling/README.md): Direct child category covering packaging and native build orchestration.
+- [Outputs Index](outputs/README.md): Direct child category covering emitted binary and metadata formats.
+- [Diagnostics Index](diagnostics/README.md): Direct child category covering compiler and manifest error catalogs.

@@ -21,7 +21,7 @@ Generated HTML directories can also be embedded directly into the offline docume
 
 ## Manifest Resolution & Resilient AST Extraction
 
-Source discovery begins by canonicalizing `args.path` and probing for a manifest via `solix_common::project::find_manifest_path`. When a manifest is present, `ProjectManifest::from_file` loads the project's `name`, `version`, and `description` (defaulting description to `"Solix Application"`), returning error `[E0353]` if parsing fails. It then resolves the profile specified by `--profile`—defaulting to `"release"`, and falling back to `"default"` if `"release"` is absent—to obtain the profile's `sources` directory list. When no manifest is found, `execute_doc` checks `<workspace>/src` first and falls back to `<workspace>` directly.
+Source discovery begins by canonicalizing `args.path` and probing for a manifest via `solix_common::project::find_manifest_path`. When a manifest is present, `ProjectManifest::from_file` loads the project's `name`, `version`, and `description` (defaulting description to `"Solix Application"`), returning error `[E0353]` if parsing fails. It then resolves the profile specified by `--profile`, defaulting to `"release"`, and falling back to `"default"` if `"release"` is absent, to obtain the profile's `sources` directory list. When no manifest is found, `execute_doc` checks `<workspace>/src` first and falls back to `<workspace>` directly.
 
 During recursive traversal, `collect_solix_sources` gathers all `.slx` files while skipping hidden directories starting with `.` as well as `target` and `build`. If zero `.slx` files are found, `execute_doc` bails with `[E0353]`. Otherwise, each file is loaded into `CompilationOptions`, lexed via `lex_context` ([Lexer](../../compilation/pipeline/lexer.md)), and parsed via `parse_context_resilient` ([Parser](../../compilation/pipeline/parser.md)). Because resilient parsing recovers from local syntax errors, valid declarations in a file are still documented even if neighboring declarations fail to parse.
 
@@ -37,7 +37,7 @@ For any AST declaration or member `Span`, `extract_preceding_doc_comment` inspec
 
 Before writing output, `execute_doc` creates the target directory (`--output`, defaulting to `docs/api`), failing with `[E0352]` if directory creation or any subsequent file write fails. Output branching is controlled by `--format` (case-insensitive `"markdown"` or `"md"` selects Markdown; any other value selects HTML).
 
-In HTML mode, `generate_html_docs` writes `style.css`, `index.html`, and one `<package_with_underscores>_<sanitized_name>.html` file per `DocumentedType`. Types are grouped by package in a sticky left sidebar with single-letter kind badges (`c` for class, `i` for interface, `e` for enum, `f` for function), while `index.html` renders a project overview table and each type page renders `.member-card` blocks, enum variant tables, and tag lists. All dynamic strings—including generic signatures such as `Container<ItemType>` or `Map<string, int32>`—pass through `escape_html` (`<`, `>`, `&`, `"`, `'`), and filenames pass through `sanitize_filename` (replacing `< > : " / \ | ? *` with `_`) so generic type names never produce broken HTML tags or invalid paths.
+In HTML mode, `generate_html_docs` writes `style.css`, `index.html`, and one `<package_with_underscores>_<sanitized_name>.html` file per `DocumentedType`. Types are grouped by package in a sticky left sidebar with single-letter kind badges (`c` for class, `i` for interface, `e` for enum, `f` for function), while `index.html` renders a project overview table and each type page renders `.member-card` blocks, enum variant tables, and tag lists. All dynamic strings, including generic signatures such as `Container<ItemType>` or `Map<string, int32>`, pass through `escape_html` (`<`, `>`, `&`, `"`, `'`), and filenames pass through `sanitize_filename` (replacing `< > : " / \ | ? *` with `_`) so generic type names never produce broken HTML tags or invalid paths.
 
 In Markdown mode, `generate_markdown_docs` groups types in a `BTreeMap` by package name and writes `README.md` alongside `<package_with_underscores>_<TypeName>.md` pages. Each type page includes package, inheritance (`Extends` / `Implements`), `## Overview`, `## Variants` (for enums), and `## Members`, translating `@param` into bulleted parameter lists, `@return` into `**Returns:**`, `@throws` into `**Throws \`<type>\`:**`, and `@deprecated` into a GitHub `> [!WARNING]` callout.
 
@@ -49,13 +49,13 @@ In Markdown mode, `generate_markdown_docs` groups types in a `BTreeMap` by packa
 ## References
 
 ### Uses / Redirects To
-- [Tools Index](README.md) — Parent Developer Tools specification group indexing the API Documentation Extractor.
-- [`solix doc`](../commands/doc.md) — Documents CLI invocation syntax, flags, and usage examples for `execute_doc`.
-- [Lexer](../../compilation/pipeline/lexer.md) — Specifies `lex_context`, which tokenizes `.slx` source files prior to resilient parsing.
-- [Parser](../../compilation/pipeline/parser.md) — Specifies `parse_context_resilient`, which constructs `ProgramAst` declarations even when syntax errors exist.
-- [Build Profiles](../../compilation/project_config/profiles.md) — Explains how `manifest.yaml` profiles configure the `sources` directories scanned by `solix doc`.
-- [Offline HTML Portal Generator](wiki_generator.md) — Documents how `--api-dir` integrates `solix doc` HTML output into the offline wiki portal.
+- [Tools Index](README.md): Parent Developer Tools specification group indexing the API Documentation Extractor.
+- [`solix doc`](../commands/doc.md): Documents CLI invocation syntax, flags, and usage examples for `execute_doc`.
+- [Lexer](../../compilation/pipeline/lexer.md): Specifies `lex_context`, which tokenizes `.slx` source files prior to resilient parsing.
+- [Parser](../../compilation/pipeline/parser.md): Specifies `parse_context_resilient`, which constructs `ProgramAst` declarations even when syntax errors exist.
+- [Build Profiles](../../compilation/project_config/profiles.md): Explains how `manifest.yaml` profiles configure the `sources` directories scanned by `solix doc`.
+- [Offline HTML Portal Generator](wiki_generator.md): Documents how `--api-dir` integrates `solix doc` HTML output into the offline wiki portal.
 
 ### Used By / Referenced From
-- [Tools Index](README.md) — Indexes the API Documentation Extractor as the `solix doc` engine specification.
-- [`solix doc`](../commands/doc.md) — Delegates AST doc-comment extraction, tag parsing, and HTML/Markdown rendering details to this page.
+- [Tools Index](README.md): Indexes the API Documentation Extractor as the `solix doc` engine specification.
+- [`solix doc`](../commands/doc.md): Delegates AST doc-comment extraction, tag parsing, and HTML/Markdown rendering details to this page.

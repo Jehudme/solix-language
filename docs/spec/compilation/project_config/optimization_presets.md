@@ -21,7 +21,7 @@ When `ProjectManifest::resolve_profile` runs on a declared profile, it clamps `o
 
 ## Preset Derivation Mechanics
 
-In `crates/solix-common/src/project.rs`, `ResolvedProfile::apply_optimization_defaults(opt_level: u8)` clamps any input above `3` to `3` (`let clamped_level = opt_level.min(3)`) and derives seven compiler and runtime defaults—`inline_threshold` (AST inlining statement-count ceiling), `debug_symbols`, `is_static` (`static:` in YAML), `emit_disassembly` (`.slxasm` output), `jit_mode` (`JitMode` in `crates/solix-common/src/bytecode/function.rs`, with `eager` also available via explicit override), `bytecode_optimization`, and `verify_checksum` (`clamped_level >= 2 && !self.is_static`)—according to the matrix below.
+In `crates/solix-common/src/project.rs`, `ResolvedProfile::apply_optimization_defaults(opt_level: u8)` clamps any input above `3` to `3` (`let clamped_level = opt_level.min(3)`) and derives seven compiler and runtime defaults, `inline_threshold` (AST inlining statement-count ceiling), `debug_symbols`, `is_static` (`static:` in YAML), `emit_disassembly` (`.slxasm` output), `jit_mode` (`JitMode` in `crates/solix-common/src/bytecode/function.rs`, with `eager` also available via explicit override), `bytecode_optimization`, and `verify_checksum` (`clamped_level >= 2 && !self.is_static`), according to the matrix below.
 
 ## Optimization Level Matrix (0..=3)
 
@@ -64,16 +64,16 @@ profiles:
 ## References
 
 ### Uses / Redirects To
-- [Project Config Index](README.md) — Parent configuration category indexing optimization presets alongside schema, profiles, target kinds, visibility, and errors.
-- [Self-Contained Build Profiles](profiles.md) — Details the exact resolution order in `ProjectManifest::resolve_profile` where presets and overrides are applied.
-- [Compilation Target Kinds (`executable` vs `library`)](target_kinds.md) — Documents how `opt_level >= 2` controls `strip_dead_code` for executable targets.
-- [Manifest Validation Errors (`E0401`–`E0405`)](manifest_errors.md) — Documents `E0401` parse failures if invalid types or values are supplied for preset fields.
-- [Compilation Options](../inputs/compilation_options.md) — Maps resolved optimization flags into `CompilationOptions` for the optimizer and emitter.
-- [Project Builder](../bundling/project_builder.md) — Consumes `is_static`, `verify_checksum`, and `emit_disassembly` during `solix build`.
+- [Project Config Index](README.md): Parent configuration category indexing optimization presets alongside schema, profiles, target kinds, visibility, and errors.
+- [Self-Contained Build Profiles](profiles.md): Details the exact resolution order in `ProjectManifest::resolve_profile` where presets and overrides are applied.
+- [Compilation Target Kinds (`executable` vs `library`)](target_kinds.md): Documents how `opt_level >= 2` controls `strip_dead_code` for executable targets.
+- [Manifest Validation Errors (`E0401`–`E0405`)](manifest_errors.md): Documents `E0401` parse failures if invalid types or values are supplied for preset fields.
+- [Compilation Options](../inputs/compilation_options.md): Maps resolved optimization flags into `CompilationOptions` for the optimizer and emitter.
+- [Project Builder](../bundling/project_builder.md): Consumes `is_static`, `verify_checksum`, and `emit_disassembly` during `solix build`.
 
 ### Used By / Referenced From
-- [Project Config Index](README.md) — Parent configuration group.
-- [Toolchain Add Command](../../toolchain/commands/add.md) — Edits profile dependencies without altering optimization presets.
-- [Toolchain Check Command](../../toolchain/commands/check.md) — Validates manifest profiles and their optimization settings.
-- [Toolchain Compile Command](../../toolchain/commands/compile.md) — Resolves `optimization_level` presets and CLI `--opt-level` overrides.
-- [Toolchain Build Command](../../toolchain/commands/build.md) — Drives packaged builds using resolved preset and override flags.
+- [Project Config Index](README.md): Parent configuration group.
+- [Toolchain Add Command](../../toolchain/commands/add.md): Edits profile dependencies without altering optimization presets.
+- [Toolchain Check Command](../../toolchain/commands/check.md): Validates manifest profiles and their optimization settings.
+- [Toolchain Compile Command](../../toolchain/commands/compile.md): Resolves `optimization_level` presets and CLI `--opt-level` overrides.
+- [Toolchain Build Command](../../toolchain/commands/build.md): Drives packaged builds using resolved preset and override flags.

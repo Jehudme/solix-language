@@ -19,7 +19,7 @@ Solix partitions every type cleanly across a value-versus-reference boundary. Nu
 
 ## Syntax and Lexical Grammar
 
-Every explicit type position—variable and field declarations, parameters, return types, generic arguments and bounds, `new` allocations, `cast(expr, TargetType)`, `expr instanceof TargetType`, `sizeof(Type)`, and `default(Type)`—conforms to the following EBNF grammar:
+Every explicit type position, variable and field declarations, parameters, return types, generic arguments and bounds, `new` allocations, `cast(expr, TargetType)`, `expr instanceof TargetType`, `sizeof(Type)`, and `default(Type)`, conforms to the following EBNF grammar:
 
 ```ebnf
 type_annotation ::= base_type [ fn_ptr_suffix ] { "[]" } ;
@@ -112,7 +112,7 @@ Scalar primitives carry fixed compile-time sizes reported by `sizeof(Type)` (`0`
 
 The following valid Solix program exercises `::`-qualified paths, generic instantiation with nested `>>` closing, contextual literal narrowing (`uint8`), lossless numeric widening (`uint8` -> `int32` -> `float64`), explicit `cast`, `tuple<...>`, `Type[]` arrays, enum-to-integer conversion, and `Ret(*)(Params)` function pointers:
 
-```solix
+```solix,compile_fail
 package app.types_demo;
 
 public enum Priority {
@@ -137,7 +137,7 @@ public class Wrapper<T> implements Evaluable {
 }
 
 public class Main {
-    public static int32 apply_binary(int32(*combiner)(int32, int32), int32 left_operand, int32 right_operand) {
+    public static int32 apply_binary(int32(*)(int32, int32) combiner, int32 left_operand, int32 right_operand) {
         return combiner(left_operand, right_operand);
     }
 
@@ -152,7 +152,7 @@ public class Main {
         tuple<string, int32> summary_pair = ("ok", Priority::High);
         int32[] sample_scores = [interface_ref.score(), summary_pair[1]];
 
-        int32(*sum_handler)(int32, int32) = (first_val, second_val) => first_val + second_val;
+        int32(*)(int32, int32) sum_handler = (first_val, second_val) => first_val + second_val;
         return apply_binary(sum_handler, sample_scores[0], sample_scores[1]);
     }
 }
@@ -202,26 +202,26 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Primitives Index](primitives/README.md) — Details all `16` built-in scalar value, unit, and heap reference types.
-- [Class Declaration](statements/declarations/class.md) — Specifies nominal class inheritance (`extends`), interface conformance (`implements`), and destructors.
-- [Interface Declaration](statements/declarations/interface.md) — Specifies interface method contracts and multi-interface subtyping.
-- [Enum Declaration](statements/declarations/enum.md) — Specifies integer-backed nominal enumeration variants (`E0245`, `E0246`, `E0322`).
-- [Alias Declaration](statements/declarations/alias.md) — Specifies transparent `alias` declarations.
-- [Generic Declaration](statements/declarations/generic.md) — Specifies parametric type arguments, interface bounds (`E0297`), and arity checks (`E0216`).
-- [Function Pointer Expression](expressions/function_pointer.md) — Specifies `RetType(*)(ParamTypes)` structural callable typing and variance.
-- [Explicit Cast Expression](expressions/cast.md) — Specifies scalar narrowing and runtime-checked class downcasting (`E0269`, `R0006`).
-- [Instanceof Expression](expressions/instanceof.md) — Specifies dynamic nominal type checks and primitive restrictions (`E0270`).
-- [Binder Type Resolver](../compilation/pipeline/binder/type_resolver.md) — Documents AST-to-canonical-type lowering.
-- [Binder Type Checking](../compilation/pipeline/binder/type_checking.md) — Documents Pass 3 assignability, literal narrowing, and binary coercion rules.
-- [Monomorphizer](../compilation/pipeline/optimizer/monomorphizer.md) — Documents concrete generic blueprint instantiation (`E0318`).
-- [ARC Barrier Insertion](../compilation/pipeline/emitter/arc_insertion.md) — Documents compile-time retain/release placement.
-- [Runtime Value Model](../runtime/execution/value_model.md) — Documents tagged 64-bit register storage for primitives and references.
-- [Memory Object Layout](../runtime/memory/object_layout.md) — Documents heap block headers and object layout representations.
+- [Primitives Index](primitives/README.md): Details all `16` built-in scalar value, unit, and heap reference types.
+- [Class Declaration](statements/declarations/class.md): Specifies nominal class inheritance (`extends`), interface conformance (`implements`), and destructors.
+- [Interface Declaration](statements/declarations/interface.md): Specifies interface method contracts and multi-interface subtyping.
+- [Enum Declaration](statements/declarations/enum.md): Specifies integer-backed nominal enumeration variants (`E0245`, `E0246`, `E0322`).
+- [Alias Declaration](statements/declarations/alias.md): Specifies transparent `alias` declarations.
+- [Generic Declaration](statements/declarations/generic.md): Specifies parametric type arguments, interface bounds (`E0297`), and arity checks (`E0216`).
+- [Function Pointer Expression](expressions/function_pointer.md): Specifies `RetType(*)(ParamTypes)` structural callable typing and variance.
+- [Explicit Cast Expression](expressions/cast.md): Specifies scalar narrowing and runtime-checked class downcasting (`E0269`, `R0006`).
+- [Instanceof Expression](expressions/instanceof.md): Specifies dynamic nominal type checks and primitive restrictions (`E0270`).
+- [Binder Type Resolver](../compilation/pipeline/binder/type_resolver.md): Documents AST-to-canonical-type lowering.
+- [Binder Type Checking](../compilation/pipeline/binder/type_checking.md): Documents Pass 3 assignability, literal narrowing, and binary coercion rules.
+- [Monomorphizer](../compilation/pipeline/optimizer/monomorphizer.md): Documents concrete generic blueprint instantiation (`E0318`).
+- [ARC Barrier Insertion](../compilation/pipeline/emitter/arc_insertion.md): Documents compile-time retain/release placement.
+- [Runtime Value Model](../runtime/execution/value_model.md): Documents tagged 64-bit register storage for primitives and references.
+- [Memory Object Layout](../runtime/memory/object_layout.md): Documents heap block headers and object layout representations.
 
 ### Used By / Referenced From
-- [Language Specs Index](README.md) — Links this specification as the authoritative static type-system reference.
-- [Primitives Index](primitives/README.md) — Relies on this type system for widening chains, assignability, and storage classification.
-- [Cast Expression](expressions/cast.md) — Depends on numeric narrowing and class hierarchy rules defined here.
-- [Instanceof Expression](expressions/instanceof.md) — Depends on reference-type and nominal subtyping predicates defined here.
-- [Binder Type Checking](../compilation/pipeline/binder/type_checking.md) — Implements assignment, call, and operator compatibility over this type model.
-- [Variables & Types Guide](../../guide/04_variables_and_types.md) — Introduces scalar primitives, generics, and `::` path rules to new Solix developers.
+- [Language Specs Index](README.md): Links this specification as the authoritative static type-system reference.
+- [Primitives Index](primitives/README.md): Relies on this type system for widening chains, assignability, and storage classification.
+- [Cast Expression](expressions/cast.md): Depends on numeric narrowing and class hierarchy rules defined here.
+- [Instanceof Expression](expressions/instanceof.md): Depends on reference-type and nominal subtyping predicates defined here.
+- [Binder Type Checking](../compilation/pipeline/binder/type_checking.md): Implements assignment, call, and operator compatibility over this type model.
+- [Variables & Types Guide](../../guide/05_variables_and_types.md): Introduces scalar primitives, generics, and `::` path rules to new Solix developers.

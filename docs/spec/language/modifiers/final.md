@@ -37,7 +37,7 @@ class_visibility   ::= "public" | "internal" ;
 method_visibility  ::= "public" | "protected" | "private" | "internal" ;
 ```
 
-The lexer maps `final` to `TokenKind::KeywordFinal`, which `parse_modifiers` in [`parser.rs`](../../../../crates/solix-compilation/src/phases/parser/parser.rs) records as `Modifier::Final`. Modifiers may appear in any sequence prior to `class` or the method return type (`public final class` or `final public class`, `public final override` or `public override final`). Specifying `final` twice on the same declaration emits `E0172` (`DuplicateModifierOnDeclaration`), and mixing multiple access modifiers triggers `E0173` (`ConflictingVisibilityModifiers`).
+The lexer maps `final` to `TokenKind::KeywordFinal`, which `parse_modifiers` in `parser.rs` records as `Modifier::Final`. Modifiers may appear in any sequence prior to `class` or the method return type (`public final class` or `final public class`, `public final override` or `public override final`). Specifying `final` twice on the same declaration emits `E0172` (`DuplicateModifierOnDeclaration`), and mixing multiple access modifiers triggers `E0173` (`ConflictingVisibilityModifiers`).
 
 Parser `validate_modifiers` admits `Modifier::Final` only in `"class"` and `"method"` modifier lists. Applying `final` to an `interface` emits `E0197` (`InvalidInterfaceModifier`), to an `enum` emits `E0198` (`InvalidEnumModifier`), to a free top-level function emits `E0199` (`InvalidFreeFunctionModifier`), to an operator overload emits `E0200` (`InvalidOperatorModifier`), and to a destructor (`~ClassName()`) emits `E0130` (`InvalidDestructorModifier`). Applying `final` to `package`, `import`, or `alias` emits `E0185` (`ModifierOnModuleStatement`).
 
@@ -45,7 +45,7 @@ Parser `validate_modifiers` admits `Modifier::Final` only in `"class"` and `"met
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
-In [`pass2_type_hierarchy.rs`](../../../../crates/solix-compilation/src/phases/binder/passes/pass2_type_hierarchy.rs), `final` enforces two primary structural invariants across the class hierarchy graph. First, while resolving `class Derived extends Base`, the binder inspects the resolved `SymbolEntry` of `Base`. Whenever `super_symbol_entry.modifiers.contains(&Modifier::Final)`, the binder emits `E0235` (`CannotInheritFromFinalClass`) anchored to the `super_annotation` span, preventing `Derived` from inheriting fields, constructors, or virtual slots from a sealed class.
+In `pass2_type_hierarchy.rs`, `final` enforces two primary structural invariants across the class hierarchy graph. First, while resolving `class Derived extends Base`, the binder inspects the resolved `SymbolEntry` of `Base`. Whenever `super_symbol_entry.modifiers.contains(&Modifier::Final)`, the binder emits `E0235` (`CannotInheritFromFinalClass`) anchored to the `super_annotation` span, preventing `Derived` from inheriting fields, constructors, or virtual slots from a sealed class.
 
 Second, while validating non-static methods inside a derived class, `pass2_type_hierarchy.rs` inspects any inherited base method returned by `find_base_method`. If the base method carries `Modifier::Final`, the binder emits `E0267` (`FinalMethodOverridden`) regardless of whether the derived method specifies `override` or omits `override` (for non-`static`, non-`private` methods). Consequently, a subclass can neither replace a `final` method with `override` nor shadow its vtable slot without `override`.
 
@@ -58,9 +58,9 @@ A `final` class may still extend a non-final concrete or `abstract` superclass a
 
 ## Ownership, Lowering, and Runtime Behavior
 
-During `ClassLayout` construction in [`pass2_type_hierarchy.rs`](../../../../crates/solix-compilation/src/phases/binder/passes/pass2_type_hierarchy.rs), a `final` class builds its `field_offsets`, `reference_field_offsets`, `weak_field_offsets`, `vtable_methods`, and `itable_methods` identically to an open concrete class, assigning a unique `vtable_id` so interface dispatch (`CallInterface`) and runtime type checks (`instanceof`) continue to work normally. When emitting `.slxb` bytecode and module exports in [`pipeline.rs`](../../../../crates/solix-compilation/src/phases/emitter/pipeline.rs), `Modifier::Final` is mapped to `DeclarationModifier::Final`, ensuring that downstream modules importing a `final` class or method as an `extern` dependency still receive `E0235` or `E0267` if they attempt to extend or override it.
+During `ClassLayout` construction in `pass2_type_hierarchy.rs`, a `final` class builds its `field_offsets`, `reference_field_offsets`, `weak_field_offsets`, `vtable_methods`, and `itable_methods` identically to an open concrete class, assigning a unique `vtable_id` so interface dispatch (`CallInterface`) and runtime type checks (`instanceof`) continue to work normally. When emitting `.slxb` bytecode and module exports in `pipeline.rs`, `Modifier::Final` is mapped to `DeclarationModifier::Final`, ensuring that downstream modules importing a `final` class or method as an `extern` dependency still receive `E0235` or `E0267` if they attempt to extend or override it.
 
-In [`ast_inliner.rs`](../../../../crates/solix-compilation/src/phases/optimizer/ast_inliner.rs), `final` itself is not on the exclusion list (`Virtual`, `Override`, `Native`, `Abstract`, `Extern`): a non-`virtual`, non-`override` concrete method marked `final` (or inside a `final` class) remains eligible for AST inlining when it satisfies body-size, non-recursion, and return-structure rules. A `final override` method retains `Modifier::Override` and therefore continues to occupy its inherited vtable slot for polymorphic base-typed call sites (`CallVirtual`), while monomorphic runtime executions quicken directly to `OpCode::CallVirtualDirect` in [`fast.rs`](../../../../crates/solix-runtime/src/vm/fast.rs).
+In `ast_inliner.rs`, `final` itself is not on the exclusion list (`Virtual`, `Override`, `Native`, `Abstract`, `Extern`): a non-`virtual`, non-`override` concrete method marked `final` (or inside a `final` class) remains eligible for AST inlining when it satisfies body-size, non-recursion, and return-structure rules. A `final override` method retains `Modifier::Override` and therefore continues to occupy its inherited vtable slot for polymorphic base-typed call sites (`CallVirtual`), while monomorphic runtime executions quicken directly to `OpCode::CallVirtualDirect` in `fast.rs`.
 
 Object allocation, stack frame passing, and [Deterministic ARC](../../runtime/memory/arc.md) behave identically for `final` and non-`final` classes: instances are heap-allocated via `OpCode::AllocObject` (or `BlockTag::ObjectPod` when the class contains only POD fields and no destructor), retained on assignment (`inc_ref`), and reclaimed deterministically when their strong reference count reaches zero.
 
@@ -145,15 +145,15 @@ Both `TamperedSubclass::clearance_level` and `ForgedToken` are rejected during t
 ## References
 
 ### Uses / Redirects To
-- [Modifiers Index](README.md) — Parent overview of all 14 declaration and member modifiers in Solix.
-- [Virtual Modifier](virtual.md) — Declares overridable base methods that can later be sealed with `final override`.
-- [Override Modifier](override.md) — Combines with `final` (`final override`) to implement and seal a base virtual slot.
-- [Const Modifier](const.md) — Distinct value-immutability modifier for fields and local bindings.
-- [Parser Errors](../../compilation/diagnostics/parser_errors.md) — Diagnostic reference for `E0130`, `E0172`, `E0173`, `E0185`, and `E0197`–`E0200`.
-- [Binder Errors](../../compilation/diagnostics/binder_errors.md) — Diagnostic reference for `E0235` (`CannotInheritFromFinalClass`) and `E0267` (`FinalMethodOverridden`).
-- [Binder Type Hierarchy](../../compilation/pipeline/binder/type_hierarchy.md) — Enforces class and method inheritance locks across modules.
+- [Modifiers Index](README.md): Parent overview of all 14 declaration and member modifiers in Solix.
+- [Virtual Modifier](virtual.md): Declares overridable base methods that can later be sealed with `final override`.
+- [Override Modifier](override.md): Combines with `final` (`final override`) to implement and seal a base virtual slot.
+- [Const Modifier](const.md): Distinct value-immutability modifier for fields and local bindings.
+- [Parser Errors](../../compilation/diagnostics/parser_errors.md): Diagnostic reference for `E0130`, `E0172`, `E0173`, `E0185`, and `E0197`–`E0200`.
+- [Binder Errors](../../compilation/diagnostics/binder_errors.md): Diagnostic reference for `E0235` (`CannotInheritFromFinalClass`) and `E0267` (`FinalMethodOverridden`).
+- [Binder Type Hierarchy](../../compilation/pipeline/binder/type_hierarchy.md): Enforces class and method inheritance locks across modules.
 
 ### Used By / Referenced From
-- [Modifiers Index](README.md) — Indexes `final` under Inheritance Lock for classes and instance methods.
-- [Class Declaration](../statements/declarations/class.md) — Lists `final` as a valid modifier sealing class inheritance.
-- [Method Declaration](../statements/declarations/method.md) — Lists `final` as a valid modifier sealing method overrides.
+- [Modifiers Index](README.md): Indexes `final` under Inheritance Lock for classes and instance methods.
+- [Class Declaration](../statements/declarations/class.md): Lists `final` as a valid modifier sealing class inheritance.
+- [Method Declaration](../statements/declarations/method.md): Lists `final` as a valid modifier sealing method overrides.

@@ -52,10 +52,10 @@ Before writing each `.md` file, `build_version_banner` prepends a blockquote ban
 ## References
 
 ### Uses / Redirects To
-- [Publishing Index](README.md) — Parent category overview organizing all release and documentation publishing tools.
-- [Offline HTML Documentation Builder (`build_docs_site.py`)](docs_site_builder.md) — Companion documentation builder producing the offline `solix wiki` HTML portal from the same `docs/` source set.
+- [Publishing Index](README.md): Parent category overview organizing all release and documentation publishing tools.
+- [Offline HTML Documentation Builder (`build_docs_site.py`)](docs_site_builder.md): Companion documentation builder producing the offline `solix wiki` HTML portal from the same `docs/` source set.
 
 ### Used By / Referenced From
-- [Publishing Index](README.md) — Indexes `sync_github_wiki.py` as the GitHub Wiki one-way mirror.
-- [Production Release Workflow](../workflows/production_release.md) — Invokes `sync_github_wiki.py` after `master` releases to publish updated Wiki documentation.
-- [CICD Architecture](../../../architecture/cicd.md) — Documents one-way GitHub Wiki synchronization alongside offline portal generation.
+- [Publishing Index](README.md): Indexes `sync_github_wiki.py` as the GitHub Wiki one-way mirror.
+- [Production Release Workflow](../workflows/production_release.md): Invokes `sync_github_wiki.py` after `master` releases to publish updated Wiki documentation.
+- [CICD Architecture](../../../architecture/cicd.md): Documents one-way GitHub Wiki synchronization alongside offline portal generation.

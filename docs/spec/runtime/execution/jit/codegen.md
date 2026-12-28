@@ -145,12 +145,12 @@ Inside `OpCode::CallSymbol`, `try_emit_sync_call_symbol` intercepts monomorphize
 ## References
 
 ### Uses / Redirects To
-- [JIT Eligibility & Modes](eligibility.md) — Supplies `InferredFunctionTypes`, `used_masks`, and pre-compiled callee `FuncId`s.
-- [JIT Slow-Path Bridge](slow_path_bridge.md) — Defines `JitContext` offsets and all `solix_rt_*` C-ABI helpers called from IR.
-- [Object Layout](../../memory/object_layout.md) — Specifies `BlockHeader`, `vtable_id`, and `ArrayRef` header offsets read/written by inline paths.
-- [ARC](../../memory/arc.md) — Defines `MAX_REF_COUNT`, immortal blocks, and reference-count invariants.
-- [Cycle Collector](../../memory/cycle_collector.md) — Explains why `DecRef` falls back to `rt_dec_ref` when `cycle_collector_enabled != 0`.
+- [JIT Eligibility & Modes](eligibility.md): Supplies `InferredFunctionTypes`, `used_masks`, and pre-compiled callee `FuncId`s.
+- [JIT Slow-Path Bridge](slow_path_bridge.md): Defines `JitContext` offsets and all `solix_rt_*` C-ABI helpers called from IR.
+- [Object Layout](../../memory/object_layout.md): Specifies `BlockHeader`, `vtable_id`, and `ArrayRef` header offsets read/written by inline paths.
+- [ARC](../../memory/arc.md): Defines `MAX_REF_COUNT`, immortal blocks, and reference-count invariants.
+- [Cycle Collector](../../memory/cycle_collector.md): Explains why `DecRef` falls back to `rt_dec_ref` when `cycle_collector_enabled != 0`.
 
 ### Used By / Referenced From
-- [JIT Index](README.md) — Overview of the Cranelift JIT subsystem.
-- [VM Built-in Intrinsics](../builtins.md) — References direct `fsqrt` lowering for `Math::sqrt` and `sqrt`.
+- [JIT Index](README.md): Overview of the Cranelift JIT subsystem.
+- [VM Built-in Intrinsics](../builtins.md): References direct `fsqrt` lowering for `Math::sqrt` and `sqrt`.

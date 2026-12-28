@@ -22,6 +22,8 @@ pub const BIT_STOP_ABORT: u32 = 1 << 1;
 pub const BIT_STW_PAUSE: u32 = 1 << 2;
 /// Safepoint flag bit: Stage 1 `ThreadInterruptedException` has already been thrown on this thread.
 pub const BIT_INTERRUPT_DELIVERED: u32 = 1 << 3;
+/// Safepoint flag bit: Cooperative fiber yield requested.
+pub const BIT_COOPERATIVE_YIELD: u32 = 1 << 4;
 
 /// Default safepoint countdown interval between atomic safepoint polls (interpreter & JIT).
 pub const DEFAULT_SAFEPOINT_POLL_INTERVAL: u32 = 256;
@@ -103,6 +105,28 @@ pub struct UncaughtExceptionRecord {
     pub formatted_message: String,
 }
 
+/// Waiter entry registered by a suspended fiber on a thread handle or sync wait queue.
+#[derive(Debug, Clone)]
+pub struct FiberWaiter {
+    /// Identifier of the suspended fiber inside its owning scheduler.
+    pub fiber_id: u64,
+    /// OS thread handle of the scheduler running this fiber (supports cross-OS-thread wakeups).
+    pub unparker: std::thread::Thread,
+    /// Lock-free wake flag checked by the scheduler when draining waiters.
+    pub wake_flag: Arc<AtomicBool>,
+}
+
+/// Lazily allocated side-table on `VmThreadHandle` keeping the hot control block compact.
+#[derive(Default)]
+pub struct ThreadExtraState {
+    /// Captured return value or error when an entrypoint executes via `entry_thread_mode == Os`.
+    pub entry_result: Mutex<Option<Result<Value, RuntimeError>>>,
+    /// Suspended fibers waiting for this thread/fiber to terminate.
+    pub fiber_waiters: Mutex<Vec<FiberWaiter>>,
+    /// OS thread running the fiber scheduler that owns this fiber handle (if any).
+    pub fiber_scheduler_unparker: Mutex<Option<std::thread::Thread>>,
+}
+
 /// Internal park/wakeup coordination state protected by `park_mutex`.
 #[derive(Debug, Default)]
 struct ParkState {
@@ -125,8 +149,8 @@ pub struct VmThreadHandle {
     pub is_daemon: AtomicBool,
     pub detached: AtomicBool,
     pub handle_dropped: AtomicBool,
-    pub in_native_call: AtomicBool,
-    pub in_vm_callback: AtomicBool,
+    pub in_native_call: AtomicU32,
+    pub in_vm_callback: AtomicU32,
     pub stw_parked: AtomicBool,
     pub priority: AtomicU8,
     pub stack_size_bytes: AtomicUsize,
@@ -143,6 +167,8 @@ pub struct VmThreadHandle {
     pub os_thread_handle: Mutex<Option<PlatformThreadHandle>>,
     pub parent_inline_handle: Mutex<Option<Arc<VmThreadHandle>>>,
     pub active_sync_queue: Mutex<Option<Arc<VmSyncWaitQueue>>>,
+    /// Lazily allocated entry result and fiber waiter list (1 pointer when unused).
+    pub extra: std::sync::OnceLock<Box<ThreadExtraState>>,
 }
 
 impl std::fmt::Debug for VmThreadHandle {
@@ -168,8 +194,8 @@ impl VmThreadHandle {
             is_daemon: AtomicBool::new(false),
             detached: AtomicBool::new(false),
             handle_dropped: AtomicBool::new(false),
-            in_native_call: AtomicBool::new(false),
-            in_vm_callback: AtomicBool::new(false),
+            in_native_call: AtomicU32::new(0),
+            in_vm_callback: AtomicU32::new(0),
             stw_parked: AtomicBool::new(false),
             priority: AtomicU8::new(ThreadPriority::Normal as u8),
             stack_size_bytes: AtomicUsize::new(0),
@@ -186,6 +212,7 @@ impl VmThreadHandle {
             os_thread_handle: Mutex::new(None),
             parent_inline_handle: Mutex::new(None),
             active_sync_queue: Mutex::new(None),
+            extra: std::sync::OnceLock::new(),
         }
     }
 
@@ -205,6 +232,86 @@ impl VmThreadHandle {
             *published = Some(join_handle);
         }
         start_gate.wait();
+    }
+
+    pub(crate) fn new_detached_placeholder() -> Self {
+        Self::new(0, String::new())
+    }
+
+    pub(crate) fn extra_state(&self) -> &ThreadExtraState {
+        self.extra
+            .get_or_init(|| Box::new(ThreadExtraState::default()))
+    }
+
+    pub(crate) fn set_fiber_scheduler_unparker(&self, unparker: std::thread::Thread) {
+        *self
+            .extra_state()
+            .fiber_scheduler_unparker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(unparker);
+    }
+
+    pub(crate) fn wake_fiber_scheduler(&self) {
+        let Some(extra) = self.extra.get() else {
+            return;
+        };
+        if let Some(unparker) = extra
+            .fiber_scheduler_unparker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .cloned()
+        {
+            unparker.unpark();
+        }
+    }
+
+    pub(crate) fn wake_all_fiber_waiters(&self) {
+        let Some(extra) = self.extra.get() else {
+            return;
+        };
+        let waiters: Vec<FiberWaiter> = {
+            let mut guard = extra
+                .fiber_waiters
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *guard)
+        };
+        for waiter in waiters {
+            waiter.wake_flag.store(true, Ordering::Release);
+            waiter.unparker.unpark();
+        }
+    }
+
+    pub(crate) fn register_fiber_waiter(&self, waiter: FiberWaiter) {
+        if self.get_state() == ThreadState::Terminated {
+            waiter.wake_flag.store(true, Ordering::Release);
+            waiter.unparker.unpark();
+            return;
+        }
+        let mut guard = self
+            .extra_state()
+            .fiber_waiters
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.get_state() == ThreadState::Terminated {
+            drop(guard);
+            waiter.wake_flag.store(true, Ordering::Release);
+            waiter.unparker.unpark();
+            return;
+        }
+        guard.push(waiter);
+    }
+
+    pub(crate) fn unregister_fiber_waiter(&self, fiber_id: u64) {
+        let Some(extra) = self.extra.get() else {
+            return;
+        };
+        let mut guard = extra
+            .fiber_waiters
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.retain(|waiter| waiter.fiber_id != fiber_id);
     }
 
     pub(crate) fn detach(&self) {
@@ -244,9 +351,11 @@ impl VmThreadHandle {
             usize::try_from(stack_bytes).map_err(|_| RuntimeError::ThreadStateError {
                 reason: format!("Invalid stack size {stack_bytes} bytes"),
             })?;
-        if stack_size == 0 {
+        if !(4096..=256 * 1024 * 1024).contains(&stack_size) {
             return Err(RuntimeError::ThreadStateError {
-                reason: format!("Invalid stack size {stack_bytes} bytes"),
+                reason: format!(
+                    "Invalid stack size {stack_bytes} bytes (must be between 4096 and 268435456)"
+                ),
             });
         }
         self.stack_size_bytes.store(stack_size, Ordering::Release);
@@ -256,7 +365,7 @@ impl VmThreadHandle {
     /// Returns the current lifecycle [`ThreadState`].
     #[must_use]
     pub fn get_state(&self) -> ThreadState {
-        ThreadState::from_u8(self.state.load(Ordering::Acquire))
+        ThreadState::from_u8(self.state.load(Ordering::SeqCst))
     }
 
     /// Transitions `self` into a blocked state (`Waiting` or `Sleeping`) using `SeqCst`
@@ -336,6 +445,7 @@ impl VmThreadHandle {
         {
             queue.condvar.notify_all();
         }
+        self.wake_fiber_scheduler();
     }
 
     /// Parks the calling thread on this handle's condvar for up to `timeout`, waking immediately
@@ -354,7 +464,7 @@ impl VmThreadHandle {
         // active_count / non_daemon_count.
         let prev = self
             .state
-            .swap(ThreadState::Terminated as u8, Ordering::AcqRel);
+            .swap(ThreadState::Terminated as u8, Ordering::SeqCst);
         let mut guard = self
             .park_mutex
             .lock()
@@ -406,6 +516,7 @@ struct SyncWaitQueueState {
     broadcast_epoch: u64,
     single_wakeups: u64,
     waiter_count: u64,
+    fiber_waiters: Vec<FiberWaiter>,
 }
 
 /// Host synchronization wait queue used by guest `Mutex<T>` and `ConditionVariable`.
@@ -414,6 +525,89 @@ pub struct VmSyncWaitQueue {
     state: Mutex<SyncWaitQueueState>,
     condvar: Condvar,
     pub waiting_writers: AtomicU32,
+}
+
+impl VmSyncWaitQueue {
+    /// Registers a suspended fiber waiter on this wait queue for immediate wakeup on notify.
+    pub(crate) fn register_fiber_waiter(&self, waiter: FiberWaiter) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.waiter_count += 1;
+        state.fiber_waiters.push(waiter);
+    }
+
+    /// Registers a fiber waiter without incrementing `waiter_count` (already tracked by caller).
+    pub(crate) fn register_fiber_waiter_only(&self, waiter: FiberWaiter) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.fiber_waiters.push(waiter);
+    }
+
+    /// Unregisters a suspended fiber waiter (called after waking or timing out).
+    pub(crate) fn unregister_fiber_waiter(&self, fiber_id: u64) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.waiter_count > 0 {
+            state.waiter_count -= 1;
+        }
+        state
+            .fiber_waiters
+            .retain(|waiter| waiter.fiber_id != fiber_id);
+    }
+
+    /// Unregisters a fiber waiter without decrementing `waiter_count`.
+    pub(crate) fn unregister_fiber_waiter_only(&self, fiber_id: u64) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state
+            .fiber_waiters
+            .retain(|waiter| waiter.fiber_id != fiber_id);
+    }
+
+    /// Returns the current broadcast epoch for missed-notification checks.
+    #[must_use]
+    pub fn current_broadcast_epoch(&self) -> u64 {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.broadcast_epoch
+    }
+
+    /// Non-consuming check for a pending single-wake credit or broadcast epoch advance.
+    #[must_use]
+    pub fn has_pending_signal(&self, seen_epoch: u64) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.broadcast_epoch != seen_epoch || state.single_wakeups > 0
+    }
+
+    /// Attempts to consume a pending single-wake credit or detect a broadcast epoch advance.
+    #[must_use]
+    pub fn try_consume_signal(&self, seen_epoch: u64) -> bool {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.broadcast_epoch != seen_epoch {
+            return true;
+        }
+        if state.single_wakeups > 0 {
+            state.single_wakeups -= 1;
+            return true;
+        }
+        false
+    }
 }
 
 pub(crate) struct VmSyncWaiterGuard {
@@ -609,6 +803,12 @@ impl ThreadManager {
             state.broadcast_epoch = state.broadcast_epoch.wrapping_add(1);
             // Clear pending single_wakeups so broadcast supersedes prior single-wake credits.
             state.single_wakeups = 0;
+            let woken_fibers: Vec<FiberWaiter> = std::mem::take(&mut state.fiber_waiters);
+            drop(state);
+            for waiter in woken_fibers {
+                waiter.wake_flag.store(true, Ordering::Release);
+                waiter.unparker.unpark();
+            }
             queue.condvar.notify_all();
         }
     }
@@ -633,6 +833,16 @@ impl ThreadManager {
             if state.single_wakeups < state.waiter_count {
                 state.single_wakeups += 1;
             }
+            let woken_fiber = if !state.fiber_waiters.is_empty() {
+                Some(state.fiber_waiters.remove(0))
+            } else {
+                None
+            };
+            drop(state);
+            if let Some(waiter) = woken_fiber {
+                waiter.wake_flag.store(true, Ordering::Release);
+                waiter.unparker.unpark();
+            }
             queue.condvar.notify_one();
         }
     }
@@ -647,6 +857,12 @@ impl ThreadManager {
             state.broadcast_epoch = state.broadcast_epoch.wrapping_add(1);
             // Clear pending single_wakeups so broadcast supersedes prior single-wake credits.
             state.single_wakeups = 0;
+            let woken_fibers: Vec<FiberWaiter> = std::mem::take(&mut state.fiber_waiters);
+            drop(state);
+            for waiter in woken_fibers {
+                waiter.wake_flag.store(true, Ordering::Release);
+                waiter.unparker.unpark();
+            }
             queue.condvar.notify_all();
         }
     }
@@ -830,6 +1046,7 @@ impl ThreadManager {
             }
         }
         self.stw_condvar.notify_all();
+        handle.wake_all_fiber_waiters();
     }
 
     /// Returns monotonic nanoseconds elapsed since `vm_epoch`.
@@ -1066,6 +1283,17 @@ impl ThreadManager {
                         reason: "Thread interrupted while waiting in join()".to_string(),
                     });
                 }
+                let deadline_ns = waiter_handle.abort_deadline_ns.load(Ordering::Acquire);
+                if (flags & BIT_STOP_INTERRUPT) != 0
+                    && deadline_ns > 0
+                    && self.now_ns() >= deadline_ns
+                {
+                    self.force_abort(waiter_handle);
+                    break Err(RuntimeError::ThreadAborted {
+                        thread_id: waiter_handle.thread_id,
+                        reason: "Thread stop timeout expired while waiting in join()".to_string(),
+                    });
+                }
             }
 
             let step_timeout = match max_wait {
@@ -1152,17 +1380,32 @@ impl ThreadManager {
         self.request_stop(target, timeout_ms, budget_ticks);
         let (eff_timeout_ms, _) = self.effective_stop_limits(target, timeout_ms, budget_ticks);
         // Wait without letting waiter's own non-abort interrupt skip cleaning up child thread.
-        let deadline = Instant::now() + Duration::from_millis(eff_timeout_ms);
+        let in_fiber = crate::vm::fiber::is_in_fiber();
+        let deadline = Instant::now().checked_add(Duration::from_millis(eff_timeout_ms));
         loop {
             if target.get_state() == ThreadState::Terminated {
                 break;
             }
             let now = Instant::now();
-            if now >= deadline {
+            if let Some(limit) = deadline
+                && now >= limit
+            {
                 self.force_abort(target);
                 break;
             }
-            let slice = (deadline - now).min(Duration::from_millis(10));
+            if in_fiber {
+                let _ = crate::vm::fiber::suspend_current(
+                    crate::vm::fiber::FiberYieldReason::WaitThread {
+                        target: Arc::clone(target),
+                        deadline,
+                        wake_on_stop: false,
+                    },
+                );
+                continue;
+            }
+            let slice = deadline.map_or(Duration::from_millis(10), |limit| {
+                (limit - now).min(Duration::from_millis(10))
+            });
             let guard = target
                 .park_mutex
                 .lock()
@@ -1172,15 +1415,28 @@ impl ThreadManager {
             }
             let _ = target.park_condvar.wait_timeout(guard, slice);
         }
-        let abort_deadline = Instant::now() + Duration::from_millis(eff_timeout_ms.max(1000));
+        let abort_deadline =
+            Instant::now().checked_add(Duration::from_millis(eff_timeout_ms.max(1000)));
         while target.get_state() != ThreadState::Terminated {
-            if Instant::now() >= abort_deadline {
+            if let Some(limit) = abort_deadline
+                && Instant::now() >= limit
+            {
                 return Err(RuntimeError::ThreadStateError {
                     reason: format!(
                         "Thread {} did not terminate after forced abort",
                         target.thread_id
                     ),
                 });
+            }
+            if in_fiber {
+                let _ = crate::vm::fiber::suspend_current(
+                    crate::vm::fiber::FiberYieldReason::WaitThread {
+                        target: Arc::clone(target),
+                        deadline: abort_deadline,
+                        wake_on_stop: false,
+                    },
+                );
+                continue;
             }
             let guard = target
                 .park_mutex
@@ -1189,7 +1445,9 @@ impl ThreadManager {
             if guard.finished || target.get_state() == ThreadState::Terminated {
                 break;
             }
-            let remaining = abort_deadline.saturating_duration_since(Instant::now());
+            let remaining = abort_deadline.map_or(Duration::from_millis(10), |limit| {
+                limit.saturating_duration_since(Instant::now())
+            });
             let _ = target
                 .park_condvar
                 .wait_timeout(guard, remaining.min(Duration::from_millis(10)));
@@ -1296,8 +1554,8 @@ impl ThreadManager {
         let any_unparked = || {
             handles.iter().any(|handle| {
                 let state = ThreadState::from_u8(handle.state.load(Ordering::SeqCst));
-                let parked_in_pure_extern = handle.in_native_call.load(Ordering::SeqCst)
-                    && !handle.in_vm_callback.load(Ordering::SeqCst);
+                let parked_in_pure_extern = handle.in_native_call.load(Ordering::SeqCst) != 0
+                    && handle.in_vm_callback.load(Ordering::SeqCst) == 0;
                 handle.thread_id != collector_thread_id
                     && matches!(
                         state,
@@ -1707,8 +1965,8 @@ mod tests {
         let manager = ThreadManager::new(0, 5000, 10_000, 64, Arc::new(AtomicBool::new(true)));
         let worker = manager.create_thread("native-worker".to_string());
         manager.mark_thread_starting(&worker).expect("start worker");
-        worker.in_native_call.store(true, Ordering::Release);
-        worker.in_vm_callback.store(true, Ordering::Release);
+        worker.in_native_call.store(1, Ordering::Release);
+        worker.in_vm_callback.store(1, Ordering::Release);
 
         assert!(manager.begin_stw_pause(1).is_none());
         assert_eq!(
@@ -1716,8 +1974,8 @@ mod tests {
             0
         );
         assert_eq!(worker.get_state(), ThreadState::Running);
-        worker.in_vm_callback.store(false, Ordering::Release);
-        worker.in_native_call.store(false, Ordering::Release);
+        worker.in_vm_callback.store(0, Ordering::Release);
+        worker.in_native_call.store(0, Ordering::Release);
         manager.mark_thread_finished(&worker);
     }
 
@@ -1726,7 +1984,7 @@ mod tests {
         let manager = ThreadManager::new(0, 5000, 10_000, 64, Arc::new(AtomicBool::new(true)));
         let worker = manager.create_thread("pure-extern-worker".to_string());
         manager.mark_thread_starting(&worker).expect("start worker");
-        worker.in_native_call.store(true, Ordering::Release);
+        worker.in_native_call.store(1, Ordering::Release);
 
         let start = Instant::now();
         let gate = manager.begin_stw_pause(1);
@@ -1737,7 +1995,7 @@ mod tests {
         assert!(start.elapsed() < Duration::from_millis(50));
         drop(gate);
         manager.end_stw_pause();
-        worker.in_native_call.store(false, Ordering::Release);
+        worker.in_native_call.store(0, Ordering::Release);
         manager.mark_thread_finished(&worker);
     }
 
@@ -1972,5 +2230,21 @@ mod tests {
         manager.mark_thread_finished(&handle);
         assert_eq!(manager.active_count.load(Ordering::Acquire), 1);
         assert_eq!(manager.non_daemon_count.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn test_has_pending_signal_does_not_consume_single_wakeup() {
+        let manager = ThreadManager::new(0, 5000, 10_000, 8, Arc::new(AtomicBool::new(false)));
+        let queue_id = manager.create_wait_queue();
+        let queue = manager.get_wait_queue(queue_id).expect("queue");
+        let _registration = manager.register_waiter(Arc::clone(&queue));
+        let epoch = manager.current_broadcast_epoch(&queue);
+        assert!(!queue.has_pending_signal(epoch));
+        manager.notify_one_wait_queue(queue_id);
+        assert!(queue.has_pending_signal(epoch));
+        assert!(queue.has_pending_signal(epoch));
+        assert!(queue.try_consume_signal(epoch));
+        assert!(!queue.has_pending_signal(epoch));
+        assert!(!queue.try_consume_signal(epoch));
     }
 }

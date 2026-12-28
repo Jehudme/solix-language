@@ -27,7 +27,7 @@ Concrete specializations are keyed by `GenericBlueprintRegistry::mangle_name`, w
 
 When a specialization is not yet cached, `monomorphize_class` increments `current_instantiation_depth` and delegates to `monomorphize_class_inner`, decrementing the depth counter when the call returns. If `current_instantiation_depth` reaches `MAXIMUM_GENERIC_INSTANTIATION_DEPTH` (`64`), specialization aborts immediately with `BindingError::GenericInstantiationDepthExceeded` (`E0318`) to prevent unbounded recursive instantiations such as self-referential generic expansions from exhausting the compiler stack.
 
-Inside `monomorphize_class_inner`, the registry resolves the blueprint (returning `BindingError::UndefinedSymbol` if missing) and compares `blueprint.parameter_names.len()` against `type_arguments.len()`. Any count mismatch emits `BindingError::GenericArityMismatch` (`E0216`). Next, the monomorphizer iterates over each `(generic_param, concrete_type)` pair and checks every bound annotation on the type parameter. Each bound annotation is resolved in the blueprint's defining `source_id` via `resolve_type_annotation`, and the concrete argument must either equal the bound type or satisfy `concrete_type.is_assignable_to(&bound_type, ...)`—where interface satisfaction is verified by inspecting `layout.itable_methods.contains_key(target_name)` for the concrete class layout. Any unsatisfied bound (excluding `Type::Error` recovery placeholders) appends `BindingError::GenericTypeConstraintViolation` (`E0297`), and all collected constraint errors are returned together before any AST cloning occurs.
+Inside `monomorphize_class_inner`, the registry resolves the blueprint (returning `BindingError::UndefinedSymbol` if missing) and compares `blueprint.parameter_names.len()` against `type_arguments.len()`. Any count mismatch emits `BindingError::GenericArityMismatch` (`E0216`). Next, the monomorphizer iterates over each `(generic_param, concrete_type)` pair and checks every bound annotation on the type parameter. Each bound annotation is resolved in the blueprint's defining `source_id` via `resolve_type_annotation`, and the concrete argument must either equal the bound type or satisfy `concrete_type.is_assignable_to(&bound_type, ...)`, where interface satisfaction is verified by inspecting `layout.itable_methods.contains_key(target_name)` for the concrete class layout. Any unsatisfied bound (excluding `Type::Error` recovery placeholders) appends `BindingError::GenericTypeConstraintViolation` (`E0297`), and all collected constraint errors are returned together before any AST cloning occurs.
 
 > [!WARNING]
 > Recursive generic types whose instantiation chain exceeds `64` nested levels fail compilation with `E0318` (`GenericInstantiationDepthExceeded`). Arity mismatches emit `E0216`, and unsatisfied interface or class bounds emit `E0297`.
@@ -43,10 +43,10 @@ A fresh `vtable_id` is allocated from `next_vtable_id`, and `ClassLayout` is pop
 ## References
 
 ### Uses / Redirects To
-- [Optimizer Index](README.md) — Positions monomorphization alongside pre-emission AST and post-emission bytecode passes.
-- [Binder Errors](../../diagnostics/binder_errors.md) — Documents diagnostic codes `E0216`, `E0297`, and `E0318` emitted during specialization.
-- [Optimization Presets](../../project_config/optimization_presets.md) — Explains how optimization presets interact with downstream passes on monomorphized ASTs.
+- [Optimizer Index](README.md): Positions monomorphization alongside pre-emission AST and post-emission bytecode passes.
+- [Binder Errors](../../diagnostics/binder_errors.md): Documents diagnostic codes `E0216`, `E0297`, and `E0318` emitted during specialization.
+- [Optimization Presets](../../project_config/optimization_presets.md): Explains how optimization presets interact with downstream passes on monomorphized ASTs.
 
 ### Used By / Referenced From
-- [Optimizer Index](README.md) — Indexes `monomorphizer.rs` as the generic specialization stage.
-- [Generic Declaration](../../../language/statements/declarations/generic.md) — Defines the `.slx` generic class and bound syntax consumed by `GenericBlueprintRegistry`.
+- [Optimizer Index](README.md): Indexes `monomorphizer.rs` as the generic specialization stage.
+- [Generic Declaration](../../../language/statements/declarations/generic.md): Defines the `.slx` generic class and bound syntax consumed by `GenericBlueprintRegistry`.

@@ -65,18 +65,18 @@ python3 scripts/ci/render_coverage_summary.py \
 | `--pr-mode` | `false` | Focuses report on modified subsystems and base-branch deltas. |
 | `--step-summary` | `false` | Appends rendered Markdown to `$GITHUB_STEP_SUMMARY` when set. |
 | `--minimum-coverage-floor <float>` | `55.0` | Line coverage threshold percentage for `PASSED` / `FAILED` callout and per-crate `PASS`/`WARN` badges. |
-| Exit `0` / `1` | — | Exits `0` on successful render (even if `--base-input` or `TOTAL` parsing warns); exits `1` if `--input` is missing. |
+| Exit `0` / `1` | - | Exits `0` on successful render (even if `--base-input` or `TOTAL` parsing warns); exits `1` if `--input` is missing. |
 
 If `--base-input` cannot be read or parsed, the script prints a warning to `stderr` and continues without base deltas. If `parse_coverage_summary` cannot locate a `TOTAL` row, it emits a `> [!WARNING]` banner followed by the raw summary text in a fenced block so CI diagnostics stay intact.
 
 ## References
 
 ### Uses / Redirects To
-- [Verification Index](README.md) — Indexes all verification and governance specifications, including the coverage gate.
-- [CI Workflow](../workflows/ci.md) — Executes workspace `cargo llvm-cov` collection and passes summary outputs to this renderer.
-- [Changed Subsystem Detector (`detect_changed_subsystems.py`)](subsystem_detection.md) — Determines which repository subsystems changed so pull request coverage deltas can focus on affected crates.
+- [Verification Index](README.md): Indexes all verification and governance specifications, including the coverage gate.
+- [CI Workflow](../workflows/ci.md): Executes workspace `cargo llvm-cov` collection and passes summary outputs to this renderer.
+- [Changed Subsystem Detector (`detect_changed_subsystems.py`)](subsystem_detection.md): Determines which repository subsystems changed so pull request coverage deltas can focus on affected crates.
 
 ### Used By / Referenced From
-- [Verification Index](README.md) — Lists this specification as the normative reference for `render_coverage_summary.py`.
-- [Governance & Docs Unit Tests (`test_governance_and_docs.py`)](governance_tests.md) — Verifies subsystem parsing, Markdown rendering, and pull request delta classification in `CoverageSummaryRendererTests`.
-- [CICD Architecture](../../../architecture/cicd.md) — Summarizes how coverage gates fit into the overall continuous integration pipeline.
+- [Verification Index](README.md): Lists this specification as the normative reference for `render_coverage_summary.py`.
+- [Governance & Docs Unit Tests (`test_governance_and_docs.py`)](governance_tests.md): Verifies subsystem parsing, Markdown rendering, and pull request delta classification in `CoverageSummaryRendererTests`.
+- [CICD Architecture](../../../architecture/cicd.md): Summarizes how coverage gates fit into the overall continuous integration pipeline.

@@ -77,15 +77,51 @@ pub fn rename_symbol_checked(
         return Err("Cannot rename external or read-only library symbol".to_string());
     }
 
-    // 2. Check for scope collision with existing symbol in the same enclosing scope
+    // 2. Check for scope collision in the same enclosing scope (cross-file for same package/parent)
+    // and in overlapping local variable/parameter scopes.
     if let Some(semantic) = &snapshot.last_good_semantic {
-        let has_collision = semantic.symbol_table.symbols.iter().any(|candidate| {
-            candidate.id != target_symbol.id
-                && candidate.source_id == snapshot.source_id
-                && candidate.parent_symbol == target_symbol.parent_symbol
-                && candidate.name == new_name
+        let target_package = semantic
+            .symbol_table
+            .file_packages
+            .get(target_symbol.source_id as usize)
+            .map(String::as_str);
+        let has_global_collision = semantic.symbol_table.symbols.iter().any(|candidate| {
+            if candidate.id == target_symbol.id || candidate.name != new_name {
+                return false;
+            }
+            if candidate.parent_symbol != target_symbol.parent_symbol {
+                return false;
+            }
+            if target_symbol.parent_symbol.is_some() {
+                return true;
+            }
+            if candidate.source_id == target_symbol.source_id {
+                return true;
+            }
+            let cand_package = semantic
+                .symbol_table
+                .file_packages
+                .get(candidate.source_id as usize)
+                .map(String::as_str);
+            target_package.is_some() && target_package == cand_package
         });
-        if has_collision {
+        let has_local_collision = semantic
+            .symbol_table
+            .local_symbols
+            .iter()
+            .find(|loc| loc.symbol_id == target_symbol.id)
+            .is_some_and(|target_local| {
+                semantic.symbol_table.local_symbols.iter().any(|other| {
+                    other.symbol_id != target_local.symbol_id
+                        && other.source_id == target_local.source_id
+                        && other.name == new_name
+                        && ((other.scope_span.start <= target_local.decl_span.end
+                            && target_local.decl_span.start <= other.scope_span.end)
+                            || (target_local.scope_span.start <= other.decl_span.end
+                                && other.decl_span.start <= target_local.scope_span.end))
+                })
+            });
+        if has_global_collision || has_local_collision {
             return Err(format!("Symbol '{new_name}' already exists in this scope"));
         }
     }

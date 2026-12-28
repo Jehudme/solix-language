@@ -17,7 +17,7 @@ Enforcing `private` spans the lexer, parser, semantic binder, and API exporter w
 > [!IMPORTANT]
 > Because `private` is strictly a member-encapsulation modifier in Solix, it is **not** permitted on top-level `class`, `interface`, `enum`, or free function declarations. Use [`internal`](internal.md) when you want a top-level type or package function to remain invisible outside the declaring package.
 
-At the emission and binary packaging boundary, `private` suppresses symbol exposure while preserving binary object layout integrity. The [API exporter](../../compilation/pipeline/emitter/api_export.md) omits `private` methods and constructors from Section-7 exported API headers in release builds, and the [pipeline emitter](../../../../crates/solix-compilation/src/phases/emitter/pipeline.rs) sets `CompiledFunction::is_public = false` while tagging `DeclarationModifier::Private` in the `.slxb` `ExportManifest`. For instance fields, however, `export_api.rs` retains field slots (anonymizing type names where required) so external subclasses inherit accurate byte offsets in `ClassLayout`.
+At the emission and binary packaging boundary, `private` suppresses symbol exposure while preserving binary object layout integrity. The [API exporter](../../compilation/pipeline/emitter/api_export.md) omits `private` methods and constructors from Section-7 exported API headers in release builds, and the `pipeline emitter` sets `CompiledFunction::is_public = false` while tagging `DeclarationModifier::Private` in the `.slxb` `ExportManifest`. For instance fields, however, `export_api.rs` retains field slots (anonymizing type names where required) so external subclasses inherit accurate byte offsets in `ClassLayout`.
 
 ## Syntax and Lexical Grammar
 
@@ -88,7 +88,7 @@ public class Main {
 
 Attempting to apply `private` to top-level declarations, combine it with virtual dispatch, or access a `private` member from outside its declaring class triggers distinct compile-time diagnostics across the parser and semantic binder:
 
-```solix
+```solix,compile_fail
 package demo.invalid_private;
 
 // Anti-Pattern: 'private' on a top-level class triggers E0196 (InvalidClassModifier)
@@ -116,19 +116,19 @@ In this invalid snippet, the parser catches `private class` with `E0196`, Pass 2
 ## References
 
 ### Uses / Redirects To
-- [Modifiers Index](README.md) — Parent modifiers overview comparing visibility qualifiers across declaration kinds.
-- [Modifier `public`](public.md) — Contrast with unrestricted cross-package visibility and public API export.
-- [Modifier `protected`](protected.md) — Subclass-accessible visibility modifier for extensible class members.
-- [Modifier `internal`](internal.md) — Package-scoped visibility modifier required for hiding top-level types and free functions.
-- [Modifier `weak`](weak.md) — Often paired with `private` on reference fields to prevent ARC retain cycles.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Explains Pass 3 member access enforcement (`E0208`).
-- [Binder Type Hierarchy](../../compilation/pipeline/binder/type_hierarchy.md) — Details Pass 2 conflicts between `private` and `virtual`/`override`/`abstract` (`E0274`).
-- [API Export Emitter](../../compilation/pipeline/emitter/api_export.md) — Documents how `private` methods are stripped while field layout offsets are preserved.
-- [Parser Diagnostics](../../compilation/diagnostics/parser_errors.md) — Catalogs `E0117`, `E0130`, `E0172`, `E0173`, and `E0196`–`E0200`.
-- [Binder Diagnostics](../../compilation/diagnostics/binder_errors.md) — Catalogs `E0208`, `E0274`, and `E0275`.
+- [Modifiers Index](README.md): Parent modifiers overview comparing visibility qualifiers across declaration kinds.
+- [Modifier `public`](public.md): Contrast with unrestricted cross-package visibility and public API export.
+- [Modifier `protected`](protected.md): Subclass-accessible visibility modifier for extensible class members.
+- [Modifier `internal`](internal.md): Package-scoped visibility modifier required for hiding top-level types and free functions.
+- [Modifier `weak`](weak.md): Often paired with `private` on reference fields to prevent ARC retain cycles.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Explains Pass 3 member access enforcement (`E0208`).
+- [Binder Type Hierarchy](../../compilation/pipeline/binder/type_hierarchy.md): Details Pass 2 conflicts between `private` and `virtual`/`override`/`abstract` (`E0274`).
+- [API Export Emitter](../../compilation/pipeline/emitter/api_export.md): Documents how `private` methods are stripped while field layout offsets are preserved.
+- [Parser Diagnostics](../../compilation/diagnostics/parser_errors.md): Catalogs `E0117`, `E0130`, `E0172`, `E0173`, and `E0196`–`E0200`.
+- [Binder Diagnostics](../../compilation/diagnostics/binder_errors.md): Catalogs `E0208`, `E0274`, and `E0275`.
 
 ### Used By / Referenced From
-- [Modifiers Index](README.md) — Lists `private` in the normative modifier matrix and navigation index.
-- [Field Declaration](../statements/declarations/field.md) — Documents `private` encapsulation of class state.
-- [Method & Function Declaration](../statements/declarations/method.md) — Documents `private` helper methods and `private static native` bindings.
-- [Constructor Declaration](../statements/declarations/constructor.md) — Documents `private` constructors for factory-only instantiation patterns.
+- [Modifiers Index](README.md): Lists `private` in the normative modifier matrix and navigation index.
+- [Field Declaration](../statements/declarations/field.md): Documents `private` encapsulation of class state.
+- [Method & Function Declaration](../statements/declarations/method.md): Documents `private` helper methods and `private static native` bindings.
+- [Constructor Declaration](../statements/declarations/constructor.md): Documents `private` constructors for factory-only instantiation patterns.

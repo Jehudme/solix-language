@@ -12,12 +12,12 @@
 
 The `default(Type)` expression produces the canonical zero-initialized or `null` value for any Solix type annotation, modeled in the AST as `Expression::Default { span, target_type }`. It gives generic containers, resettable state machines, and conditional initializers a uniform way to materialize a type-safe initial value (`0` for integers and `char`, `0.0` for floats, `false` for `bool`, and `null` for classes, interfaces, `string`, arrays, tuples, and function pointers) without branching on whether the target type is an unboxed scalar or an ARC-managed reference.
 
-Because the `default` keyword also introduces the fallback branch in [`switch`](../statements/control_flow/switch.md) statements (`default:`), [`parse_primary`](../../../../crates/solix-compilation/src/phases/parser/parser.rs) treats `TokenKind::KeywordDefault` as an expression start only inside expression positions, requiring parenthesized `type_annotation` syntax `(Type)` (`E0160` and `E0104` if parentheses are missing). Pass 3 in [`pass3_type_checking.rs`](../../../../crates/solix-compilation/src/phases/binder/passes/pass3_type_checking.rs) resolves `target_type` directly via `resolve_type_annotation()` and assigns the expression that exact semantic [`Type`](../types.md).
+Because the `default` keyword also introduces the fallback branch in [`switch`](../statements/control_flow/switch.md) statements (`default:`), `parse_primary` treats `TokenKind::KeywordDefault` as an expression start only inside expression positions, requiring parenthesized `type_annotation` syntax `(Type)` (`E0160` and `E0104` if parentheses are missing). Pass 3 in `pass3_type_checking.rs` resolves `target_type` directly via `resolve_type_annotation()` and assigns the expression that exact semantic [`Type`](../types.md).
 
 > [!NOTE]
-> For all reference types—including classes, interfaces, `string`, `ElementType[]` arrays, `tuple<...>`, and `RetType(*)(ParamType)` function pointers—`default(Type)` always evaluates to `Value::Null` without calling constructors or allocating on the `VirtualHeap`.
+> For all reference types, including classes, interfaces, `string`, `ElementType[]` arrays, `tuple<...>`, and `RetType(*)(ParamType)` function pointers, `default(Type)` always evaluates to `Value::Null` without calling constructors or allocating on the `VirtualHeap`.
 
-During bytecode lowering in [`emitter.rs`](../../../../crates/solix-compilation/src/phases/emitter/emitter.rs), `Expression::Default` selects the minimal immediate instruction for the resolved or monomorphized type (`LoadBool` for `bool`, `LoadI32` for `char` and up to 32-bit integers, `LoadI64` for 64-bit integers, `LoadConst` with `0.0` for floats, and `LoadNull` for references), emitting zero heap allocations and requiring no reference-count increment.
+During bytecode lowering in `emitter.rs`, `Expression::Default` selects the minimal immediate instruction for the resolved or monomorphized type (`LoadBool` for `bool`, `LoadI32` for `char` and up to 32-bit integers, `LoadI64` for 64-bit integers, `LoadConst` with `0.0` for floats, and `LoadNull` for references), emitting zero heap allocations and requiring no reference-count increment.
 
 ## Syntax and Lexical Grammar
 
@@ -27,11 +27,11 @@ During bytecode lowering in [`emitter.rs`](../../../../crates/solix-compilation/
 default_expr ::= "default" "(" type_annotation ")" ;
 ```
 
-In [`parser.rs`](../../../../crates/solix-compilation/src/phases/parser/parser.rs), encountering `TokenKind::KeywordDefault` inside `parse_primary()` consumes `default` and requires an opening `(` (`E0160` `ExpectedOpenParen` if missing). It then invokes `parse_type_annotation()`—supporting primitives, `::`-qualified nominal paths (`E0157` if `.` is used), generic types, tuples, function pointers, and `[]` array brackets, while rejecting non-type tokens with `E0105` (`ExpectedTypeName`)—and closes with `consume_close_paren()` (`E0104` `ExpectedClosingDelimiter` in [Parser Errors](../../compilation/diagnostics/parser_errors.md)).
+In `parser.rs`, encountering `TokenKind::KeywordDefault` inside `parse_primary()` consumes `default` and requires an opening `(` (`E0160` `ExpectedOpenParen` if missing). It then invokes `parse_type_annotation()`, supporting primitives, `::`-qualified nominal paths (`E0157` if `.` is used), generic types, tuples, function pointers, and `[]` array brackets, while rejecting non-type tokens with `E0105` (`ExpectedTypeName`), and closes with `consume_close_paren()` (`E0104` `ExpectedClosingDelimiter` in [Parser Errors](../../compilation/diagnostics/parser_errors.md)).
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
-In [`pass3_type_checking.rs`](../../../../crates/solix-compilation/src/phases/binder/passes/pass3_type_checking.rs), `Expression::Default` delegates directly to `resolve_type_annotation(source_id, source_text, target_type, symbol_table)` and stores the resulting `Type` in `node_types` for the `Expression::Default` span. When `target_type` is an unknown nominal name, `resolve_type_annotation()` yields `Type::Unresolved(...)`, which fails assignability or declaration checks with `E0203` (`TypeMismatch`) or `E0255` (`UnknownTypeInDeclaration`). When `target_type` is `void`, `default(void)` resolves to `Type::Primitive(PrimitiveKind::Void)`, which cannot be assigned to variables, parameters, or fields (`E0203` / `E0254` `VoidTypeNotAllowedHere`).
+In `pass3_type_checking.rs`, `Expression::Default` delegates directly to `resolve_type_annotation(source_id, source_text, target_type, symbol_table)` and stores the resulting `Type` in `node_types` for the `Expression::Default` span. When `target_type` is an unknown nominal name, `resolve_type_annotation()` yields `Type::Unresolved(...)`, which fails assignability or declaration checks with `E0203` (`TypeMismatch`) or `E0255` (`UnknownTypeInDeclaration`). When `target_type` is `void`, `default(void)` resolves to `Type::Primitive(PrimitiveKind::Void)`, which cannot be assigned to variables, parameters, or fields (`E0203` / `E0254` `VoidTypeNotAllowedHere`).
 
 Every canonical type maps deterministically to its default value. Signed and unsigned 8-, 16-, 32-, and 64-bit integers (`int8`..`int64`, `uint8`..`uint64`) produce `0`; `float32` and `float64` produce `0.0`; `bool` produces `false`; `char` produces `'\0'` (code `0`); `enum` types produce `0` (or uninitialized zero slot when converted to integer); and every reference type (`string`, classes, interfaces, `ElementType[]`, `tuple<...>`, and function pointers) produces `null`.
 
@@ -42,7 +42,7 @@ Inside generic classes and generic methods, `default(ItemType)` resolves to `Typ
 
 ## Ownership, Lowering, and Runtime Behavior
 
-In [`emitter.rs`](../../../../crates/solix-compilation/src/phases/emitter/emitter.rs), lowering `Expression::Default` checks three resolution tiers in order so both monomorphized generic parameters and concrete types emit exact VM instructions. First, if the enclosing class (`enclosing_class`) or function (`function.symbol`) is a monomorphized generic specialization containing `<...>` type arguments, the emitter extracts the concrete type argument string and selects the matching immediate load: `LoadConst` (`0.0` in the constant pool) for `float32`/`float64`, `LoadBool 0` for `bool`, `LoadI64 0` for `int64`/`uint64`, `LoadI32 0` for `char` and 8/16/32-bit integers, and `LoadNull` for reference types.
+In `emitter.rs`, lowering `Expression::Default` checks three resolution tiers in order so both monomorphized generic parameters and concrete types emit exact VM instructions. First, if the enclosing class (`enclosing_class`) or function (`function.symbol`) is a monomorphized generic specialization containing `<...>` type arguments, the emitter extracts the concrete type argument string and selects the matching immediate load: `LoadConst` (`0.0` in the constant pool) for `float32`/`float64`, `LoadBool 0` for `bool`, `LoadI64 0` for `int64`/`uint64`, `LoadI32 0` for `char` and 8/16/32-bit integers, and `LoadNull` for reference types.
 
 Second, for non-generic contexts, the emitter inspects the semantic `Type` stored in `node_types` at `span`: floating-point types emit `LoadConst` (`0.0`), `bool` emits `LoadBool 0`, `int64`/`uint64` emit `LoadI64 0`, all smaller signed/unsigned integers and `char` emit `LoadI32 0`, and all remaining types (classes, interfaces, `string`, arrays, tuples, function pointers) emit `LoadNull`. Third, if no `node_types` entry is present, a lexeme fallback maps primitive keywords to `LoadConst`/`LoadBool`/`LoadI32` and nominal types to `LoadNull`.
 
@@ -97,7 +97,7 @@ public class Main {
 
 The anti-pattern below illustrates invalid `default` invocations: omitting parentheses (`E0160`), supplying an expression instead of a type (`E0105`), assigning `default(void)` (`E0203`), using `default` with an incompatible target type (`E0203`), and leaving `default(int32);` as a standalone statement (`E0324`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: missing parens, value argument, type mismatch, and bare statement
 package app.default_invalid;
 
@@ -120,14 +120,14 @@ Each invalid case is caught at parse or bind time before bytecode emission, ensu
 ## References
 
 ### Uses / Redirects To
-- [Static Type System](../types.md) — Defines `type_annotation` grammar, scalar widths, and reference nullability.
-- [`const` Modifier](../modifiers/const.md) — Explains `default(Type)` eligibility in constant initializers.
-- [Generic Declarations](../statements/declarations/generic.md) — Explains generic type parameter instantiation for `default(ValueType)`.
-- [Monomorphizer](../../compilation/pipeline/optimizer/monomorphizer.md) — Documents concrete specialization of generic `default(ValueType)` calls.
-- [Bytecode Emitter](../../compilation/pipeline/emitter/bytecode_emitter.md) — Details `LoadI32`, `LoadI64`, `LoadBool`, `LoadConst`, and `LoadNull` lowering.
-- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md) — Specifies `R0005` (`NullReferenceAccess`) when dereferencing null default references.
+- [Static Type System](../types.md): Defines `type_annotation` grammar, scalar widths, and reference nullability.
+- [`const` Modifier](../modifiers/const.md): Explains `default(Type)` eligibility in constant initializers.
+- [Generic Declarations](../statements/declarations/generic.md): Explains generic type parameter instantiation for `default(ValueType)`.
+- [Monomorphizer](../../compilation/pipeline/optimizer/monomorphizer.md): Documents concrete specialization of generic `default(ValueType)` calls.
+- [Bytecode Emitter](../../compilation/pipeline/emitter/bytecode_emitter.md): Details `LoadI32`, `LoadI64`, `LoadBool`, `LoadConst`, and `LoadNull` lowering.
+- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md): Specifies `R0005` (`NullReferenceAccess`) when dereferencing null default references.
 
 ### Used By / Referenced From
-- [Expressions Index](README.md) — Parent catalog of all Solix expression forms.
-- [Expression Statement](../statements/expression_statement.md) — Explains why bare `default(Type);` is rejected (`E0324`).
-- [Runtime ISA](../../runtime/execution/isa.md) — Documents the immediate-load and null-load opcodes generated by `default(Type)`.
+- [Expressions Index](README.md): Parent catalog of all Solix expression forms.
+- [Expression Statement](../statements/expression_statement.md): Explains why bare `default(Type);` is rejected (`E0324`).
+- [Runtime ISA](../../runtime/execution/isa.md): Documents the immediate-load and null-load opcodes generated by `default(Type)`.

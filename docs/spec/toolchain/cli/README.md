@@ -25,20 +25,21 @@ When `solix` starts, the [CLI Argument Dispatcher](dispatcher.md) first attempts
 | [Process Runner](process_runner.md) | Cross-platform `PATH` discovery (`PATHEXT` / Windows safety) and `Command` construction |
 | [Telemetry](telemetry.md) | Linux `/proc/self` resource sampling, `CompileMetricsReport`, and `RunMetricsReport` |
 | [Embedded Assets](embedded_assets.md) | Compile-time packed assets, `SOLIX_FORCE_EMBEDDED_ASSETS`, and `$SOLIX_HOME/cache/` materialization |
+| [Structured Logging](logging.md) | `SolixLogSubscriber` console + text/JSON file sinks, `--log-level`, `--log-file`, `--log-format`, `--deny-warnings` |
 
 ---
 
 ## References
 
 ### Uses / Redirects To
-- [CLI Argument Dispatcher](dispatcher.md) — Specifies `try_parse_fast_run_args`, `Cli` / `Commands` `clap` parsing, `lib.rs::run` routing, and `render_diagnostics`.
-- [Subprocess Execution Helper](process_runner.md) — Specifies `find_executable_in_search_paths`, `find_executable_in_path`, and `create_process_command` cross-platform wrapping.
-- [Compile & Run Telemetry Reporter](telemetry.md) — Specifies `ProcessTelemetry`, `capture_process_telemetry`, `CompileMetricsReport`, and `RunMetricsReport`.
-- [Compile-Time Embedded Assets](embedded_assets.md) — Specifies `build.rs` asset packing, `SOLIX_FORCE_EMBEDDED_ASSETS`, cache materialization, and first-run bootstrap triggers.
-- [Commands Index](../commands/README.md) — Documents the 19 subcommands routed by the dispatcher.
-- [Wiki Generator](../tools/wiki_generator.md) — Explains how static HTML documentation is staged for embedding and served by `solix wiki`.
+- [CLI Argument Dispatcher](dispatcher.md): Specifies `try_parse_fast_run_args`, `Cli` / `Commands` `clap` parsing, `lib.rs::run` routing, and `render_diagnostics`.
+- [Subprocess Execution Helper](process_runner.md): Specifies `find_executable_in_search_paths`, `find_executable_in_path`, and `create_process_command` cross-platform wrapping.
+- [Compile & Run Telemetry Reporter](telemetry.md): Specifies `ProcessTelemetry`, `capture_process_telemetry`, `CompileMetricsReport`, and `RunMetricsReport`.
+- [Compile-Time Embedded Assets](embedded_assets.md): Specifies `build.rs` asset packing, `SOLIX_FORCE_EMBEDDED_ASSETS`, cache materialization, and first-run bootstrap triggers.
+- [Commands Index](../commands/README.md): Documents the 19 subcommands routed by the dispatcher.
+- [Wiki Generator](../tools/wiki_generator.md): Explains how static HTML documentation is staged for embedding and served by `solix wiki`.
 
 ### Used By / Referenced From
-- [Toolchain Index](../README.md) — Parent toolchain specification index categorizing CLI Core alongside store, commands, tools, and services.
-- [Commands Index](../commands/README.md) — References CLI Core helpers used across all 19 subcommand executors.
-- [Installation Guide](../../../guide/01_installation.md) — Uses `solix --version` and bundled asset verification handled by the CLI entrypoint.
+- [Toolchain Index](../README.md): Parent toolchain specification index categorizing CLI Core alongside store, commands, tools, and services.
+- [Commands Index](../commands/README.md): References CLI Core helpers used across all 19 subcommand executors.
+- [Installation Guide](../../../guide/01_installation.md): Uses `solix --version` and bundled asset verification handled by the CLI entrypoint.

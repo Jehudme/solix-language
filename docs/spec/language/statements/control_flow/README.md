@@ -20,7 +20,7 @@ Solix designs its control-flow semantics around static type safety, syntactic cl
 Across the compiler and runtime pipeline, these sixteen constructs progress through four coordinated stages. During parsing in [`parser.rs`](../../../../../crates/solix-compilation/src/phases/parser/parser.rs), `ParserState::parse_statement_in_block` constructs each control-flow AST node, guards against invalid context placement (`E0122`, `E0124`, `E0192`), detects misspelled control-flow keywords via Levenshtein recovery (`E0158`), and synchronizes at balanced braces or semicolons via `synchronize_in_block`. During Pass 3 semantic analysis ([Binder Type Checking](../../../compilation/pipeline/binder/type_checking.md)), `TypeCheckingVisitor` verifies predicate types, loop/switch nesting (`E0316` for misplaced `break`, `E0317` for misplaced `continue` or non-string `assert` messages), definite local initialization (`initialized_locals`), and return completeness (`E0211`–`E0213`). Finally, the [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md) and [Bytecode Optimizer](../../../compilation/pipeline/optimizer/bytecode_optimizer.md) lower statements into backpatched jump sequences, `LoopContext` break/continue targets, lexical `OpCode::DecRef` cleanup, exception handler tables, and fused compare-and-branch instructions (`JumpIfLtI32`–`JumpIfNeqI32`, `JumpIfI32Imm`, `ForLoopI32`) executed by the register VM ([Runtime VM ISA](../../../runtime/execution/isa.md)).
 
 > [!NOTE]
-> For end-to-end language rules spanning expressions, lexical tokens, and statement grammars, review [Language Architecture](../../../../architecture/language.md). Readers seeking hands-on examples can start with the [Control Flow Guide](../../../../guide/05_control_flow.md) and [Error Handling Guide](../../../../guide/08_error_handling.md).
+> For end-to-end language rules spanning expressions, lexical tokens, and statement grammars, review [Language Architecture](../../../../architecture/language.md). Readers seeking hands-on examples can start with the [Control Flow Guide](../../../../guide/06_control_flow.md) and [Error Handling Guide](../../../../guide/10_error_handling.md).
 
 ## Control Flow Constructs
 
@@ -48,28 +48,28 @@ Across the compiler and runtime pipeline, these sixteen constructs progress thro
 ## References
 
 ### Uses / Redirects To
-- [Block Statement](block.md) — Specifies lexical `{ stmt* }` scopes, brace-depth synchronization, and scope-exit ARC reference release.
-- [If Branch Statement](if.md) — Specifies strict `bool` conditional branching, flow-sensitive initialization merging, and jump emission.
-- [Else Branch Clause](else.md) — Specifies `else` and `else if` fallback binding, dangling-else resolution, and branch return analysis.
-- [Switch Statement](switch.md) — Specifies non-fallthrough multi-way dispatch, constant/enum/tuple/`instanceof` patterns, and `E0225`/`E0292`–`E0296`/`E0322` diagnostics.
-- [For Loop Statement](for.md) — Specifies scoped 3-clause loop syntax, `continue` update targeting, and `ForLoopI32` superinstruction lowering.
-- [While Loop Statement](while.md) — Specifies pre-condition loop parsing, definite-assignment preservation, and backward jump emission.
-- [Do-While Loop Statement](do_while.md) — Specifies post-condition loop execution and trailing `JumpIfTrue` lowering.
-- [Break Statement](break.md) — Specifies innermost loop/switch termination, inner `finally` emission, and scope ARC cleanup.
-- [Continue Statement](continue.md) — Specifies loop iteration advancement, switch-context bypassing, and scope ARC cleanup.
-- [Return Statement](return.md) — Specifies callable exit, `finally` return-value snapshotting, `E0211`–`E0213` diagnostics, and `Return`/`ReturnValue` opcodes.
-- [Throw Statement](throw.md) — Specifies exception object raising (`E0298`, `E0316`) and `OpCode::Throw` dispatch.
-- [Try Statement](try.md) — Specifies guarded `try` regions and exception handler table registration.
-- [Catch Clause](catch.md) — Specifies typed exception interception and catch-variable binding.
-- [Finally Clause](finally.md) — Specifies deterministic cleanup execution across normal and non-local exits.
-- [Assert Statement](assertion.md) — Specifies runtime boolean invariant checking (`E0317`), `"AssertionError: ..."` emission, and `OpCode::Throw` failure paths.
-- [Exit Statement](exit.md) — Specifies immediate VM termination via `OpCode::Exit` and integer exit-code propagation.
-- [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md) — Documents AST-to-bytecode lowering, jump backpatching, and `LoopContext` management.
-- [Binder Type Checking](../../../compilation/pipeline/binder/type_checking.md) — Documents Pass 3 statement validation, reachability analysis, and definite assignment tracking.
-- [Runtime VM ISA](../../../runtime/execution/isa.md) — Defines the jump, return, throw, ARC, and exit opcodes targeted by control-flow lowering.
+- [Block Statement](block.md): Specifies lexical `{ stmt* }` scopes, brace-depth synchronization, and scope-exit ARC reference release.
+- [If Branch Statement](if.md): Specifies strict `bool` conditional branching, flow-sensitive initialization merging, and jump emission.
+- [Else Branch Clause](else.md): Specifies `else` and `else if` fallback binding, dangling-else resolution, and branch return analysis.
+- [Switch Statement](switch.md): Specifies non-fallthrough multi-way dispatch, constant/enum/tuple/`instanceof` patterns, and `E0225`/`E0292`–`E0296`/`E0322` diagnostics.
+- [For Loop Statement](for.md): Specifies scoped 3-clause loop syntax, `continue` update targeting, and `ForLoopI32` superinstruction lowering.
+- [While Loop Statement](while.md): Specifies pre-condition loop parsing, definite-assignment preservation, and backward jump emission.
+- [Do-While Loop Statement](do_while.md): Specifies post-condition loop execution and trailing `JumpIfTrue` lowering.
+- [Break Statement](break.md): Specifies innermost loop/switch termination, inner `finally` emission, and scope ARC cleanup.
+- [Continue Statement](continue.md): Specifies loop iteration advancement, switch-context bypassing, and scope ARC cleanup.
+- [Return Statement](return.md): Specifies callable exit, `finally` return-value snapshotting, `E0211`–`E0213` diagnostics, and `Return`/`ReturnValue` opcodes.
+- [Throw Statement](throw.md): Specifies exception object raising (`E0298`, `E0316`) and `OpCode::Throw` dispatch.
+- [Try Statement](try.md): Specifies guarded `try` regions and exception handler table registration.
+- [Catch Clause](catch.md): Specifies typed exception interception and catch-variable binding.
+- [Finally Clause](finally.md): Specifies deterministic cleanup execution across normal and non-local exits.
+- [Assert Statement](assertion.md): Specifies runtime boolean invariant checking (`E0317`), `"AssertionError: ..."` emission, and `OpCode::Throw` failure paths.
+- [Exit Statement](exit.md): Specifies immediate VM termination via `OpCode::Exit` and integer exit-code propagation.
+- [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md): Documents AST-to-bytecode lowering, jump backpatching, and `LoopContext` management.
+- [Binder Type Checking](../../../compilation/pipeline/binder/type_checking.md): Documents Pass 3 statement validation, reachability analysis, and definite assignment tracking.
+- [Runtime VM ISA](../../../runtime/execution/isa.md): Defines the jump, return, throw, ARC, and exit opcodes targeted by control-flow lowering.
 
 ### Used By / Referenced From
-- [Statements Index](../README.md) — Indexes control flow as one of Solix's three core statement families alongside declarations and expression statements.
-- [Language Architecture](../../../../architecture/language.md) — Summarizes Solix's imperative control-flow model and links into this specification directory.
-- [Control Flow Guide](../../../../guide/05_control_flow.md) — Teaches idiomatic branching and loops using examples aligned with these normative specifications.
-- [Error Handling Guide](../../../../guide/08_error_handling.md) — Demonstrates `try`, `catch`, `finally`, and `throw` usage grounded in these specifications.
+- [Statements Index](../README.md): Indexes control flow as one of Solix's three core statement families alongside declarations and expression statements.
+- [Language Architecture](../../../../architecture/language.md): Summarizes Solix's imperative control-flow model and links into this specification directory.
+- [Control Flow Guide](../../../../guide/06_control_flow.md): Teaches idiomatic branching and loops using examples aligned with these normative specifications.
+- [Error Handling Guide](../../../../guide/10_error_handling.md): Demonstrates `try`, `catch`, `finally`, and `throw` usage grounded in these specifications.

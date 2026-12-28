@@ -157,8 +157,15 @@ impl PackageRegistry {
             }
         };
 
-        // Automatic self-healing: scan store directory for unlisted packages
+        // Automatic self-healing: prune missing entries and scan store directory for unlisted packages
         let mut modified = false;
+        let prev_len = registry.packages.len();
+        registry
+            .packages
+            .retain(|record| record.artifact_path.exists());
+        if registry.packages.len() != prev_len {
+            modified = true;
+        }
         if store_directory.exists()
             && store_directory.is_dir()
             && let Ok(store_entries) = fs::read_dir(store_directory)
@@ -271,11 +278,15 @@ impl PackageRegistry {
         let json_string =
             serde_json::to_string_pretty(self).context("Failed to serialize registry manifest")?;
 
-        let temporary_path = self
-            .registry_file_path
-            .with_extension(format!("json.tmp.{}", std::process::id()));
+        static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let temp_id = TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temporary_path = self.registry_file_path.with_extension(format!(
+            "json.tmp.{}.{}",
+            std::process::id(),
+            temp_id
+        ));
 
-        {
+        let write_result = (|| -> Result<()> {
             let mut file_handle = File::create(&temporary_path).with_context(|| {
                 format!(
                     "Failed to create temporary registry file at '{}'",
@@ -288,14 +299,22 @@ impl PackageRegistry {
             file_handle
                 .flush()
                 .context("Failed to flush registry file")?;
+            Ok(())
+        })();
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&temporary_path);
+            return Err(err);
         }
 
-        fs::rename(&temporary_path, &self.registry_file_path).with_context(|| {
-            format!(
-                "Failed to rename temporary registry file to '{}'",
-                self.registry_file_path.display()
-            )
-        })?;
+        if let Err(rename_err) = fs::rename(&temporary_path, &self.registry_file_path) {
+            let _ = fs::remove_file(&temporary_path);
+            return Err(rename_err).with_context(|| {
+                format!(
+                    "Failed to rename temporary registry file to '{}'",
+                    self.registry_file_path.display()
+                )
+            });
+        }
 
         Ok(())
     }

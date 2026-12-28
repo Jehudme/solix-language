@@ -117,6 +117,16 @@ pub fn register_thread_builtins(registry: &mut NativeRegistry) {
     );
     register_c_builtin!(
         registry,
+        "Thread::native_is_fiber_mode",
+        native_is_fiber_mode
+    );
+    register_c_builtin!(
+        registry,
+        "Thread::native_is_entry_fiber_mode",
+        native_is_entry_fiber_mode
+    );
+    register_c_builtin!(
+        registry,
         "Thread::native_hardware_concurrency",
         native_hardware_concurrency
     );
@@ -486,9 +496,35 @@ fn native_destructor_cleanup(
         }
         vm.thread_manager.remove_thread(target.thread_id);
     } else {
-        // Detached running thread: keep it in the ThreadManager registry until it terminates
-        // so STW cycle collection and VM shutdown still observe and coordinate with it.
-        target.handle_dropped.store(true, Ordering::Release);
+        // Detached running thread: publish `handle_dropped = true` first, then re-check
+        // state with SeqCst ordering so neither `native_destructor_cleanup` nor
+        // `finalize_worker_thread` can miss the handoff (Dekker-style pairing).
+        target.handle_dropped.store(true, Ordering::SeqCst);
+        if matches!(
+            target.get_state(),
+            ThreadState::Terminated | ThreadState::New
+        ) {
+            if let Some(record) = target
+                .uncaught_exception
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+                && let Value::Ref(addr) = record.exception_value
+                && addr > 0
+            {
+                let _ = vm.release_reference(addr);
+            }
+            if let Some(Value::Ref(addr)) = target
+                .uncaught_handler
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+                && addr > 0
+            {
+                let _ = vm.release_reference(addr);
+            }
+            vm.thread_manager.remove_thread(target.thread_id);
+        }
     }
     Ok(Value::Null)
 }
@@ -502,7 +538,7 @@ fn native_start(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtim
 
     let handle = get_thread_handle(vm, handle_id, "Thread::native_start")?;
 
-    // Retain entry closures, arguments, and handler across OS thread lifetime.
+    // Retain entry closures, arguments, and handler across thread/fiber lifetime.
     let retained_values = [entry_no_args, entry_with_args, entry_args, uncaught_handler];
     retain_values_if_refs(vm, &retained_values)?;
     if let Err(error) = vm
@@ -519,7 +555,6 @@ fn native_start(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtim
             None => error,
         });
     }
-    vm.enable_multithreading();
     {
         let mut retained = handle
             .retained_entry_refs
@@ -527,6 +562,72 @@ fn native_start(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtim
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         retained.extend(retained_values);
     }
+
+    if vm.guest_thread_mode == crate::options::ThreadMode::Fiber && crate::vm::fiber::is_in_fiber()
+    {
+        let handle_for_fiber = Arc::clone(&handle);
+        let stack_size = handle.stack_size_bytes.load(Ordering::Relaxed);
+        let entry_closure: crate::vm::fiber::FiberEntryFn = Box::new(move |fiber_vm| {
+            let exec_result = fiber_vm.catch_worker_panic(|inner_vm| {
+                if let Err(error) =
+                    invoke_thread_entry(inner_vm, entry_no_args, entry_with_args, entry_args)
+                {
+                    handle_worker_failure(inner_vm, &handle_for_fiber, uncaught_handler, error);
+                }
+                Ok(())
+            });
+            if let Err(error) = exec_result {
+                let mut uncaught = handle_for_fiber
+                    .uncaught_exception
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if uncaught.is_none() {
+                    *uncaught = Some(UncaughtExceptionRecord {
+                        exception_value: Value::Null,
+                        formatted_message: fiber_vm.format_runtime_error(&error),
+                    });
+                }
+            }
+            let retained = std::mem::take(
+                &mut *handle_for_fiber
+                    .retained_entry_refs
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            );
+            let _ = release_retained_values(fiber_vm, &retained);
+            // Detached handle cleanup runs after `mark_thread_finished` inside FiberScheduler
+            // to preserve Dekker ordering with `native_detach`.
+            Ok(Value::Null)
+        });
+        if let Err(err) =
+            crate::vm::fiber::queue_child_fiber(Arc::clone(&handle), entry_closure, stack_size)
+        {
+            let retained = std::mem::take(
+                &mut *handle
+                    .retained_entry_refs
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            );
+            let _ = release_retained_values(vm, &retained);
+            vm.thread_manager.mark_thread_finished(&handle);
+            if handle.handle_dropped.load(Ordering::SeqCst) {
+                if let Some(Value::Ref(addr)) = handle
+                    .uncaught_handler
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                    && addr > 0
+                {
+                    let _ = vm.release_reference(addr);
+                }
+                vm.thread_manager.remove_thread(handle.thread_id);
+            }
+            return Err(err);
+        }
+        return Ok(Value::Null);
+    }
+
+    vm.enable_multithreading();
 
     let mut worker_vm = vm.clone_for_worker(Arc::clone(&handle));
     let handle_clone = Arc::clone(&handle);
@@ -630,30 +731,72 @@ fn native_run(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeE
     vm.abort_budget_remaining = 0;
     vm.pending_abort = false;
 
-    let _active_guard = ActiveThreadScopeGuard::push(Arc::clone(&handle));
-    let exec_result = invoke_thread_entry(vm, entry_no_args, entry_with_args, entry_args);
-    let child_pending_abort = vm.pending_abort;
-
-    vm.thread_handle = saved_handle;
-    vm.thread_handle
-        .resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
-    vm.abort_budget_remaining = saved_budget;
-    vm.pending_abort = saved_pending_abort;
-
-    handle
-        .cpu_time_ns
-        .store(current_os_thread_cpu_time_ns(), Ordering::Release);
-    if let Err(error) = exec_result {
-        handle_worker_failure(vm, &handle, uncaught_handler, error.clone());
-        vm.thread_manager.mark_thread_finished(&handle);
-        if child_pending_abort {
-            vm.pending_abort = true;
+    struct InlineRunGuard {
+        vm_ptr: *mut VirtualMachine,
+        saved_handle: Option<Arc<crate::vm::thread::VmThreadHandle>>,
+        child_handle: Arc<crate::vm::thread::VmThreadHandle>,
+        saved_budget: u64,
+        saved_pending_abort: bool,
+        propagate_child_abort: bool,
+    }
+    impl Drop for InlineRunGuard {
+        fn drop(&mut self) {
+            if let Some(saved_handle) = self.saved_handle.take() {
+                // Safety: `InlineRunGuard` is dropped synchronously within `native_run`
+                // while exclusively borrowing `vm`.
+                let vm = unsafe { &mut *self.vm_ptr };
+                let child_pending_abort = vm.pending_abort;
+                self.child_handle
+                    .cpu_time_ns
+                    .store(current_os_thread_cpu_time_ns(), Ordering::Release);
+                vm.thread_handle = saved_handle;
+                vm.thread_handle
+                    .resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
+                vm.abort_budget_remaining = self.saved_budget;
+                vm.pending_abort =
+                    self.saved_pending_abort || (self.propagate_child_abort && child_pending_abort);
+                vm.thread_manager.mark_thread_finished(&self.child_handle);
+            }
         }
-        return Err(error);
     }
 
-    vm.thread_manager.mark_thread_finished(&handle);
-    Ok(Value::Null)
+    let _active_guard = ActiveThreadScopeGuard::push(Arc::clone(&handle));
+    let mut inline_guard = InlineRunGuard {
+        vm_ptr: std::ptr::from_mut(vm),
+        saved_handle: Some(saved_handle),
+        child_handle: Arc::clone(&handle),
+        saved_budget,
+        saved_pending_abort,
+        propagate_child_abort: true,
+    };
+    let exec_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // Safety: `inline_guard` is not used until after this closure completes or unwinds.
+        let vm_ref = unsafe { &mut *inline_guard.vm_ptr };
+        invoke_thread_entry(vm_ref, entry_no_args, entry_with_args, entry_args)
+    }));
+
+    match exec_result {
+        Ok(Ok(())) => {
+            inline_guard.propagate_child_abort = false;
+            drop(inline_guard);
+            Ok(Value::Null)
+        }
+        Ok(Err(error)) => {
+            let error_clone = error.clone();
+            let vm_ptr = inline_guard.vm_ptr;
+            let handle_for_fail = Arc::clone(&handle);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let vm_ref = unsafe { &mut *vm_ptr };
+                handle_worker_failure(vm_ref, &handle_for_fail, uncaught_handler, error_clone);
+            }));
+            drop(inline_guard);
+            Err(error)
+        }
+        Err(panic_payload) => {
+            drop(inline_guard);
+            std::panic::resume_unwind(panic_payload);
+        }
+    }
 }
 
 fn handle_join_interrupt(
@@ -682,6 +825,73 @@ fn native_join(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtime
         return Ok(Value::Null);
     }
     let waiter = Arc::clone(&vm.thread_handle);
+    if crate::vm::fiber::is_in_fiber() {
+        if target.detached.load(Ordering::Acquire) {
+            return Err(RuntimeError::ThreadStateError {
+                reason: format!("Cannot join detached thread {}", target.thread_id),
+            });
+        }
+        vm.thread_manager
+            .begin_join_wait(waiter.thread_id, target.thread_id)?;
+        struct FiberJoinGuard {
+            tm: Arc<crate::vm::thread::ThreadManager>,
+            waiter: Arc<crate::vm::thread::VmThreadHandle>,
+        }
+        impl Drop for FiberJoinGuard {
+            fn drop(&mut self) {
+                self.tm.end_join_wait(self.waiter.thread_id);
+                self.waiter.waiting_on_thread_id.store(0, Ordering::Release);
+                self.waiter
+                    .resume_from_blocked(&self.tm, ThreadState::Waiting);
+            }
+        }
+        let _join_guard = FiberJoinGuard {
+            tm: Arc::clone(&vm.thread_manager),
+            waiter: Arc::clone(&waiter),
+        };
+        waiter
+            .waiting_on_thread_id
+            .store(target.thread_id, Ordering::Release);
+        waiter.enter_blocked_state(ThreadState::Waiting);
+        while target.get_state() != ThreadState::Terminated {
+            if let Err(err) = check_current_safepoint_for_blocking(vm, &waiter, "join") {
+                return Err(handle_join_interrupt(vm, &waiter, err));
+            }
+            let flags = waiter.safepoint_flags.load(Ordering::Acquire);
+            let wait_deadline = if (flags & BIT_STOP_INTERRUPT) != 0 {
+                let deadline_ns = waiter.abort_deadline_ns.load(Ordering::Acquire);
+                (deadline_ns > 0).then(|| {
+                    let remaining_ns = deadline_ns.saturating_sub(vm.thread_manager.now_ns());
+                    Instant::now() + Duration::from_nanos(remaining_ns)
+                })
+            } else {
+                None
+            };
+            let _ =
+                crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::WaitThread {
+                    target: Arc::clone(&target),
+                    deadline: wait_deadline,
+                    wake_on_stop: true,
+                });
+        }
+        drop(_join_guard);
+        let maybe_os_join = {
+            let mut join_handle = target
+                .join_handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if target.detached.load(Ordering::Acquire) {
+                return Err(RuntimeError::ThreadStateError {
+                    reason: format!("Cannot join detached thread {}", target.thread_id),
+                });
+            }
+            join_handle.take()
+        };
+        if let Some(os_join) = maybe_os_join {
+            let _ = os_join.join();
+        }
+        return Ok(Value::Null);
+    }
     waiter.enter_blocked_state(ThreadState::Waiting);
     let join_res = vm.thread_manager.join_thread(Some(&waiter), &target, None);
     waiter.resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
@@ -699,6 +909,83 @@ fn native_join_timeout(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value,
         return Ok(Value::Bool(true));
     }
     let waiter = Arc::clone(&vm.thread_handle);
+    if crate::vm::fiber::is_in_fiber() {
+        if target.detached.load(Ordering::Acquire) {
+            return Err(RuntimeError::ThreadStateError {
+                reason: format!("Cannot join detached thread {}", target.thread_id),
+            });
+        }
+        vm.thread_manager
+            .begin_join_wait(waiter.thread_id, target.thread_id)?;
+        struct FiberJoinGuard {
+            tm: Arc<crate::vm::thread::ThreadManager>,
+            waiter: Arc<crate::vm::thread::VmThreadHandle>,
+        }
+        impl Drop for FiberJoinGuard {
+            fn drop(&mut self) {
+                self.tm.end_join_wait(self.waiter.thread_id);
+                self.waiter.waiting_on_thread_id.store(0, Ordering::Release);
+                self.waiter
+                    .resume_from_blocked(&self.tm, ThreadState::Waiting);
+            }
+        }
+        let _join_guard = FiberJoinGuard {
+            tm: Arc::clone(&vm.thread_manager),
+            waiter: Arc::clone(&waiter),
+        };
+        let deadline = Instant::now().checked_add(Duration::from_millis(timeout_ms.max(0) as u64));
+        waiter
+            .waiting_on_thread_id
+            .store(target.thread_id, Ordering::Release);
+        waiter.enter_blocked_state(ThreadState::Waiting);
+        while target.get_state() != ThreadState::Terminated {
+            if let Some(limit) = deadline
+                && Instant::now() >= limit
+            {
+                return Ok(Value::Bool(false));
+            }
+            if let Err(err) = check_current_safepoint_for_blocking(vm, &waiter, "join_timeout") {
+                return Err(handle_join_interrupt(vm, &waiter, err));
+            }
+            let flags = waiter.safepoint_flags.load(Ordering::Acquire);
+            let abort_deadline = if (flags & BIT_STOP_INTERRUPT) != 0 {
+                let deadline_ns = waiter.abort_deadline_ns.load(Ordering::Acquire);
+                (deadline_ns > 0).then(|| {
+                    let remaining_ns = deadline_ns.saturating_sub(vm.thread_manager.now_ns());
+                    Instant::now() + Duration::from_nanos(remaining_ns)
+                })
+            } else {
+                None
+            };
+            let wait_deadline = match (deadline, abort_deadline) {
+                (Some(lhs), Some(rhs)) => Some(lhs.min(rhs)),
+                (lhs, rhs) => lhs.or(rhs),
+            };
+            let _ =
+                crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::WaitThread {
+                    target: Arc::clone(&target),
+                    deadline: wait_deadline,
+                    wake_on_stop: true,
+                });
+        }
+        drop(_join_guard);
+        let maybe_os_join = {
+            let mut join_handle = target
+                .join_handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if target.detached.load(Ordering::Acquire) {
+                return Err(RuntimeError::ThreadStateError {
+                    reason: format!("Cannot join detached thread {}", target.thread_id),
+                });
+            }
+            join_handle.take()
+        };
+        if let Some(os_join) = maybe_os_join {
+            let _ = os_join.join();
+        }
+        return Ok(Value::Bool(true));
+    }
     waiter.enter_blocked_state(ThreadState::Waiting);
     let join_res = vm
         .thread_manager
@@ -837,8 +1124,25 @@ fn native_set_affinity(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value,
     if arr_addr == 0 {
         return Ok(Value::Bool(false));
     }
+    let Ok(header) = vm.heap.read_header(arr_addr) else {
+        return Ok(Value::Bool(false));
+    };
+    if !header.tag.is_array_header_layout() {
+        return Ok(Value::Bool(false));
+    }
     let arr_len = vm.heap.read_u32(arr_addr).unwrap_or(0) as usize;
     let elem_size = vm.heap.read_u8(arr_addr + 4).unwrap_or(4) as usize;
+    let Some(total_bytes) = arr_len.checked_mul(elem_size) else {
+        return Ok(Value::Bool(false));
+    };
+    if elem_size == 0
+        || (arr_addr as usize)
+            .checked_add(8)
+            .and_then(|start| start.checked_add(total_bytes))
+            .is_none_or(|end| end > vm.heap.buffer.len())
+    {
+        return Ok(Value::Bool(false));
+    }
     let mut cores = Vec::with_capacity(arr_len);
     for idx in 0..arr_len {
         let elem_addr = arr_addr + 8 + (idx * elem_size) as u32;
@@ -1000,7 +1304,11 @@ fn sleep_duration_interruptible(
     let handle = Arc::clone(&vm.thread_handle);
     check_current_safepoint_for_blocking(vm, &handle, "sleep")?;
     if total_duration.is_zero() {
-        std::thread::yield_now();
+        if crate::vm::fiber::is_in_fiber() {
+            let _ = crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::YieldNow);
+        } else {
+            std::thread::yield_now();
+        }
         return Ok(Value::Null);
     }
     let _ = handle.state.compare_exchange(
@@ -1020,7 +1328,13 @@ fn sleep_duration_interruptible(
             break;
         }
         let slice = (total_duration - elapsed).min(Duration::from_millis(50));
-        handle.wait_park_timeout(slice);
+        if crate::vm::fiber::is_in_fiber() {
+            let _ = crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::Sleep {
+                deadline: Instant::now() + slice,
+            });
+        } else {
+            handle.wait_park_timeout(slice);
+        }
     }
     handle.resume_from_blocked(&vm.thread_manager, ThreadState::Sleeping);
     Ok(Value::Null)
@@ -1048,7 +1362,11 @@ fn native_sleep_until(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, 
 fn native_yield_now(vm: &mut VirtualMachine, _args: &[Value]) -> Result<Value, RuntimeError> {
     let handle = Arc::clone(&vm.thread_handle);
     check_current_safepoint_for_blocking(vm, &handle, "yield_now")?;
-    std::thread::yield_now();
+    if crate::vm::fiber::is_in_fiber() {
+        let _ = crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::YieldNow);
+    } else {
+        std::thread::yield_now();
+    }
     check_current_safepoint_for_blocking(vm, &handle, "yield_now")?;
     Ok(Value::Null)
 }
@@ -1068,6 +1386,21 @@ fn native_is_current_stop_requested(
 ) -> Result<Value, RuntimeError> {
     let flags = vm.thread_handle.safepoint_flags.load(Ordering::Acquire);
     Ok(Value::Bool((flags & BIT_STOP_INTERRUPT) != 0))
+}
+
+fn native_is_fiber_mode(vm: &mut VirtualMachine, _args: &[Value]) -> Result<Value, RuntimeError> {
+    Ok(Value::Bool(
+        vm.guest_thread_mode == crate::options::ThreadMode::Fiber,
+    ))
+}
+
+fn native_is_entry_fiber_mode(
+    vm: &mut VirtualMachine,
+    _args: &[Value],
+) -> Result<Value, RuntimeError> {
+    Ok(Value::Bool(
+        vm.entry_thread_mode == crate::options::ThreadMode::Fiber,
+    ))
 }
 
 fn native_hardware_concurrency(

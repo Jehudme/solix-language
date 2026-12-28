@@ -76,8 +76,8 @@ public class BadPortConfig {
 ## References
 
 ### Uses / Redirects To
-- [Primitives Index](README.md) — Shared integer literal grammar, lexical error codes, and universal scalar modifier/ARC rules.
-- [Static Type System](../types.md) — Numeric widening matrix and binary promotion priority.
-- [Cast Expression](../expressions/cast.md) — Explicit `cast(expr, uint16)` 16-bit masking rules.
-- [Runtime Value Model](../../runtime/execution/value_model.md) — Register execution and packed 2-byte storage details.
-- [Runtime Traps](../../runtime/errors/runtime_traps.md) — `R0003` (`DivideByZero`) and `R0026` (`InvalidOperand`).
+- [Primitives Index](README.md): Shared integer literal grammar, lexical error codes, and universal scalar modifier/ARC rules.
+- [Static Type System](../types.md): Numeric widening matrix and binary promotion priority.
+- [Cast Expression](../expressions/cast.md): Explicit `cast(expr, uint16)` 16-bit masking rules.
+- [Runtime Value Model](../../runtime/execution/value_model.md): Register execution and packed 2-byte storage details.
+- [Runtime Traps](../../runtime/errors/runtime_traps.md): `R0003` (`DivideByZero`) and `R0026` (`InvalidOperand`).

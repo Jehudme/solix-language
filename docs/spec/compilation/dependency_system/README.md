@@ -32,11 +32,11 @@ Every resolved bytecode container (`.slxb`) and host-platform native shared libr
 ## References
 
 ### Uses / Redirects To
-- [Requirement Syntax](requirement_syntax.md) — Specifies `DependencyRequirement` string parsing, `PackageVersion` constraints, and `manifest.yaml` dependency tables.
-- [Package Solver](solver.md) — Defines the `ModuleSolver` trait, `ClientModuleSolver` and `InMemoryModuleSolver` ordering, and `PackageCache` validation.
-- [Checksum Verification](checksum_verification.md) — Details the FIPS 180-4 SHA-256 implementation, `.slxb` and native library digest checks, and `--no-verify` behavior.
+- [Requirement Syntax](requirement_syntax.md): Specifies `DependencyRequirement` string parsing, `PackageVersion` constraints, and `manifest.yaml` dependency tables.
+- [Package Solver](solver.md): Defines the `ModuleSolver` trait, `ClientModuleSolver` and `InMemoryModuleSolver` ordering, and `PackageCache` validation.
+- [Checksum Verification](checksum_verification.md): Details the FIPS 180-4 SHA-256 implementation, `.slxb` and native library digest checks, and `--no-verify` behavior.
 
 ### Used By / Referenced From
-- [Compilation Index](../README.md) — Parent compilation specification index that groups the dependency system alongside pipeline phases, outputs, and diagnostics.
-- [Dependency Resolution Phase](../pipeline/dependency_resolution.md) — Invokes `ModuleSolver` during compiler Phase 1 to resolve direct and transitive packages.
-- [Package Store](../../toolchain/store/package_store.md) — Defines the on-disk `~/.solix/packages/` directory layout scanned by `ClientModuleSolver`.
+- [Compilation Index](../README.md): Parent compilation specification index that groups the dependency system alongside pipeline phases, outputs, and diagnostics.
+- [Dependency Resolution Phase](../pipeline/dependency_resolution.md): Invokes `ModuleSolver` during compiler Phase 1 to resolve direct and transitive packages.
+- [Package Store](../../toolchain/store/package_store.md): Defines the on-disk `~/.solix/packages/` directory layout scanned by `ClientModuleSolver`.

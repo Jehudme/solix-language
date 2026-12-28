@@ -10,11 +10,11 @@
 
 ## Summary
 
-The instance member access operator (`.`) reads or mutates an instance field, inspects built-in instance properties such as `.length` on strings, arrays, and tuples, or binds an instance method receiver in [`Expression::MemberAccess`](../../../../crates/solix-compilation/src/phases/parser/statements/expressions.rs) with `is_scope_resolution: false`. Rather than overloading a single dot operator across both runtime instance state and compile-time namespace or static paths, Solix reserves `.` exclusively for operations against an evaluated runtime receiver value while dedicating `::` ([Static Scope Resolution (`::`)](scope_resolution.md)) to namespace, class-static, and enum-variant lookups.
+The instance member access operator (`.`) reads or mutates an instance field, inspects built-in instance properties such as `.length` on strings, arrays, and tuples, or binds an instance method receiver in `Expression::MemberAccess` with `is_scope_resolution: false`. Rather than overloading a single dot operator across both runtime instance state and compile-time namespace or static paths, Solix reserves `.` exclusively for operations against an evaluated runtime receiver value while dedicating `::` ([Static Scope Resolution (`::`)](scope_resolution.md)) to namespace, class-static, and enum-variant lookups.
 
-During parsing, `.` participates in the postfix precedence chain immediately after primary atoms and binds left-to-right alongside index subscripts (`[]`) and call argument lists (`(...)`). Notably, [`lexer.rs`](../../../../crates/solix-compilation/src/phases/lexing/lexer.rs) inspects the byte following `.` on numeric literals so integer receivers like `42.abs()` tokenize `.` separately rather than scanning a malformed float, keeping postfix method chaining consistent across both primitives and reference instances. When a dot-accessed member is followed directly by argument parentheses, the parser folds the chain into `Expression::MethodCall` so [`call_normalization.md`](../../compilation/pipeline/binder/call_normalization.md) and [`emitter.rs`](../../../../crates/solix-compilation/src/phases/emitter/emitter.rs) can distinguish receiver-bound method invocations from bare field loads.
+During parsing, `.` participates in the postfix precedence chain immediately after primary atoms and binds left-to-right alongside index subscripts (`[]`) and call argument lists (`(...)`). Notably, `lexer.rs` inspects the byte following `.` on numeric literals so integer receivers like `42.abs()` tokenize `.` separately rather than scanning a malformed float, keeping postfix method chaining consistent across both primitives and reference instances. When a dot-accessed member is followed directly by argument parentheses, the parser folds the chain into `Expression::MethodCall` so [`call_normalization.md`](../../compilation/pipeline/binder/call_normalization.md) and `emitter.rs` can distinguish receiver-bound method invocations from bare field loads.
 
-During semantic checking in [`pass3_type_checking.rs`](../../../../crates/solix-compilation/src/phases/binder/passes/pass3_type_checking.rs), the binder evaluates the receiver expression first, verifies that the target type permits instance member selection, and enforces the strict `.` versus `::` operator boundary. Attempting to read a `static` field or invoke a `static` method through an instance dot triggers `E0226` (`StaticAccessViaDot`) or `E0262` (`StaticMethodAccessViaInstance`), and the language server automatically offers a `.` to `::` quick-fix rewrite in [`code_actions.rs`](../../../../crates/solix-lsp/src/code_actions.rs).
+During semantic checking in `pass3_type_checking.rs`, the binder evaluates the receiver expression first, verifies that the target type permits instance member selection, and enforces the strict `.` versus `::` operator boundary. Attempting to read a `static` field or invoke a `static` method through an instance dot triggers `E0226` (`StaticAccessViaDot`) or `E0262` (`StaticMethodAccessViaInstance`), and the language server automatically offers a `.` to `::` quick-fix rewrite in `code_actions.rs`.
 
 > [!IMPORTANT]
 > Instance member access requires an already-evaluated runtime receiver. Using `.` inside type annotations triggers `E0157` (`DotNotAllowedInTypePath`), while accessing `static` fields, `static` methods, or enum variants via `.` triggers `E0226` or `E0262`; consult [Static Scope Resolution (`::`)](scope_resolution.md) and [Binder Errors](../../compilation/diagnostics/binder_errors.md) for the exact diagnostic rules.
@@ -35,7 +35,7 @@ Because `is_scope_resolution` is stored explicitly as `false` on the AST node, d
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
-Semantic validation in [`pass3_type_checking.rs`](../../../../crates/solix-compilation/src/phases/binder/passes/pass3_type_checking.rs) resolves member access according to the receiver's canonical `Type`. For `Type::Class` receivers, lookup walks the inheritance chain in `SymbolTable` honoring member visibility modifiers (`public`, `private`, `protected`, and `internal` defined under the [Modifiers Index](../modifiers/README.md)), rejecting inaccessible fields or methods at compile time. Attempting to read a `static` field through an instance dot emits `E0226` (`StaticAccessViaDot`), and calling a `static` method on an instance receiver emits `E0262` (`StaticMethodAccessViaInstance`).
+Semantic validation in `pass3_type_checking.rs` resolves member access according to the receiver's canonical `Type`. For `Type::Class` receivers, lookup walks the inheritance chain in `SymbolTable` honoring member visibility modifiers (`public`, `private`, `protected`, and `internal` defined under the [Modifiers Index](../modifiers/README.md)), rejecting inaccessible fields or methods at compile time. Attempting to read a `static` field through an instance dot emits `E0226` (`StaticAccessViaDot`), and calling a `static` method on an instance receiver emits `E0262` (`StaticMethodAccessViaInstance`).
 
 For built-in aggregates, `.` exposes intrinsic read-only `.length` access on `Type::Array`, `Type::Tuple`, and `std.string` (`string`) values, evaluating to `int32` array/string/tuple length; writing to `.length` is rejected because it is not a mutable field l-value. On `weak` object fields, reading a field directly yields a strong or weak handle according to the field's declared type, while `const` instance fields forbid reassignment through `.` via [Assignment Expressions](assignment.md).
 
@@ -83,7 +83,7 @@ public class Main {
 
 Accessing a `static` method or `static` field through an instance `.` expression violates the `.` versus `::` split and fails during semantic binding:
 
-```solix
+```solix,compile_fail
 package app.member_anti_pattern;
 
 public class Config {
@@ -104,14 +104,14 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Expressions Index](README.md) — Surveys all 21 surface expression forms and their precedence hierarchy.
-- [Static Scope Resolution (`::`)](scope_resolution.md) — Specifies the companion `::` operator required for namespaces, static members, and enum variants.
-- [Assignment Expressions](assignment.md) — Defines mutable l-value rules when `.` appears on the left-hand side of `=`.
-- [Class Memory Layout](../../compilation/pipeline/binder/layout.md) — Details aligned field byte offsets (`>= 8`) consumed by `GetField` and `SetField`.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Implements `.` vs `::` visibility and receiver validation.
-- [Binder Errors](../../compilation/diagnostics/binder_errors.md) — Catalogs `E0226` (`StaticAccessViaDot`) and `E0262` (`StaticMethodAccessViaStatic`).
+- [Expressions Index](README.md): Surveys all 21 surface expression forms and their precedence hierarchy.
+- [Static Scope Resolution (`::`)](scope_resolution.md): Specifies the companion `::` operator required for namespaces, static members, and enum variants.
+- [Assignment Expressions](assignment.md): Defines mutable l-value rules when `.` appears on the left-hand side of `=`.
+- [Class Memory Layout](../../compilation/pipeline/binder/layout.md): Details aligned field byte offsets (`>= 8`) consumed by `GetField` and `SetField`.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Implements `.` vs `::` visibility and receiver validation.
+- [Binder Errors](../../compilation/diagnostics/binder_errors.md): Catalogs `E0226` (`StaticAccessViaDot`) and `E0262` (`StaticMethodAccessViaStatic`).
 
 ### Used By / Referenced From
-- [Expressions Index](README.md) — Lists instance member access within postfix primary expressions.
-- [Expression Statement](../statements/expression_statement.md) — Allows side-effecting method calls chained with `.` as standalone statements.
-- [Language Architecture](../../../architecture/language.md) — Anchors Solix's `.` vs `::` syntactic design rule.
+- [Expressions Index](README.md): Lists instance member access within postfix primary expressions.
+- [Expression Statement](../statements/expression_statement.md): Allows side-effecting method calls chained with `.` as standalone statements.
+- [Language Architecture](../../../architecture/language.md): Anchors Solix's `.` vs `::` syntactic design rule.

@@ -168,8 +168,8 @@ fn test_dispatch_load_const_float_and_string() {
     let result = vm.run().expect("VM run failed");
     let str_ref = result.as_ref().unwrap();
     assert!(str_ref > 0);
-    let bytes = vm.heap.read_bytes(str_ref, 11).unwrap();
-    assert_eq!(std::str::from_utf8(bytes).unwrap(), "hello solix");
+    let bytes = vm.heap.read_bytes_vec(str_ref, 11).unwrap();
+    assert_eq!(std::str::from_utf8(&bytes).unwrap(), "hello solix");
 
     // Deallocate the string to verify clean memory
     vm.heap.deallocate(str_ref).unwrap();

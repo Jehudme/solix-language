@@ -23,7 +23,7 @@ After native compilation succeeds, [Project Builder](project_builder.md) hashes 
 
 During Phase 0, `discover_native_entries` iterates over `resolved_profile.natives` (`BTreeMap<String, NativeTargetConfig>`). For each entry, the source directory resolves to `project_root.join(path)` when `NativeTargetConfig::path` is set (or the path directly if absolute), and defaults to `project_root/natives/<name>` when `path` is omitted. If the directory does not exist, discovery fails immediately.
 
-`detect_native_backend` selects `NativeBackend::Cargo` when `Cargo.toml` is present at the entry root, or `NativeBackend::Cmake` when `CMakeLists.txt` is present, failing if neither marker exists. Each entry's `native_profile` defaults to `resolved_profile.name` unless overridden by `NativeTargetConfig::profile`, its `target_triples` are resolved via `resolve_native_triples`, and for Cargo crates `cargo_has_solix_native_feature` parses `Cargo.toml` to check whether `[features].solix-native` is defined. All resolved fields—including `flags` and `docker_image`—are captured in `ResolvedNativeEntry`.
+`detect_native_backend` selects `NativeBackend::Cargo` when `Cargo.toml` is present at the entry root, or `NativeBackend::Cmake` when `CMakeLists.txt` is present, failing if neither marker exists. Each entry's `native_profile` defaults to `resolved_profile.name` unless overridden by `NativeTargetConfig::profile`, its `target_triples` are resolved via `resolve_native_triples`, and for Cargo crates `cargo_has_solix_native_feature` parses `Cargo.toml` to check whether `[features].solix-native` is defined. All resolved fields, including `flags` and `docker_image`, are captured in `ResolvedNativeEntry`.
 
 ## Cargo (`solix-ffi`) Build Mechanics
 
@@ -51,13 +51,13 @@ For standalone script-driven workflows, `crates/solix-toolchain/assets/scripts/s
 ## References
 
 ### Uses / Redirects To
-- [Bundling Index](README.md) — Parent bundling category overview indexing native builders and packaging specs.
-- [Project Builder (`solix build` Phase 0–6 Orchestrator)](project_builder.md) — Orchestrates Phase 0 verification, Phase 2 native compilation, and Phase 5 SHA-256 checksum hashing.
-- [Cross-Compilation & Container Matrix](cross_compilation.md) — Defines Docker `cross`, `dockcross`, and OSXCross container selection and `Cross.toml` generation used by both backends.
-- [Manifest Schema](../project_config/manifest_schema.md) — Documents `NativeTargetConfig` (`path`, `profile`, `flags`, `docker_image`) under `profiles.<name>.natives`.
-- [Runtime FFI Native Loader](../../runtime/ffi/native_loader.md) — Specifies how the VM loads staged `__native_<name>` and `dynamic_libraries` shared objects at runtime.
+- [Bundling Index](README.md): Parent bundling category overview indexing native builders and packaging specs.
+- [Project Builder (`solix build` Phase 0–6 Orchestrator)](project_builder.md): Orchestrates Phase 0 verification, Phase 2 native compilation, and Phase 5 SHA-256 checksum hashing.
+- [Cross-Compilation & Container Matrix](cross_compilation.md): Defines Docker `cross`, `dockcross`, and OSXCross container selection and `Cross.toml` generation used by both backends.
+- [Manifest Schema](../project_config/manifest_schema.md): Documents `NativeTargetConfig` (`path`, `profile`, `flags`, `docker_image`) under `profiles.<name>.natives`.
+- [Runtime FFI Native Loader](../../runtime/ffi/native_loader.md): Specifies how the VM loads staged `__native_<name>` and `dynamic_libraries` shared objects at runtime.
 
 ### Used By / Referenced From
-- [Bundling Index](README.md) — Lists this specification as the authoritative Cargo and CMake native build contract.
-- [Native Rust Guide](../../../guide/11_native_rust.md) — Guides users through authoring `solix-ffi` Cargo plugins compiled by this subsystem.
-- [Native C Guide](../../../guide/12_native_c.md) — Guides users through authoring `solix::ffi` CMake plugins compiled by this subsystem.
+- [Bundling Index](README.md): Lists this specification as the authoritative Cargo and CMake native build contract.
+- [Native Rust Guide](../../../guide/17_native_rust.md): Guides users through authoring `solix-ffi` Cargo plugins compiled by this subsystem.
+- [Native C Guide](../../../guide/18_native_c.md): Guides users through authoring `solix::ffi` CMake plugins compiled by this subsystem.

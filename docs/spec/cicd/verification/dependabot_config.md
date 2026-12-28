@@ -68,11 +68,11 @@ In the `cargo` ecosystem, `bincode` versions `>= 2.0.0` are explicitly ignored (
 ## References
 
 ### Uses / Redirects To
-- [Verification Index](README.md) — Parent verification category overview indexing all CI gates and dependency policies.
-- [Code-to-Doc Sync & `GL-0011` Gate](doc_sync_gate.md) — Explains how `is_pure_dependency_bump_diff` exempts pure Dependabot lockfile, manifest, and 40-char action SHA bumps from `GL-0013` doc-sync failures.
-- [Non-Blocking CODEOWNERS Risk Auditor](pr_risk_audit.md) — Explains how Cargo and `.github/` modifications map to `supply-chain` and `ci-workflow` risk tiers and the `sensitive` label.
+- [Verification Index](README.md): Parent verification category overview indexing all CI gates and dependency policies.
+- [Code-to-Doc Sync & `GL-0011` Gate](doc_sync_gate.md): Explains how `is_pure_dependency_bump_diff` exempts pure Dependabot lockfile, manifest, and 40-char action SHA bumps from `GL-0013` doc-sync failures.
+- [Non-Blocking CODEOWNERS Risk Auditor](pr_risk_audit.md): Explains how Cargo and `.github/` modifications map to `supply-chain` and `ci-workflow` risk tiers and the `sensitive` label.
 
 ### Used By / Referenced From
-- [Verification Index](README.md) — Lists Dependabot configuration as part of the repository's automated verification and governance surface.
-- [Dependabot Auto-Merge](../workflows/dependabot_auto_merge.md) — Consumes pull requests opened under this configuration and merges eligible updates once CI gates pass.
-- [CI Workflow](../workflows/ci.md) — Runs all required verification checks against Dependabot pull requests targeting `dev`.
+- [Verification Index](README.md): Lists Dependabot configuration as part of the repository's automated verification and governance surface.
+- [Dependabot Auto-Merge](../workflows/dependabot_auto_merge.md): Consumes pull requests opened under this configuration and merges eligible updates once CI gates pass.
+- [CI Workflow](../workflows/ci.md): Runs all required verification checks against Dependabot pull requests targeting `dev`.
