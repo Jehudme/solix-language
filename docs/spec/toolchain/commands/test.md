@@ -1,4 +1,4 @@
-# `solix test` - Project Test Suite Execution
+# `solix test`
 
 | Field | Value |
 | :--- | :--- |

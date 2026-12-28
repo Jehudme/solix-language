@@ -1,4 +1,4 @@
-# `solix check` - Semantic & Dependency Verification
+# `solix check`
 
 | Field | Value |
 | :--- | :--- |

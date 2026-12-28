@@ -1,4 +1,4 @@
-# `solix add` - Dependency Manifest Registration
+# `solix add`
 
 | Field | Value |
 | :--- | :--- |

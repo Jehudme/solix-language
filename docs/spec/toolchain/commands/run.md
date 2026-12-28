@@ -1,4 +1,4 @@
-# `solix run` - Virtual Machine & JIT Execution
+# `solix run`
 
 | Field | Value |
 | :--- | :--- |

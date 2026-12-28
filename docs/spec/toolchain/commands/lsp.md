@@ -1,4 +1,4 @@
-# `solix lsp` - Language Server Protocol Daemon
+# `solix lsp`
 
 | Field | Value |
 | :--- | :--- |

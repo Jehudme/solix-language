@@ -1,4 +1,4 @@
-# `solix wiki` - Bundled Offline Documentation & Search Portal
+# `solix wiki`
 
 | Field | Value |
 | :--- | :--- |

@@ -1,4 +1,4 @@
-# `solix new` - Project & Native Subproject Scaffolding
+# `solix new`
 
 | Field | Value |
 | :--- | :--- |

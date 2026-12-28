@@ -1,4 +1,4 @@
-# `solix compile` - Bytecode Container Compilation (`.slxb`)
+# `solix compile`
 
 | Field | Value |
 | :--- | :--- |

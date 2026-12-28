@@ -1,4 +1,4 @@
-# `solix list` - Local Store Inventory & Inspection
+# `solix list`
 
 | Field | Value |
 | :--- | :--- |

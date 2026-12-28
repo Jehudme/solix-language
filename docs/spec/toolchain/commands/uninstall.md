@@ -1,4 +1,4 @@
-# `solix uninstall` - Local Store Package & Binary Removal
+# `solix uninstall`
 
 | Field | Value |
 | :--- | :--- |

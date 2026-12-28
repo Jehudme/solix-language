@@ -1,4 +1,4 @@
-# `solix init` - Existing Directory Manifest Initialization
+# `solix init`
 
 | Field | Value |
 | :--- | :--- |

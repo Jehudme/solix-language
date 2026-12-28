@@ -1,4 +1,4 @@
-# `solix doc` - API Documentation Generator
+# `solix doc`
 
 | Field | Value |
 | :--- | :--- |

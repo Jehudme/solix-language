@@ -1,4 +1,4 @@
-# `solix info` - Container, Disassembly & API Inspection
+# `solix info`
 
 | Field | Value |
 | :--- | :--- |

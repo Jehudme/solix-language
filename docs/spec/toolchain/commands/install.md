@@ -1,4 +1,4 @@
-# `solix install` - Local Store, Bundled Stdlib & VS Code Installation
+# `solix install`
 
 | Field | Value |
 | :--- | :--- |

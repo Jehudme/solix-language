@@ -1,4 +1,4 @@
-# `solix export` - Package & Standalone Binary Export
+# `solix export`
 
 | Field | Value |
 | :--- | :--- |

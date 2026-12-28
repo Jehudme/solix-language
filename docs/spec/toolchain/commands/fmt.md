@@ -1,4 +1,4 @@
-# `solix fmt` - Official Source Code Formatter
+# `solix fmt`
 
 | Field | Value |
 | :--- | :--- |

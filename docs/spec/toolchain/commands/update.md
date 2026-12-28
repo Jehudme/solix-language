@@ -1,4 +1,4 @@
-# `solix update` - Dependency Refresh & Lockfile Sync
+# `solix update`
 
 | Field | Value |
 | :--- | :--- |

@@ -1,4 +1,4 @@
-# `solix dap` - Debug Adapter Protocol Server
+# `solix dap`
 
 | Field | Value |
 | :--- | :--- |

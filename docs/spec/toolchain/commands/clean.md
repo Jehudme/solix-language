@@ -1,4 +1,4 @@
-# `solix clean` - Build Artifact & Cache Cleanup
+# `solix clean`
 
 | Field | Value |
 | :--- | :--- |

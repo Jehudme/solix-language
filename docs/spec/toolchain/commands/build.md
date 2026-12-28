@@ -1,4 +1,4 @@
-# `solix build` - Declarative Project & Native Packaging (`.slxp`)
+# `solix build`
 
 | Field | Value |
 | :--- | :--- |
