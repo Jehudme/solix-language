@@ -211,6 +211,7 @@ fn test_solix_new_default_application() {
         docs: false,
         no_docs: false,
         thread_mode: None,
+        heap_size: None,
         disasm: false,
         log_level: None,
         log_file: None,

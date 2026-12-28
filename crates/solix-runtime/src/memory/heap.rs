@@ -55,6 +55,7 @@ struct SharedAllocatorState {
     total_deallocations_count: u64,
     active_live_objects: isize,
     weak_tracker: Option<Box<WeakTracker>>,
+    #[allow(clippy::box_collection)]
     in_flight_mt_destructors: Option<Box<std::collections::HashSet<u32>>>,
     unsplit_block_sizes: HashMap<u32, usize>,
     has_unsplit_or_weak: bool,

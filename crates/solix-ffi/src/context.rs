@@ -561,12 +561,10 @@ impl SolixVmContext {
         unsafe {
             (self.run_blocking)(self.vm_ptr, trampoline::<WorkFn, Output>, worker_ptr);
         }
-        let result = slot
-            .lock()
+        slot.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .output
-            .take();
-        result
+            .take()
     }
 
     /// Allocates an error string on the VM heap and populates `*out_error`.

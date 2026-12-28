@@ -233,16 +233,15 @@ impl LanguageServer for SolixLanguageServer {
         })
         .await;
 
-        if let Ok(Some(snapshot)) = snapshot_result {
-            if self
+        if let Ok(Some(snapshot)) = snapshot_result
+            && self
                 .workspace
                 .get_document(&uri)
                 .is_some_and(|doc| doc.version == version)
-            {
-                self.client
-                    .publish_diagnostics(uri, snapshot.diagnostics, Some(version))
-                    .await;
-            }
+        {
+            self.client
+                .publish_diagnostics(uri, snapshot.diagnostics, Some(version))
+                .await;
         }
     }
 
@@ -367,17 +366,16 @@ impl LanguageServer for SolixLanguageServer {
             .await
             .ok()
             .flatten();
-            if let Some(snapshot) = snapshot_opt {
-                if self
+            if let Some(snapshot) = snapshot_opt
+                && self
                     .workspace
                     .get_document(&uri)
                     .is_some_and(|doc| doc.version == doc_version)
-                {
-                    self.client
-                        .publish_diagnostics(uri.clone(), snapshot.diagnostics, Some(doc_version))
-                        .await;
-                    self.republish_open_dependents(&uri).await;
-                }
+            {
+                self.client
+                    .publish_diagnostics(uri.clone(), snapshot.diagnostics, Some(doc_version))
+                    .await;
+                self.republish_open_dependents(&uri).await;
             }
         } else {
             let snapshot_opt =
@@ -385,21 +383,16 @@ impl LanguageServer for SolixLanguageServer {
                     .await
                     .ok()
                     .flatten();
-            if let Some(snapshot) = snapshot_opt {
-                if self
+            if let Some(snapshot) = snapshot_opt
+                && self
                     .workspace
                     .get_document(&uri)
                     .is_some_and(|doc| doc.version == snapshot.version)
-                {
-                    self.client
-                        .publish_diagnostics(
-                            uri.clone(),
-                            snapshot.diagnostics,
-                            Some(snapshot.version),
-                        )
-                        .await;
-                    self.republish_open_dependents(&uri).await;
-                }
+            {
+                self.client
+                    .publish_diagnostics(uri.clone(), snapshot.diagnostics, Some(snapshot.version))
+                    .await;
+                self.republish_open_dependents(&uri).await;
             }
         }
     }

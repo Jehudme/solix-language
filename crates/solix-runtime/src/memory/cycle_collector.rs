@@ -251,6 +251,7 @@ pub fn scan(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_tracked(
     heap: &mut VirtualHeap,
     context: &RuntimeContext,
@@ -418,6 +419,7 @@ pub fn collect_white(
     Ok(collected_total)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_white_addresses(
     heap: &mut VirtualHeap,
     context: &RuntimeContext,
