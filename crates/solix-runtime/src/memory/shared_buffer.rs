@@ -742,8 +742,7 @@ impl SharedHeapBuffer {
             });
         }
         // SAFETY: `header_word_offset..header_word_offset + 4` is within `0..self.length` and 4-byte aligned.
-        let atomic_word =
-            unsafe { &*(self.as_ptr().add(header_word_offset).cast::<AtomicU32>()) };
+        let atomic_word = unsafe { &*(self.as_ptr().add(header_word_offset).cast::<AtomicU32>()) };
         let mut current = atomic_word.load(Ordering::Acquire);
         loop {
             let ref_count = current & MAX_REF_COUNT;

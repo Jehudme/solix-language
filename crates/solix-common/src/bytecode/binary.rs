@@ -1611,11 +1611,17 @@ mod heap_size_tests {
         let bytes = prog.try_to_bytes().expect("serialize");
         let full = BinaryProgram::from_bytes(&bytes).expect("deserialize full");
         assert_eq!(full.recommended_heap_size(), Some(128 * 1024 * 1024));
-        assert_eq!(full.thread_mode(), crate::bytecode::function::ThreadMode::Fiber);
+        assert_eq!(
+            full.thread_mode(),
+            crate::bytecode::function::ThreadMode::Fiber
+        );
 
         let manifest_only =
             BinaryProgram::from_bytes_manifest_only(&bytes).expect("deserialize manifest");
-        assert_eq!(manifest_only.recommended_heap_size(), Some(128 * 1024 * 1024));
+        assert_eq!(
+            manifest_only.recommended_heap_size(),
+            Some(128 * 1024 * 1024)
+        );
         assert_eq!(
             manifest_only.thread_mode(),
             crate::bytecode::function::ThreadMode::Fiber
@@ -1637,12 +1643,17 @@ profiles:
   release:
     heap_size: "64MB"
 "#;
-        let manifest = crate::project::ProjectManifest::from_yaml_str(valid_yaml)
-            .expect("valid manifest");
-        let resolved = manifest.resolve_profile("release").expect("resolve release");
+        let manifest =
+            crate::project::ProjectManifest::from_yaml_str(valid_yaml).expect("valid manifest");
+        let resolved = manifest
+            .resolve_profile("release")
+            .expect("resolve release");
         assert_eq!(resolved.heap_size, Some(64 * 1024 * 1024));
 
-        assert_eq!(crate::project::parse_byte_size("2GB"), Ok(2 * 1024 * 1024 * 1024));
+        assert_eq!(
+            crate::project::parse_byte_size("2GB"),
+            Ok(2 * 1024 * 1024 * 1024)
+        );
         assert_eq!(crate::project::parse_byte_size("16kb"), Ok(16 * 1024));
         assert_eq!(crate::project::parse_byte_size("4096"), Ok(4096));
         assert!(crate::project::parse_byte_size("").is_err());
@@ -1654,8 +1665,8 @@ profiles:
   release:
     heap_size: "0MB"
 "#;
-        let zero_manifest = crate::project::ProjectManifest::from_yaml_str(zero_yaml)
-            .expect("parse zero yaml");
+        let zero_manifest =
+            crate::project::ProjectManifest::from_yaml_str(zero_yaml).expect("parse zero yaml");
         assert!(zero_manifest.resolve_profile("release").is_err());
     }
 }

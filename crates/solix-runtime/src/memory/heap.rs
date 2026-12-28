@@ -1376,12 +1376,8 @@ impl VirtualHeap {
         let mut current = tag_word.load(Ordering::Acquire);
         loop {
             let next = (current & !(0x03 << 26)) | color_bits;
-            match tag_word.compare_exchange_weak(
-                current,
-                next,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
+            match tag_word.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)
+            {
                 Ok(_) => return Ok(()),
                 Err(actual) => current = actual,
             }
@@ -2047,10 +2043,12 @@ mod tests {
         let hdr = heap.read_header(addr).expect("read header");
         assert_eq!(hdr.tag, BlockTag::Raw);
         assert_eq!(hdr.ref_count, 1);
-        heap.force_deallocate(addr).expect("force_deallocate live raw");
+        heap.force_deallocate(addr)
+            .expect("force_deallocate live raw");
         assert_eq!(heap.lock_meta().active_live_objects, 0);
         // Second call sees Raw with ref_count == 0 and cleanly no-ops.
-        heap.force_deallocate(addr).expect("force_deallocate dead raw");
+        heap.force_deallocate(addr)
+            .expect("force_deallocate dead raw");
         assert_eq!(heap.lock_meta().active_live_objects, 0);
     }
 

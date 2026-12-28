@@ -665,16 +665,15 @@ impl GenericBlueprintRegistry {
                                 .join(",")
                         );
                         let arity_key = format!("{method_name}/{}", parameter_types.len());
-                        let slot_idx = if let Some(&existing_slot) =
-                            class_layout.method_slots.get(&sig_key)
-                        {
-                            class_layout.vtable_methods[existing_slot] = method_id;
-                            existing_slot
-                        } else {
-                            let new_slot = class_layout.vtable_methods.len();
-                            class_layout.vtable_methods.push(method_id);
-                            new_slot
-                        };
+                        let slot_idx =
+                            if let Some(&existing_slot) = class_layout.method_slots.get(&sig_key) {
+                                class_layout.vtable_methods[existing_slot] = method_id;
+                                existing_slot
+                            } else {
+                                let new_slot = class_layout.vtable_methods.len();
+                                class_layout.vtable_methods.push(method_id);
+                                new_slot
+                            };
                         class_layout.method_slots.insert(sig_key, slot_idx);
                         class_layout
                             .method_slots
@@ -826,25 +825,21 @@ impl GenericBlueprintRegistry {
 
                     let sig_key = format!("{op_name}({param_sig})");
                     let arity_key = format!("{op_name}/{}", parameter_types.len());
-                    let slot_idx = if let Some(&existing_slot) =
-                        class_layout.method_slots.get(&sig_key)
-                    {
-                        class_layout.vtable_methods[existing_slot] = operator_id;
-                        existing_slot
-                    } else {
-                        let new_slot = class_layout.vtable_methods.len();
-                        class_layout.vtable_methods.push(operator_id);
-                        new_slot
-                    };
+                    let slot_idx =
+                        if let Some(&existing_slot) = class_layout.method_slots.get(&sig_key) {
+                            class_layout.vtable_methods[existing_slot] = operator_id;
+                            existing_slot
+                        } else {
+                            let new_slot = class_layout.vtable_methods.len();
+                            class_layout.vtable_methods.push(operator_id);
+                            new_slot
+                        };
                     class_layout.method_slots.insert(sig_key, slot_idx);
                     class_layout
                         .method_slots
                         .entry(arity_key)
                         .or_insert(slot_idx);
-                    class_layout
-                        .method_slots
-                        .entry(op_name)
-                        .or_insert(slot_idx);
+                    class_layout.method_slots.entry(op_name).or_insert(slot_idx);
                 }
                 ClassMember::Enum(_) | ClassMember::Class(_) | ClassMember::Interface(_) => {}
             }
@@ -1413,9 +1408,9 @@ fn extract_concrete_generic_instantiations(
             type_arguments,
         } => {
             if !type_arguments.is_empty() {
-                let has_unresolved = type_arguments.iter().any(|arg| {
-                    matches!(arg, Type::GenericParameter { .. } | Type::Unresolved(_))
-                });
+                let has_unresolved = type_arguments
+                    .iter()
+                    .any(|arg| matches!(arg, Type::GenericParameter { .. } | Type::Unresolved(_)));
                 if !has_unresolved {
                     output.push((symbol_name.clone(), type_arguments.clone()));
                 }

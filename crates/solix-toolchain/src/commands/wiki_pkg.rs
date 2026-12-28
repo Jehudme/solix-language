@@ -677,9 +677,8 @@ fn collect_archive_and_deps(
                     "Packaged manifest '{entry_name}' exceeds maximum size ({MAX_PACKAGED_MANIFEST_BYTES} bytes)"
                 );
             }
-            let text = String::from_utf8(manifest_bytes).with_context(|| {
-                format!("Packaged manifest '{entry_name}' is not valid UTF-8")
-            })?;
+            let text = String::from_utf8(manifest_bytes)
+                .with_context(|| format!("Packaged manifest '{entry_name}' is not valid UTF-8"))?;
             manifest_yaml = Some(text);
             break;
         }

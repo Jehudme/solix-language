@@ -3038,7 +3038,10 @@ mod merge_policy_tests {
         )
         .expect("build context");
         assert_eq!(ctx.resolve_heap_size(), 256 * 1024 * 1024);
-        assert_eq!(ctx.resolve_guest_thread_mode(), crate::options::ThreadMode::Fiber);
+        assert_eq!(
+            ctx.resolve_guest_thread_mode(),
+            crate::options::ThreadMode::Fiber
+        );
 
         let ctx_override = RuntimeContext::new(
             RuntimeOptions::new()

@@ -4151,8 +4151,7 @@ impl<'ctx> Emitter<'ctx> {
                                 if symbol_name == "std::string"
                                     || symbol_name == "std.string"
                                     || symbol_name == "string"
-                        )
-                    {
+                        ) {
                         let r_out = self.allocator.alloc_temp()?;
                         let win_base = self.allocator.alloc_window(2)?;
                         self.emit_instruction(
@@ -4165,7 +4164,13 @@ impl<'ctx> Emitter<'ctx> {
                         );
                         let concat_sym = self.pool.add_string("__builtin_str_concat")?;
                         self.emit_instruction(
-                            Instruction::format_call(OpCode::CallSymbol, r_out, concat_sym, win_base, 2),
+                            Instruction::format_call(
+                                OpCode::CallSymbol,
+                                r_out,
+                                concat_sym,
+                                win_base,
+                                2,
+                            ),
                             Some(span),
                         );
                         self.allocator.free_window(win_base, 2);
@@ -4252,8 +4257,7 @@ impl<'ctx> Emitter<'ctx> {
                                 if symbol_name == "std::string"
                                     || symbol_name == "std.string"
                                     || symbol_name == "string"
-                        )
-                    {
+                        ) {
                         let r_out = self.allocator.alloc_temp()?;
                         let win_base = self.allocator.alloc_window(2)?;
                         self.emit_instruction(
@@ -4266,7 +4270,13 @@ impl<'ctx> Emitter<'ctx> {
                         );
                         let concat_sym = self.pool.add_string("__builtin_str_concat")?;
                         self.emit_instruction(
-                            Instruction::format_call(OpCode::CallSymbol, r_out, concat_sym, win_base, 2),
+                            Instruction::format_call(
+                                OpCode::CallSymbol,
+                                r_out,
+                                concat_sym,
+                                win_base,
+                                2,
+                            ),
                             Some(span),
                         );
                         self.allocator.free_window(win_base, 2);
@@ -4361,8 +4371,7 @@ impl<'ctx> Emitter<'ctx> {
                                 if symbol_name == "std::string"
                                     || symbol_name == "std.string"
                                     || symbol_name == "string"
-                        )
-                    {
+                        ) {
                         let r_out = self.allocator.alloc_temp()?;
                         let win_base = self.allocator.alloc_window(2)?;
                         self.emit_instruction(
@@ -4375,7 +4384,13 @@ impl<'ctx> Emitter<'ctx> {
                         );
                         let concat_sym = self.pool.add_string("__builtin_str_concat")?;
                         self.emit_instruction(
-                            Instruction::format_call(OpCode::CallSymbol, r_out, concat_sym, win_base, 2),
+                            Instruction::format_call(
+                                OpCode::CallSymbol,
+                                r_out,
+                                concat_sym,
+                                win_base,
+                                2,
+                            ),
                             Some(span),
                         );
                         self.allocator.free_window(win_base, 2);
@@ -4426,8 +4441,7 @@ impl<'ctx> Emitter<'ctx> {
                                 if symbol_name == "std::string"
                                     || symbol_name == "std.string"
                                     || symbol_name == "string"
-                        )
-                    {
+                        ) {
                         let r_out = self.allocator.alloc_temp()?;
                         let win_base = self.allocator.alloc_window(2)?;
                         self.emit_instruction(
@@ -4440,7 +4454,13 @@ impl<'ctx> Emitter<'ctx> {
                         );
                         let concat_sym = self.pool.add_string("__builtin_str_concat")?;
                         self.emit_instruction(
-                            Instruction::format_call(OpCode::CallSymbol, r_out, concat_sym, win_base, 2),
+                            Instruction::format_call(
+                                OpCode::CallSymbol,
+                                r_out,
+                                concat_sym,
+                                win_base,
+                                2,
+                            ),
                             Some(span),
                         );
                         self.allocator.free_window(win_base, 2);

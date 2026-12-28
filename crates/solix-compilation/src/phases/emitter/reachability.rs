@@ -425,7 +425,8 @@ impl<'program> StaticLinker<'program> {
         }
         let target_suffix = format!("::{target_bare}");
         let mut matched: Vec<(usize, Type, Vec<Type>)> = Vec::new();
-        let candidate_deps: Vec<(usize, &BinaryProgram)> = match self.find_hash_matched_dep(symbol) {
+        let candidate_deps: Vec<(usize, &BinaryProgram)> = match self.find_hash_matched_dep(symbol)
+        {
             Ok(Some(exact_dep_idx)) => {
                 vec![(exact_dep_idx, &self.dependency_programs[exact_dep_idx])]
             }

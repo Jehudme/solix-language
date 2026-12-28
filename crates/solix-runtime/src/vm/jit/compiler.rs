@@ -828,7 +828,9 @@ fn emit_boxed_is_falsy(builder: &mut FunctionBuilder<'_>, boxed: ClifVal) -> Cli
         crate::Value::CANONICAL_NAN,
         0x8000_0000_0000_0000u64,
     ] {
-        let eq = builder.ins().icmp_imm_s(IntCC::Equal, boxed, sentinel as i64);
+        let eq = builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, boxed, sentinel as i64);
         is_falsy = builder.ins().bor(is_falsy, eq);
     }
     is_falsy
@@ -10124,7 +10126,9 @@ fn emit_slow_call_dispatch(
         5
     };
     let zero_init = builder.ins().iconst(types::I64, 0);
-    builder.ins().stack_store(types::I64, zero_init, out_slot, 0);
+    builder
+        .ins()
+        .stack_store(types::I64, zero_init, out_slot, 0);
     let args_addr = builder.ins().stack_addr(ptr_ty, args_slot, 0);
     let out_addr = builder.ins().stack_addr(ptr_ty, out_slot, 0);
     let target_val =
@@ -10869,7 +10873,9 @@ fn try_emit_direct_native_call(
                 UnboxedAbiType::Ref => {
                     let res_val = builder.inst_results(call)[0];
                     let ext = builder.ins().uextend(types::I64, res_val);
-                    let tag = builder.ins().iconst(types::I64, crate::value::Value::TAG_REF as i64);
+                    let tag = builder
+                        .ins()
+                        .iconst(types::I64, crate::value::Value::TAG_REF as i64);
                     let zero = builder.ins().iconst(types::I64, 0);
                     let is_null = builder.ins().icmp_imm_s(IntCC::Equal, res_val, 0);
                     let tagged = builder.ins().bor(tag, ext);

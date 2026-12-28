@@ -1327,12 +1327,12 @@ impl VirtualMachine {
                 }
             }
         }
-            if let Some(Value::Ref(addr)) = self.pending_jit_exception.take()
-                && addr > 0
-            {
-                let _ = self.release_reference(addr);
-            }
-            for slot_idx in 0..self.static_slots.len() {
+        if let Some(Value::Ref(addr)) = self.pending_jit_exception.take()
+            && addr > 0
+        {
+            let _ = self.release_reference(addr);
+        }
+        for slot_idx in 0..self.static_slots.len() {
             if let Value::Ref(addr) = self.static_slots[slot_idx]
                 && addr > 0
             {
@@ -1434,7 +1434,9 @@ impl VirtualMachine {
                             .buffer
                             .atomic_dec_ref_if_gt_one(current_addr, can_cycle)
                         {
-                            Ok(Some((rc, sz, tag, purple))) => break Ok((rc, sz, tag, purple, false)),
+                            Ok(Some((rc, sz, tag, purple))) => {
+                                break Ok((rc, sz, tag, purple, false));
+                            }
                             Ok(None) => match self.heap.try_claim_mt_destructor(current_addr) {
                                 Ok(crate::memory::heap::MtDtorClaim::Claimed(sz, tag)) => {
                                     break Ok((0, sz, tag, false, true));
@@ -1452,7 +1454,13 @@ impl VirtualMachine {
                         if deferred_error.is_none() {
                             deferred_error = Some(err);
                         }
-                        (crate::memory::layout::MAX_REF_COUNT, 0, BlockTag::Object, false, false)
+                        (
+                            crate::memory::layout::MAX_REF_COUNT,
+                            0,
+                            BlockTag::Object,
+                            false,
+                            false,
+                        )
                     })
                 } else {
                     match self.heap.buffer.atomic_dec_ref(current_addr, can_cycle) {
@@ -1969,9 +1977,7 @@ impl VirtualMachine {
         // before dropping the temporary +1 destructor shield on every `live_reclaimed` node.
         if !live_reclaimed.is_empty() {
             for ((parent_addr, child_addr), decremented_count) in &batch.trial_decrements {
-                if live_reclaimed.contains(parent_addr)
-                    && live_reclaimed.contains(child_addr)
-                {
+                if live_reclaimed.contains(parent_addr) && live_reclaimed.contains(child_addr) {
                     if self.heap.is_multithreaded() {
                         let _ = self
                             .heap

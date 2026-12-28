@@ -455,9 +455,8 @@ pub(crate) fn execute_compile_source_with_resolved(
         options = options.with_thread_mode(parsed_thread_mode);
     }
     if let Some(heap_size_str) = args.heap_size.as_deref() {
-        let parsed_heap_size = solix_common::parse_byte_size(heap_size_str).map_err(|reason| {
-            anyhow::anyhow!("Invalid heap size '{heap_size_str}': {reason}")
-        })?;
+        let parsed_heap_size = solix_common::parse_byte_size(heap_size_str)
+            .map_err(|reason| anyhow::anyhow!("Invalid heap size '{heap_size_str}': {reason}"))?;
         if parsed_heap_size == 0 {
             anyhow::bail!("Invalid heap size '{heap_size_str}': must be greater than 0 bytes");
         }
@@ -549,12 +548,12 @@ pub(crate) fn execute_compile_source_with_resolved(
             temp_dir.path(),
             !args.no_verify,
         )
-                .map_err(|load_error| {
-                    anyhow::anyhow!(
-                        "Failed to extract dependency package '{}': {load_error}",
-                        package_path.display()
-                    )
-                })?;
+        .map_err(|load_error| {
+            anyhow::anyhow!(
+                "Failed to extract dependency package '{}': {load_error}",
+                package_path.display()
+            )
+        })?;
         for binary_program in loaded_archive.binaries {
             options = options.with_dependency_binary(binary_program);
         }
@@ -614,12 +613,12 @@ pub(crate) fn execute_compile_source_with_resolved(
                 temp_dir.path(),
                 !args.no_verify,
             )
-                    .map_err(|load_error| {
-                        anyhow::anyhow!(
-                            "Failed to extract dependency archive '{}': {load_error}",
-                            lib_path.display()
-                        )
-                    })?;
+            .map_err(|load_error| {
+                anyhow::anyhow!(
+                    "Failed to extract dependency archive '{}': {load_error}",
+                    lib_path.display()
+                )
+            })?;
             for binary_program in loaded_archive.binaries {
                 options = options.with_dependency_binary(binary_program);
             }

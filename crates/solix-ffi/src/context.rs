@@ -532,8 +532,11 @@ impl SolixVmContext {
             if raw_slot.is_null() {
                 return;
             }
-            let slot_arc =
-                unsafe { std::sync::Arc::from_raw(raw_slot.cast::<std::sync::Mutex<BlockingSlot<WorkFn, Output>>>()) };
+            let slot_arc = unsafe {
+                std::sync::Arc::from_raw(
+                    raw_slot.cast::<std::sync::Mutex<BlockingSlot<WorkFn, Output>>>(),
+                )
+            };
             let work_opt = slot_arc
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())

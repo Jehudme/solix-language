@@ -753,8 +753,8 @@ fn native_run(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeE
                 vm.thread_handle
                     .resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
                 vm.abort_budget_remaining = self.saved_budget;
-                vm.pending_abort = self.saved_pending_abort
-                    || (self.propagate_child_abort && child_pending_abort);
+                vm.pending_abort =
+                    self.saved_pending_abort || (self.propagate_child_abort && child_pending_abort);
                 vm.thread_manager.mark_thread_finished(&self.child_handle);
             }
         }
@@ -933,8 +933,7 @@ fn native_join_timeout(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value,
             tm: Arc::clone(&vm.thread_manager),
             waiter: Arc::clone(&waiter),
         };
-        let deadline =
-            Instant::now().checked_add(Duration::from_millis(timeout_ms.max(0) as u64));
+        let deadline = Instant::now().checked_add(Duration::from_millis(timeout_ms.max(0) as u64));
         waiter
             .waiting_on_thread_id
             .store(target.thread_id, Ordering::Release);

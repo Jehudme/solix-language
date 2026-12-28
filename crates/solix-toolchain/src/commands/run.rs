@@ -317,11 +317,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
         bail!("No binary container or source files provided to execute");
     }
 
-    let heap_size_override = args
-        .heap_size
-        .as_deref()
-        .map(parse_byte_size)
-        .transpose()?;
+    let heap_size_override = args.heap_size.as_deref().map(parse_byte_size).transpose()?;
 
     let store_directory = resolve_package_store_dir(args.pkg_dir.as_deref());
     let solver = Arc::new(ClientModuleSolver::with_store_dir(store_directory.clone()));
@@ -422,12 +418,12 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             let cache_root = allocate_temp_cache_dir(&mut temp_cache_dirs)?;
             let loaded_archive =
                 SlxarcArchive::extract_and_load_with_options(lib_path, cache_root, !args.no_verify)
-                .with_context(|| {
-                    format!(
-                        "Failed to extract dependency archive '{}'",
-                        lib_path.display()
-                    )
-                })?;
+                    .with_context(|| {
+                        format!(
+                            "Failed to extract dependency archive '{}'",
+                            lib_path.display()
+                        )
+                    })?;
             for native_lib in loaded_archive.native_libraries {
                 runtime_options = runtime_options.with_native_library(native_lib);
             }
@@ -560,12 +556,12 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 cache_root,
                 !args.no_verify,
             )
-                .with_context(|| {
-                    format!(
-                        "Failed to extract archive container '{}'",
-                        target_path.display()
-                    )
-                })?;
+            .with_context(|| {
+                format!(
+                    "Failed to extract archive container '{}'",
+                    target_path.display()
+                )
+            })?;
             let archive_manifest = loaded_archive.manifest.as_ref().ok_or_else(|| {
                 anyhow::anyhow!(
                     "Invalid archive container '{}': missing or invalid 'manifest.yaml' / 'manifest.toml'",

@@ -2587,7 +2587,11 @@ impl VirtualMachine {
             .checked_mul(16)
             .and_then(|off| arr_offset.checked_add(8)?.checked_add(off))
         {
-            Some(off) if off.checked_add(16).is_some_and(|end| end <= self.heap.buffer.len()) => {
+            Some(off)
+                if off
+                    .checked_add(16)
+                    .is_some_and(|end| end <= self.heap.buffer.len()) =>
+            {
                 off
             }
             _ => {
@@ -2834,9 +2838,11 @@ impl VirtualMachine {
                         .buffer
                         .atomic_swap_u64(field_addr as usize, val.to_raw_u64())
                 } else {
-                    self.heap
-                        .read_u64(field_addr)
-                        .and_then(|prev| self.heap.write_u64(field_addr, val.to_raw_u64()).map(|()| prev))
+                    self.heap.read_u64(field_addr).and_then(|prev| {
+                        self.heap
+                            .write_u64(field_addr, val.to_raw_u64())
+                            .map(|()| prev)
+                    })
                 };
                 let old_raw = match swap_res {
                     Ok(prev) => prev,

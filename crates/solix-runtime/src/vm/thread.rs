@@ -1403,10 +1403,9 @@ impl ThreadManager {
                 );
                 continue;
             }
-            let slice = deadline
-                .map_or(Duration::from_millis(10), |limit| {
-                    (limit - now).min(Duration::from_millis(10))
-                });
+            let slice = deadline.map_or(Duration::from_millis(10), |limit| {
+                (limit - now).min(Duration::from_millis(10))
+            });
             let guard = target
                 .park_mutex
                 .lock()
@@ -1446,10 +1445,9 @@ impl ThreadManager {
             if guard.finished || target.get_state() == ThreadState::Terminated {
                 break;
             }
-            let remaining = abort_deadline
-                .map_or(Duration::from_millis(10), |limit| {
-                    limit.saturating_duration_since(Instant::now())
-                });
+            let remaining = abort_deadline.map_or(Duration::from_millis(10), |limit| {
+                limit.saturating_duration_since(Instant::now())
+            });
             let _ = target
                 .park_condvar
                 .wait_timeout(guard, remaining.min(Duration::from_millis(10)));

@@ -712,8 +712,7 @@ mod imp {
                     let prev_scheduler_ctx =
                         ACTIVE_FIBER_CTX.with(|cell| cell.replace(task.saved_active_ctx));
                     let step_result = {
-                        let _active_guard =
-                            ActiveThreadScopeGuard::push(Arc::clone(&task.handle));
+                        let _active_guard = ActiveThreadScopeGuard::push(Arc::clone(&task.handle));
                         coroutine.resume(resume_arg)
                     };
                     task.saved_active_ctx =
@@ -859,9 +858,12 @@ mod imp {
                     if HAS_PENDING_SPAWNS.with(Cell::get) {
                         let spawned = drain_pending_spawns();
                         for (child_handle, child_fn, child_stack) in spawned {
-                            if let Err(err) =
-                                self.spawn_fiber(Arc::clone(&child_handle), child_fn, child_stack, false)
-                            {
+                            if let Err(err) = self.spawn_fiber(
+                                Arc::clone(&child_handle),
+                                child_fn,
+                                child_stack,
+                                false,
+                            ) {
                                 let formatted = err.to_string();
                                 *child_handle
                                     .uncaught_exception
@@ -1237,9 +1239,8 @@ mod tests {
     use std::time::Duration;
 
     fn make_empty_vm() -> VirtualMachine {
-        let context =
-            RuntimeContext::new(RuntimeOptions::new().with_binary(BinaryProgram::new()))
-                .expect("empty runtime context");
+        let context = RuntimeContext::new(RuntimeOptions::new().with_binary(BinaryProgram::new()))
+            .expect("empty runtime context");
         VirtualMachine::try_new(context).expect("empty vm")
     }
 
@@ -1281,7 +1282,9 @@ mod tests {
                 Box::new(move |_fiber_vm| {
                     let slot = Arc::new(std::sync::Mutex::new(Some(Duration::from_millis(60))));
                     unsafe extern "C" fn sleep_work(raw: *mut c_void) {
-                        let arc = unsafe { Arc::from_raw(raw.cast::<std::sync::Mutex<Option<Duration>>>()) };
+                        let arc = unsafe {
+                            Arc::from_raw(raw.cast::<std::sync::Mutex<Option<Duration>>>())
+                        };
                         let dur = arc
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1292,7 +1295,9 @@ mod tests {
                     let ptr = Arc::into_raw(slot).cast::<c_void>() as *mut c_void;
                     unsafe { run_blocking(sleep_work, ptr) };
                     done_for_blocker.store(true, Ordering::Release);
-                    Ok(Value::I32(progress_for_blocker.load(Ordering::Acquire) as i32))
+                    Ok(Value::I32(
+                        progress_for_blocker.load(Ordering::Acquire) as i32
+                    ))
                 }),
                 0,
                 true,

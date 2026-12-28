@@ -433,9 +433,8 @@ fn execute_declarative_build(
             })?;
     }
     if let Some(ref heap_size_arg) = args.heap_size {
-        let parsed = solix_common::parse_byte_size(heap_size_arg).map_err(|reason| {
-            anyhow::anyhow!("Invalid heap size '{heap_size_arg}': {reason}")
-        })?;
+        let parsed = solix_common::parse_byte_size(heap_size_arg)
+            .map_err(|reason| anyhow::anyhow!("Invalid heap size '{heap_size_arg}': {reason}"))?;
         if parsed == 0 {
             anyhow::bail!("Invalid heap size '{heap_size_arg}': must be greater than 0 bytes");
         }
@@ -482,9 +481,9 @@ fn execute_declarative_build(
         let mut compiled_prog = solix_common::bytecode::BinaryProgram::from_bytes(&out_bytes)
             .map_err(|err| anyhow::anyhow!("Failed to decode '{}': {err}", out_slxb.display()))?;
         compiled_prog.native_library_checksums = checksums.clone();
-        let rewritten_bytes = compiled_prog
-            .try_to_bytes()
-            .map_err(|err| anyhow::anyhow!("Failed to serialize '{}': {err}", out_slxb.display()))?;
+        let rewritten_bytes = compiled_prog.try_to_bytes().map_err(|err| {
+            anyhow::anyhow!("Failed to serialize '{}': {err}", out_slxb.display())
+        })?;
         fs::write(&out_slxb, rewritten_bytes).with_context(|| {
             format!(
                 "Failed to write updated native library checksums into '{}'",
@@ -2403,7 +2402,7 @@ fn resolve_and_lock_project_dependencies(
                 docs: false,
                 no_docs: false,
                 thread_mode: None,
-            heap_size: None,
+                heap_size: None,
                 disasm: false,
                 log_level: None,
                 log_file: None,
