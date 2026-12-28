@@ -1820,6 +1820,8 @@ SITE_JS = """\
       architecture: "Architectures",
       spec: "Specifications",
       api: "Library API Docs",
+      solix_language: "Solix Language",
+      dependencies: "Dependencies",
       language: "Language",
       compilation: "Compilation",
       runtime: "Runtime VM",
@@ -1975,13 +1977,15 @@ SITE_JS = """\
       }
       var topKey = segments[0];
       if (!roots[topKey]) {
-        roots[topKey] = createTreeNode(entry.sectionLabel || formatFolderLabel(topKey));
+        var topLabel = (topKey === "dependencies" || topKey === "solix_language") ? formatFolderLabel(topKey) : (entry.sectionLabel || formatFolderLabel(topKey));
+        roots[topKey] = createTreeNode(topLabel);
       }
       var cursor = roots[topKey];
       for (var segIdx = 1; segIdx < segments.length - 1; segIdx += 1) {
         var folderKey = segments[segIdx];
         if (!cursor.children[folderKey]) {
-          cursor.children[folderKey] = createTreeNode(formatFolderLabel(folderKey));
+          var folderLabel = (topKey === "dependencies" && segIdx === 1 && entry.sectionLabel) ? entry.sectionLabel : formatFolderLabel(folderKey);
+          cursor.children[folderKey] = createTreeNode(folderLabel);
         }
         cursor = cursor.children[folderKey];
       }
@@ -2001,13 +2005,24 @@ SITE_JS = """\
       );
     }
 
-    for (var sIdx = 0; sIdx < sectionOrder.length; sIdx += 1) {
-      var sec = sectionOrder[sIdx];
+    var extraKeys = Object.keys(roots).filter(function (key) {
+      return sectionOrder.indexOf(key) === -1 && key !== "solix_language" && key !== "dependencies";
+    }).sort();
+    var orderedKeys = sectionOrder.concat(extraKeys);
+    if (roots.solix_language) {
+      orderedKeys.push("solix_language");
+    }
+    if (roots.dependencies) {
+      orderedKeys.push("dependencies");
+    }
+
+    for (var sIdx = 0; sIdx < orderedKeys.length; sIdx += 1) {
+      var sec = orderedKeys[sIdx];
       var treeRoot = roots[sec];
       if (!treeRoot) {
         continue;
       }
-      var openByDefault = (currentPath === "index.html" && (sec === "guide" || sec === "architecture"));
+      var openByDefault = currentPath === "index.html" && (sec === "guide" || sec === "architecture" || sec === "dependencies");
       navHtml.push(renderTreeBranch(treeRoot, currentPath, true, openByDefault));
     }
     sidebar.innerHTML = navHtml.join("");

@@ -117,12 +117,16 @@ pub fn build_package_wiki_portal(
         all_pages.extend(pkg_pages);
     }
 
+    let mut extra_wiki_entries: Vec<String> = Vec::new();
+    let language_wiki_count = merge_solix_language_wiki(&portal_dir, &mut extra_wiki_entries)?;
+
     let index_path = portal_dir.join("index.html");
     let has_root_index = all_pages
         .iter()
         .any(|page| page.rel_html_path == "index.html");
     if !has_root_index {
-        let index_html = build_portal_index_html(&root_pkg, &packages, &all_pages);
+        let index_html =
+            build_portal_index_html(&root_pkg, &packages, &all_pages, language_wiki_count);
         fs::write(&index_path, index_html)?;
         all_pages.push(RenderedDocPage {
             title: format!("{} v{}", root_pkg.name, root_pkg.version),
@@ -150,10 +154,163 @@ pub fn build_package_wiki_portal(
         }
     }
 
-    let search_index_js = build_search_index_js(&all_pages);
+    let search_index_js = build_search_index_js(&extra_wiki_entries, &all_pages);
     fs::write(assets_dir.join("search_index.js"), search_index_js)?;
 
     Ok(index_path)
+}
+
+/// Copies the bundled `solix-language` wiki under `solix_language/` so it appears as its own
+/// top-level sidebar section without colliding with the project's own docs.
+fn merge_solix_language_wiki(portal_dir: &Path, out_entries: &mut Vec<String>) -> Result<usize> {
+    let Ok(wiki_dir) = resolve_wiki_docs_dir() else {
+        return Ok(0);
+    };
+
+    let lang_root = portal_dir.join("solix_language");
+    fs::create_dir_all(&lang_root)?;
+
+    let mut copied_pages: usize = 0;
+    let wiki_index = wiki_dir.join("index.html");
+    if wiki_index.is_file()
+        && copy_and_rewrite_wiki_html(&wiki_index, &lang_root.join("index.html"))?
+    {
+        copied_pages += 1;
+    }
+
+    for section_name in ["guide", "architecture", "spec"] {
+        let src_dir = wiki_dir.join(section_name);
+        if src_dir.is_dir() {
+            let dst_dir = lang_root.join(section_name);
+            copied_pages += copy_wiki_section_rewritten(&src_dir, &dst_dir)?;
+        }
+    }
+
+    let index_js_path = wiki_dir.join("assets").join("search_index.js");
+    if index_js_path.is_file()
+        && let Ok(raw_js) = fs::read_to_string(&index_js_path)
+        && let Some(json_slice) = raw_js
+            .trim()
+            .strip_prefix("window.SOLIX_DOCS_INDEX = ")
+            .and_then(|rest| rest.strip_suffix(';'))
+        && let Ok(serde_json::Value::Array(items)) = serde_json::from_str(json_slice)
+    {
+        for mut item in items {
+            let Some(item_path) = item
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            if item_path.is_empty() {
+                continue;
+            }
+            let prefixed_path = format!("solix_language/{item_path}");
+            if !portal_dir.join(&prefixed_path).is_file() {
+                continue;
+            }
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert("path".to_string(), serde_json::Value::String(prefixed_path));
+                if item_path == "index.html" {
+                    obj.insert(
+                        "navTitle".to_string(),
+                        serde_json::Value::String("Overview".to_string()),
+                    );
+                }
+            }
+            if let Ok(serialized) = serde_json::to_string(&item) {
+                out_entries.push(serialized);
+            }
+        }
+    }
+
+    Ok(copied_pages)
+}
+
+fn copy_wiki_section_rewritten(src_dir: &Path, dst_dir: &Path) -> Result<usize> {
+    fs::create_dir_all(dst_dir)?;
+    let mut html_count: usize = 0;
+    for entry in fs::read_dir(src_dir)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let dst_path = dst_dir.join(entry.file_name());
+        if src_path.is_dir() {
+            html_count += copy_wiki_section_rewritten(&src_path, &dst_path)?;
+        } else if src_path.is_file() {
+            if src_path.extension().and_then(|ext| ext.to_str()) == Some("html") {
+                if copy_and_rewrite_wiki_html(&src_path, &dst_path)? {
+                    html_count += 1;
+                }
+            } else {
+                fs::copy(&src_path, &dst_path)?;
+            }
+        }
+    }
+    Ok(html_count)
+}
+
+fn copy_and_rewrite_wiki_html(src_path: &Path, dst_path: &Path) -> Result<bool> {
+    let raw_html = fs::read_to_string(src_path)?;
+    let rewritten = rewrite_solix_language_html(&raw_html);
+    fs::write(dst_path, rewritten)?;
+    Ok(true)
+}
+
+fn rewrite_solix_language_html(raw_html: &str) -> String {
+    let mut out = String::with_capacity(raw_html.len() + 64);
+    let mut cursor = raw_html;
+    while let Some((idx, needle)) = find_next_wiki_attr(cursor) {
+        out.push_str(&cursor[..idx]);
+        match needle {
+            "data-root-prefix=\"" => {
+                out.push_str("data-root-prefix=\"../");
+            }
+            "data-current-path=\"" => {
+                out.push_str("data-current-path=\"solix_language/");
+            }
+            "href=\"" | "src=\"" => {
+                out.push_str(needle);
+                let after = &cursor[idx + needle.len()..];
+                if should_prefix_asset_attr(after) {
+                    out.push_str("../");
+                }
+            }
+            _ => {
+                out.push_str(needle);
+            }
+        }
+        cursor = &cursor[idx + needle.len()..];
+    }
+    out.push_str(cursor);
+    out
+}
+
+fn find_next_wiki_attr(haystack: &str) -> Option<(usize, &'static str)> {
+    const NEEDLES: [&str; 4] = [
+        "data-root-prefix=\"",
+        "data-current-path=\"",
+        "href=\"",
+        "src=\"",
+    ];
+    let mut best: Option<(usize, &'static str)> = None;
+    for needle in NEEDLES {
+        if let Some(pos) = haystack.find(needle) {
+            match best {
+                Some((best_pos, _)) if pos >= best_pos => {}
+                _ => best = Some((pos, needle)),
+            }
+        }
+    }
+    best
+}
+
+fn should_prefix_asset_attr(after_quote: &str) -> bool {
+    let mut trimmed = after_quote;
+    while let Some(rest) = trimmed.strip_prefix("../") {
+        trimmed = rest;
+    }
+    trimmed.starts_with("assets/")
 }
 
 /// Copies the exact `style.css` and `app.js` from the bundled `solix wiki` assets so the UI matches identically.
@@ -914,8 +1071,11 @@ fn extract_plain_excerpt(markdown: &str) -> String {
     excerpt
 }
 
-fn build_search_index_js(pages: &[RenderedDocPage]) -> String {
+fn build_search_index_js(extra_entries: &[String], pages: &[RenderedDocPage]) -> String {
     let mut out = String::from("window.SOLIX_DOCS_INDEX = [\n");
+    for raw_entry in extra_entries {
+        let _ = writeln!(out, "  {raw_entry},");
+    }
     for page in pages {
         let headings_json = page
             .headings
@@ -964,8 +1124,17 @@ fn build_portal_index_html(
     root_pkg: &ResolvedDocPackage,
     packages: &[ResolvedDocPackage],
     pages: &[RenderedDocPage],
+    language_wiki_count: usize,
 ) -> String {
     let mut pkg_rows = String::new();
+    if language_wiki_count > 0 {
+        let _ = writeln!(
+            pkg_rows,
+            "<tr><td><strong>solix-language</strong></td><td>v{}</td><td>Language Docs</td><td>{} page(s)</td></tr>",
+            env!("CARGO_PKG_VERSION"),
+            language_wiki_count
+        );
+    }
     for pkg in packages {
         let kind = if pkg.is_root {
             "Root Package"
@@ -1003,7 +1172,7 @@ fn build_portal_index_html(
 <nav id=\"sidebar\" class=\"sidebar\" aria-label=\"Documentation Navigation\"></nav>\n    \
 <main class=\"main-content\">\n      <article class=\"doc-article\">\n        \
 <h1>{esc_name} v{esc_ver}</h1>\n        \
-<p>Offline documentation portal generated from bundled package Markdown docs and transitive <code>visibility: public</code> dependencies.</p>\n        \
+<p>Offline documentation portal generated from bundled package Markdown docs, all direct dependencies, and transitive <code>visibility: public</code> dependencies.</p>\n        \
 <table><thead><tr><th>Package</th><th>Version</th><th>Role</th><th>Docs</th></tr></thead><tbody>{pkg_rows}</tbody></table>\n      \
 </article>\n      <footer class=\"doc-footer\"><span>Offline package docs rendered by <strong>solix wiki --pkg</strong></span></footer>\n    \
 </main>\n  </div>\n  <script src=\"assets/search_index.js\"></script>\n  <script src=\"assets/app.js\"></script>\n</body>\n</html>\n",
