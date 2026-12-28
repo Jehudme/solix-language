@@ -251,6 +251,10 @@ typedef struct SolixVmContext {
         uint64_t raw_value
     );
     int32_t (*is_stop_requested)(void* vm_ptr);
+    int32_t (*is_fiber_mode)(void* vm_ptr);
+    void (*fiber_yield)(void* vm_ptr);
+    void (*fiber_sleep_ms)(void* vm_ptr, uint64_t millis);
+    void (*run_blocking)(void* vm_ptr, void (*work)(void* user_data), void* user_data);
 } SolixVmContext;
 
 /* ------------------------------------------------------------------------- */
@@ -673,6 +677,21 @@ static inline void solix_vm_set_cycle_threshold(const SolixVmContext* ctx, uint3
  * @brief Signals a runtime exception back to the Solix VM by allocating a message string
  *        in the guest heap (falling back to a non-null scalar error tag if no context).
  */
+static inline void solix_vm_run_blocking(
+    const SolixVmContext* ctx,
+    void (*work)(void* user_data),
+    void* user_data
+) {
+    if (work == NULL) {
+        return;
+    }
+    if (ctx == NULL || ctx->run_blocking == NULL) {
+        work(user_data);
+        return;
+    }
+    ctx->run_blocking(ctx->vm_ptr, work, user_data);
+}
+
 static inline void solix_vm_set_error(
     void* raw_vm_context,
     SolixCValue* out_error,

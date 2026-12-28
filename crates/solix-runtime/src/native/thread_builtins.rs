@@ -117,6 +117,16 @@ pub fn register_thread_builtins(registry: &mut NativeRegistry) {
     );
     register_c_builtin!(
         registry,
+        "Thread::native_is_fiber_mode",
+        native_is_fiber_mode
+    );
+    register_c_builtin!(
+        registry,
+        "Thread::native_is_entry_fiber_mode",
+        native_is_entry_fiber_mode
+    );
+    register_c_builtin!(
+        registry,
         "Thread::native_hardware_concurrency",
         native_hardware_concurrency
     );
@@ -1207,6 +1217,21 @@ fn native_is_current_stop_requested(
 ) -> Result<Value, RuntimeError> {
     let flags = vm.thread_handle.safepoint_flags.load(Ordering::Acquire);
     Ok(Value::Bool((flags & BIT_STOP_INTERRUPT) != 0))
+}
+
+fn native_is_fiber_mode(vm: &mut VirtualMachine, _args: &[Value]) -> Result<Value, RuntimeError> {
+    Ok(Value::Bool(
+        vm.guest_thread_mode == crate::options::ThreadMode::Fiber,
+    ))
+}
+
+fn native_is_entry_fiber_mode(
+    vm: &mut VirtualMachine,
+    _args: &[Value],
+) -> Result<Value, RuntimeError> {
+    Ok(Value::Bool(
+        vm.entry_thread_mode == crate::options::ThreadMode::Fiber,
+    ))
 }
 
 fn native_hardware_concurrency(

@@ -142,6 +142,18 @@ pub struct SolixVmContext {
     ),
     /// Returns `1` if the calling VM thread has a pending stop/abort request, else `0`.
     pub is_stop_requested: unsafe extern "C" fn(vm_ptr: *mut c_void) -> i32,
+    /// Returns `1` if the calling VM task is running inside a stackful fiber, else `0`.
+    pub is_fiber_mode: unsafe extern "C" fn(vm_ptr: *mut c_void) -> i32,
+    /// Cooperatively yields the calling fiber (or calls `thread::yield_now()` in OS mode).
+    pub fiber_yield: unsafe extern "C" fn(vm_ptr: *mut c_void),
+    /// Suspends the calling fiber for `millis` ms (or sleeps the OS thread in OS mode).
+    pub fiber_sleep_ms: unsafe extern "C" fn(vm_ptr: *mut c_void, millis: u64),
+    /// Executes a blocking native callback on the lazy worker pool in fiber mode (inline in OS mode).
+    pub run_blocking: unsafe extern "C" fn(
+        vm_ptr: *mut c_void,
+        work: unsafe extern "C" fn(*mut c_void),
+        user_data: *mut c_void,
+    ),
 }
 
 impl SolixVmContext {
@@ -450,6 +462,108 @@ impl SolixVmContext {
     #[must_use]
     pub unsafe fn is_stop_requested(&self) -> bool {
         unsafe { (self.is_stop_requested)(self.vm_ptr) != 0 }
+    }
+
+    /// Returns `true` if the active task is executing inside a `corosensei` stackful fiber.
+    ///
+    /// # Safety
+    /// `self.vm_ptr` must point to a valid, live VM instance.
+    #[must_use]
+    pub unsafe fn is_fiber_mode(&self) -> bool {
+        unsafe { (self.is_fiber_mode)(self.vm_ptr) != 0 }
+    }
+
+    /// Cooperatively yields the active fiber (or yields the OS thread in OS mode).
+    ///
+    /// # Safety
+    /// `self.vm_ptr` must point to a valid, live VM instance.
+    pub unsafe fn fiber_yield(&self) {
+        unsafe { (self.fiber_yield)(self.vm_ptr) }
+    }
+
+    /// Suspends the active fiber for `millis` milliseconds (or sleeps the OS thread in OS mode).
+    ///
+    /// # Safety
+    /// `self.vm_ptr` must point to a valid, live VM instance.
+    pub unsafe fn fiber_sleep_ms(&self, millis: u64) {
+        unsafe { (self.fiber_sleep_ms)(self.vm_ptr, millis) }
+    }
+
+    /// Invokes a raw C blocking callback on the lazy worker pool in fiber mode (inline in OS mode).
+    ///
+    /// # Safety
+    /// `self.vm_ptr` must point to a valid, live VM instance. `work` must not access
+    /// `SolixVmContext` or VM heap memory, and `user_data` must stay valid until `work` returns.
+    pub unsafe fn run_blocking_raw(
+        &self,
+        work: unsafe extern "C" fn(*mut c_void),
+        user_data: *mut c_void,
+    ) {
+        unsafe { (self.run_blocking)(self.vm_ptr, work, user_data) }
+    }
+
+    /// Executes a blocking Rust closure off the fiber thread when in fiber mode, returning its
+    /// output once the fiber resumes. Runs inline with zero allocation in OS thread mode.
+    ///
+    /// Returns `None` only if the closure panicked on the blocking worker thread.
+    ///
+    /// # Safety
+    /// `self.vm_ptr` must point to a valid, live VM instance, and `work` must not touch
+    /// `SolixVmContext` or VM heap memory.
+    pub unsafe fn run_blocking<Output, WorkFn>(&self, work: WorkFn) -> Option<Output>
+    where
+        WorkFn: FnOnce() -> Output + Send + 'static,
+        Output: Send + 'static,
+    {
+        if !unsafe { self.is_fiber_mode() } {
+            return Some(work());
+        }
+
+        struct BlockingSlot<WorkFn, Output> {
+            work: Option<WorkFn>,
+            output: Option<Output>,
+        }
+
+        unsafe extern "C" fn trampoline<WorkFn, Output>(raw_slot: *mut c_void)
+        where
+            WorkFn: FnOnce() -> Output + Send + 'static,
+            Output: Send + 'static,
+        {
+            if raw_slot.is_null() {
+                return;
+            }
+            let slot_arc =
+                unsafe { std::sync::Arc::from_raw(raw_slot.cast::<std::sync::Mutex<BlockingSlot<WorkFn, Output>>>()) };
+            let work_opt = slot_arc
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .work
+                .take();
+            if let Some(work_fn) = work_opt
+                && let Ok(value) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work_fn))
+            {
+                slot_arc
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .output = Some(value);
+            }
+        }
+
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(BlockingSlot {
+            work: Some(work),
+            output: None,
+        }));
+        let worker_ptr =
+            std::sync::Arc::into_raw(std::sync::Arc::clone(&slot)).cast::<c_void>() as *mut c_void;
+        unsafe {
+            (self.run_blocking)(self.vm_ptr, trampoline::<WorkFn, Output>, worker_ptr);
+        }
+        let result = slot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .output
+            .take();
+        result
     }
 
     /// Allocates an error string on the VM heap and populates `*out_error`.

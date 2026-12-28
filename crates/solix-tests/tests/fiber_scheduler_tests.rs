@@ -256,3 +256,37 @@ fn fiber_mode_detects_self_join_deadlock() {
         "expected ThreadDeadlock, got {result:?}"
     );
 }
+
+#[test]
+fn fiber_mode_handles_many_interleaved_yields_without_tls_corruption() {
+    let source = r#"
+        static Atomic<int32> total_done;
+
+        void yield_worker() {
+            int32 local = 0;
+            for (int32 step = 0; step < 250; step = step + 1) {
+                local = local + 1;
+                Thread::yield_now();
+            }
+            int32 _ = total_done.fetch_add(local);
+        }
+
+        int32 main() {
+            total_done = new Atomic<int32>(0);
+            Thread[] workers = new Thread[48];
+            for (int32 idx = 0; idx < 48; idx = idx + 1) {
+                workers[idx] = new Thread("w", yield_worker);
+                workers[idx].start();
+            }
+            for (int32 idx = 0; idx < 48; idx = idx + 1) {
+                workers[idx].join();
+            }
+            return total_done.load();
+        }
+    "#;
+    let binary = compile_source(source, ThreadMode::Fiber);
+    let (ret, is_mt) = run_matrix_cell(binary, ThreadMode::Fiber, None, JitMode::Off)
+        .expect("many interleaved fiber yields succeed");
+    assert_eq!(ret, Value::I32(12_000));
+    assert!(!is_mt);
+}

@@ -324,6 +324,18 @@ mod vm_context_wrapper_tests {
         extern "C" fn mock_is_stop_requested(_vm: *mut c_void) -> i32 {
             0
         }
+        extern "C" fn mock_is_fiber_mode(_vm: *mut c_void) -> i32 {
+            0
+        }
+        extern "C" fn mock_fiber_yield(_vm: *mut c_void) {}
+        extern "C" fn mock_fiber_sleep_ms(_vm: *mut c_void, _ms: u64) {}
+        extern "C" fn mock_run_blocking(
+            _vm: *mut c_void,
+            work: unsafe extern "C" fn(*mut c_void),
+            user_data: *mut c_void,
+        ) {
+            unsafe { work(user_data) };
+        }
         let mut ctx = SolixVmContext {
             magic: SOLIX_VM_CONTEXT_MAGIC,
             abi_version: SOLIX_FFI_ABI_VERSION,
@@ -355,6 +367,10 @@ mod vm_context_wrapper_tests {
             read_field_u64_by_offset: mock_read_field_u64,
             write_field_u64_by_offset: mock_write_field_u64,
             is_stop_requested: mock_is_stop_requested,
+            is_fiber_mode: mock_is_fiber_mode,
+            fiber_yield: mock_fiber_yield,
+            fiber_sleep_ms: mock_fiber_sleep_ms,
+            run_blocking: mock_run_blocking,
         };
 
         let validated =

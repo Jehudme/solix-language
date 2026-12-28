@@ -234,6 +234,18 @@ pub struct SolixVmContext {
         unsafe extern "C" fn(vm_ptr: *mut c_void, obj_addr: u32, byte_offset: u32, raw_val: u64),
     /// Returns `1` if the calling VM thread has a pending stop/abort request, else `0`.
     pub is_stop_requested: unsafe extern "C" fn(vm_ptr: *mut c_void) -> i32,
+    /// Returns `1` if the calling VM task is running inside a stackful fiber, else `0`.
+    pub is_fiber_mode: unsafe extern "C" fn(vm_ptr: *mut c_void) -> i32,
+    /// Cooperatively yields the calling fiber (or calls `thread::yield_now()` in OS mode).
+    pub fiber_yield: unsafe extern "C" fn(vm_ptr: *mut c_void),
+    /// Suspends the calling fiber for `millis` ms (or sleeps the OS thread in OS mode).
+    pub fiber_sleep_ms: unsafe extern "C" fn(vm_ptr: *mut c_void, millis: u64),
+    /// Executes a blocking native callback on the lazy worker pool in fiber mode (inline in OS mode).
+    pub run_blocking: unsafe extern "C" fn(
+        vm_ptr: *mut c_void,
+        work: unsafe extern "C" fn(*mut c_void),
+        user_data: *mut c_void,
+    ),
 }
 
 /// Stable C-ABI native function pointer signature.
@@ -345,6 +357,10 @@ pub(crate) fn build_vm_context_pair(
         read_field_u64_by_offset: solix_vm_read_field_u64_by_offset,
         write_field_u64_by_offset: solix_vm_write_field_u64_by_offset,
         is_stop_requested: solix_vm_is_stop_requested,
+        is_fiber_mode: solix_vm_is_fiber_mode,
+        fiber_yield: solix_vm_fiber_yield,
+        fiber_sleep_ms: solix_vm_fiber_sleep_ms,
+        run_blocking: solix_vm_run_blocking,
     });
     (vm_handle, context_wrapper)
 }
@@ -403,6 +419,10 @@ pub fn invoke_c_native(
         read_field_u64_by_offset: solix_vm_read_field_u64_by_offset,
         write_field_u64_by_offset: solix_vm_write_field_u64_by_offset,
         is_stop_requested: solix_vm_is_stop_requested,
+        is_fiber_mode: solix_vm_is_fiber_mode,
+        fiber_yield: solix_vm_fiber_yield,
+        fiber_sleep_ms: solix_vm_fiber_sleep_ms,
+        run_blocking: solix_vm_run_blocking,
     };
     let context_wrapper_ptr = &mut context_wrapper as *mut SolixVmContext as *mut c_void;
 
@@ -2146,6 +2166,61 @@ pub unsafe extern "C" fn solix_vm_is_stop_requested(vm_context: *mut c_void) -> 
         .load(std::sync::atomic::Ordering::Acquire);
     let stop_bits = crate::vm::thread::BIT_STOP_INTERRUPT | crate::vm::thread::BIT_STOP_ABORT;
     i32::from((flags & stop_bits) != 0)
+}
+
+/// Returns `1` if the calling VM task is actively executing inside a stackful fiber, else `0`.
+///
+/// # Safety
+/// The caller must ensure `vm_context` is null or points to a valid `VirtualMachine` or `SolixVmContext`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_vm_is_fiber_mode(_vm_context: *mut c_void) -> i32 {
+    i32::from(crate::vm::fiber::is_in_fiber())
+}
+
+/// Cooperatively yields the active fiber back to its scheduler, or calls `std::thread::yield_now()` in OS mode.
+///
+/// # Safety
+/// The caller must ensure `vm_context` is null or points to a valid `VirtualMachine` or `SolixVmContext`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_vm_fiber_yield(_vm_context: *mut c_void) {
+    if crate::vm::fiber::is_in_fiber() {
+        let _ = crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::YieldNow);
+    } else {
+        std::thread::yield_now();
+    }
+}
+
+/// Suspends the active fiber for `millis` milliseconds, or sleeps the calling OS thread in OS mode.
+///
+/// # Safety
+/// The caller must ensure `vm_context` is null or points to a valid `VirtualMachine` or `SolixVmContext`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_vm_fiber_sleep_ms(_vm_context: *mut c_void, millis: u64) {
+    let duration = std::time::Duration::from_millis(millis);
+    if crate::vm::fiber::is_in_fiber() {
+        let deadline = std::time::Instant::now() + duration;
+        let _ = crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::Sleep {
+            deadline,
+        });
+    } else {
+        std::thread::sleep(duration);
+    }
+}
+
+/// Executes a blocking native callback on the lazy worker pool while suspending the active fiber.
+/// In OS thread mode (outside a fiber), calls `work(user_data)` directly inline with zero overhead.
+///
+/// # Safety
+/// `work` must not touch `SolixVmContext` / VM heap memory, and `user_data` must remain valid
+/// until `work` finishes executing (for daemon fibers that may outlive root exit, heap-allocate
+/// or `Arc`-own `user_data`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_vm_run_blocking(
+    _vm_context: *mut c_void,
+    work: unsafe extern "C" fn(*mut c_void),
+    user_data: *mut c_void,
+) {
+    unsafe { crate::vm::fiber::run_blocking(work, user_data) };
 }
 
 /// # Safety

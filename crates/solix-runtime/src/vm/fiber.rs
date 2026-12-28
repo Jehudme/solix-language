@@ -14,14 +14,16 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-/// Default stack size per fiber (256 KiB, lazily faulted by the OS).
-pub const DEFAULT_FIBER_STACK_BYTES: usize = 256 * 1024;
+/// Default stack size per fiber (2 MiB virtual, lazily faulted by the OS —
+/// gives headroom for Cranelift ISLE lowering and deep C/OpenGL drivers like Raylib/NVIDIA
+/// while small fibers only commit the few pages they actually touch).
+pub const DEFAULT_FIBER_STACK_BYTES: usize = 2 * 1024 * 1024;
 
 /// Maximum number of idle stacks retained in the per-scheduler reuse pool.
 const MAX_POOLED_STACKS: usize = 64;
 
 /// Number of safepoint polls before cooperatively yielding the active fiber.
-pub const DEFAULT_FIBER_YIELD_POLLS: u32 = 64;
+pub const DEFAULT_FIBER_YIELD_POLLS: u32 = 1024;
 
 /// Reason a running fiber voluntarily or cooperatively yielded back to its scheduler.
 #[derive(Debug)]
@@ -42,6 +44,8 @@ pub enum FiberYieldReason {
         queue: Arc<VmSyncWaitQueue>,
         deadline: Option<Instant>,
     },
+    /// Waiting for an offloaded blocking native call on the lazy blocking worker pool.
+    WaitBlocking { done_flag: Arc<AtomicBool> },
     /// Fiber completed execution (or trapped with a runtime error).
     Finished(Result<Value, RuntimeError>),
 }
@@ -73,8 +77,128 @@ mod imp {
     use std::cell::Cell;
     use std::cmp::Reverse;
     use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+    use std::ffi::c_void;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::Ordering;
+    use std::sync::{Condvar, Mutex, OnceLock};
+    use std::time::Duration;
+
+    /// Maximum concurrent threads spawned by the lazy blocking worker pool.
+    const MAX_BLOCKING_WORKERS: usize = 128;
+
+    /// Idle timeout before an unused blocking worker thread exits cleanly.
+    const BLOCKING_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+
+    struct BlockingJob {
+        work: unsafe extern "C" fn(*mut c_void),
+        user_data_addr: usize,
+        done_flag: Arc<AtomicBool>,
+        unparker: std::thread::Thread,
+    }
+
+    struct BlockingPoolState {
+        pending_jobs: VecDeque<BlockingJob>,
+        idle_workers: usize,
+        total_workers: usize,
+    }
+
+    struct BlockingPool {
+        state: Mutex<BlockingPoolState>,
+        available: Condvar,
+    }
+
+    impl BlockingPool {
+        fn new() -> Self {
+            Self {
+                state: Mutex::new(BlockingPoolState {
+                    pending_jobs: VecDeque::new(),
+                    idle_workers: 0,
+                    total_workers: 0,
+                }),
+                available: Condvar::new(),
+            }
+        }
+
+        fn submit(self: &Arc<Self>, job: BlockingJob) -> Result<(), BlockingJob> {
+            let mut should_spawn = false;
+            let worker_index;
+            {
+                let mut guard = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if guard.idle_workers == 0 && guard.total_workers < MAX_BLOCKING_WORKERS {
+                    guard.total_workers += 1;
+                    worker_index = guard.total_workers;
+                    should_spawn = true;
+                } else {
+                    worker_index = 0;
+                }
+                guard.pending_jobs.push_back(job);
+            }
+            if should_spawn {
+                let pool_ref = Arc::clone(self);
+                let spawn_result = std::thread::Builder::new()
+                    .name(format!("solix-blocking-{worker_index}"))
+                    .spawn(move || pool_ref.worker_loop());
+                if spawn_result.is_err() {
+                    let mut guard = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.total_workers = guard.total_workers.saturating_sub(1);
+                    if guard.total_workers == 0
+                        && let Some(failed_job) = guard.pending_jobs.pop_back()
+                    {
+                        return Err(failed_job);
+                    }
+                }
+            }
+            self.available.notify_one();
+            Ok(())
+        }
+
+        fn worker_loop(&self) {
+            loop {
+                let maybe_job = {
+                    let mut guard = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut timed_out = false;
+                    while guard.pending_jobs.is_empty() {
+                        if timed_out {
+                            guard.total_workers = guard.total_workers.saturating_sub(1);
+                            return;
+                        }
+                        guard.idle_workers += 1;
+                        let (next_guard, wait_result) = self
+                            .available
+                            .wait_timeout(guard, BLOCKING_IDLE_TIMEOUT)
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        guard = next_guard;
+                        guard.idle_workers = guard.idle_workers.saturating_sub(1);
+                        timed_out = wait_result.timed_out();
+                    }
+                    guard.pending_jobs.pop_front()
+                };
+                if let Some(job) = maybe_job {
+                    let work_fn = job.work;
+                    let data_addr = job.user_data_addr;
+                    let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+                        work_fn(data_addr as *mut c_void);
+                    }));
+                    job.done_flag.store(true, Ordering::Release);
+                    job.unparker.unpark();
+                }
+            }
+        }
+    }
+
+    fn global_blocking_pool() -> &'static Arc<BlockingPool> {
+        static POOL: OnceLock<Arc<BlockingPool>> = OnceLock::new();
+        POOL.get_or_init(|| Arc::new(BlockingPool::new()))
+    }
 
     struct ActiveFiberFrame {
         yielder_ptr: *const Yielder<FiberResume, FiberYieldReason>,
@@ -86,23 +210,6 @@ mod imp {
 
     thread_local! {
         static ACTIVE_FIBER_CTX: Cell<*mut ActiveFiberFrame> = const { Cell::new(std::ptr::null_mut()) };
-    }
-
-    struct ActiveFiberCtxGuard {
-        prev: *mut ActiveFiberFrame,
-    }
-
-    impl ActiveFiberCtxGuard {
-        fn push(frame_ptr: *mut ActiveFiberFrame) -> Self {
-            let prev = ACTIVE_FIBER_CTX.with(|cell| cell.replace(frame_ptr));
-            Self { prev }
-        }
-    }
-
-    impl Drop for ActiveFiberCtxGuard {
-        fn drop(&mut self) {
-            ACTIVE_FIBER_CTX.with(|cell| cell.set(self.prev));
-        }
     }
 
     #[derive(Clone, Copy)]
@@ -181,6 +288,7 @@ mod imp {
         exec: FiberExecState,
         coroutine: Option<FiberCoroutine>,
         wake_flag: Arc<AtomicBool>,
+        saved_active_ctx: *mut ActiveFiberFrame,
         started: bool,
         is_root: bool,
     }
@@ -202,6 +310,7 @@ mod imp {
         sleep_queue: BinaryHeap<Reverse<(Instant, u64)>>,
         waiting_threads: HashMap<u64, WaitThreadEntry>,
         waiting_queues: HashMap<u64, WaitQueueEntry>,
+        waiting_blocking: HashMap<u64, Arc<AtomicBool>>,
         stack_pool: Vec<DefaultStack>,
         next_fiber_id: u64,
         scheduler_thread: std::thread::Thread,
@@ -235,6 +344,7 @@ mod imp {
                 sleep_queue: BinaryHeap::new(),
                 waiting_threads: HashMap::new(),
                 waiting_queues: HashMap::new(),
+                waiting_blocking: HashMap::new(),
                 stack_pool: Vec::new(),
                 next_fiber_id: 1,
                 scheduler_thread: std::thread::current(),
@@ -290,8 +400,9 @@ mod imp {
                     poll_countdown: DEFAULT_FIBER_YIELD_POLLS,
                     yield_count: 0,
                 };
-                let _ctx_guard = ActiveFiberCtxGuard::push(std::ptr::from_mut(&mut active_frame));
-                let _active_guard = ActiveThreadScopeGuard::push(Arc::clone(&handle_for_body));
+                // Scheduler saves/restores ACTIVE_FIBER_CTX and ACTIVE_VM_THREAD_STACK around
+                // every `coroutine.resume(...)`, so we never chain TLS guards across yields.
+                ACTIVE_FIBER_CTX.with(|cell| cell.set(std::ptr::from_mut(&mut active_frame)));
                 handle_for_body
                     .state
                     .store(ThreadState::Running as u8, Ordering::Release);
@@ -322,6 +433,7 @@ mod imp {
                 exec: FiberExecState::new(Arc::new(VmThreadHandle::dummy_placeholder())),
                 coroutine: Some(coroutine),
                 wake_flag,
+                saved_active_ctx: std::ptr::null_mut(),
                 started: false,
                 is_root,
             };
@@ -393,6 +505,24 @@ mod imp {
                     self.ready_queue.push_back(fiber_id);
                 }
             }
+
+            let woken_blocking: Vec<u64> = self
+                .waiting_blocking
+                .iter()
+                .filter_map(|(fiber_id, done_flag)| {
+                    if done_flag.load(Ordering::Acquire) {
+                        Some(*fiber_id)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for fiber_id in woken_blocking {
+                self.waiting_blocking.remove(&fiber_id);
+                if self.tasks.contains_key(&fiber_id) {
+                    self.ready_queue.push_back(fiber_id);
+                }
+            }
         }
 
         fn next_deadline(&self) -> Option<Instant> {
@@ -460,7 +590,15 @@ mod imp {
                         task.started = true;
                         FiberResume::Start(vm_ptr)
                     };
-                    let step_result = coroutine.resume(resume_arg);
+                    let prev_scheduler_ctx =
+                        ACTIVE_FIBER_CTX.with(|cell| cell.replace(task.saved_active_ctx));
+                    let step_result = {
+                        let _active_guard =
+                            ActiveThreadScopeGuard::push(Arc::clone(&task.handle));
+                        coroutine.resume(resume_arg)
+                    };
+                    task.saved_active_ctx =
+                        ACTIVE_FIBER_CTX.with(|cell| cell.replace(prev_scheduler_ctx));
 
                     // Swap task execution state back out immediately.
                     task.handle.stw_parked.store(true, Ordering::Release);
@@ -517,6 +655,15 @@ mod imp {
                                         self.waiting_queues
                                             .insert(id, WaitQueueEntry { queue, deadline });
                                     }
+                                    FiberYieldReason::WaitBlocking { done_flag } => {
+                                        if done_flag.load(Ordering::Acquire) {
+                                            self.tasks.insert(id, task);
+                                            self.ready_queue.push_back(id);
+                                        } else {
+                                            self.tasks.insert(id, task);
+                                            self.waiting_blocking.insert(id, done_flag);
+                                        }
+                                    }
                                     FiberYieldReason::Finished(_) => {}
                                 }
                             }
@@ -557,13 +704,17 @@ mod imp {
                     continue;
                 }
 
-                // Nothing ready: sleep until next deadline or cross-OS-thread unpark.
+                // Nothing ready: sleep until next deadline or cross-OS-thread / blocking unpark.
                 let vm_ref = unsafe { &*vm_ptr };
                 if let Some(deadline) = self.next_deadline() {
                     let now = Instant::now();
                     if deadline > now {
                         std::thread::park_timeout(deadline - now);
                     }
+                    continue;
+                }
+                if !self.waiting_blocking.is_empty() {
+                    std::thread::park();
                     continue;
                 }
                 if vm_ref.heap.is_multithreaded()
@@ -686,6 +837,37 @@ mod imp {
         }
     }
 
+    /// Executes a blocking native function on the lazy worker pool when running inside a fiber,
+    /// suspending the current fiber until completion. Runs inline with zero overhead outside fibers.
+    ///
+    /// # Safety
+    /// The caller must ensure `work` does not access the VM heap (`SolixVmContext`) from the
+    /// worker thread and that `user_data` remains valid until `work` finishes executing.
+    pub unsafe fn run_blocking(
+        work: unsafe extern "C" fn(*mut std::ffi::c_void),
+        user_data: *mut std::ffi::c_void,
+    ) {
+        if !is_in_fiber() {
+            unsafe { work(user_data) };
+            return;
+        }
+        let done_flag = Arc::new(AtomicBool::new(false));
+        let job = BlockingJob {
+            work,
+            user_data_addr: user_data as usize,
+            done_flag: Arc::clone(&done_flag),
+            unparker: std::thread::current(),
+        };
+        if let Err(returned_job) = global_blocking_pool().submit(job) {
+            // Fallback: if the OS refuses to spawn even a single worker thread, run inline.
+            unsafe {
+                (returned_job.work)(returned_job.user_data_addr as *mut std::ffi::c_void);
+            }
+            return;
+        }
+        let _ = suspend_current(FiberYieldReason::WaitBlocking { done_flag });
+    }
+
     /// Placeholder helper keeping `FiberExecState` initialization allocation-free of `Option`.
     impl VmThreadHandle {
         fn dummy_placeholder() -> Self {
@@ -701,7 +883,7 @@ mod imp {
 ))]
 pub use imp::{
     FiberScheduler, current_fiber_id, is_in_fiber, maybe_preempt_on_safepoint, queue_child_fiber,
-    suspend_current,
+    run_blocking, suspend_current,
 };
 
 #[cfg(not(all(
@@ -780,6 +962,17 @@ mod stub {
 
     /// No-op on unsupported platforms.
     pub fn maybe_preempt_on_safepoint() {}
+
+    /// Runs `work` directly inline on targets without stackful fiber support.
+    ///
+    /// # Safety
+    /// Caller must ensure `work` and `user_data` are valid to invoke.
+    pub unsafe fn run_blocking(
+        work: unsafe extern "C" fn(*mut std::ffi::c_void),
+        user_data: *mut std::ffi::c_void,
+    ) {
+        unsafe { work(user_data) };
+    }
 }
 
 #[cfg(not(all(
@@ -789,5 +982,196 @@ mod stub {
 )))]
 pub use stub::{
     FiberScheduler, current_fiber_id, is_in_fiber, maybe_preempt_on_safepoint, queue_child_fiber,
-    suspend_current,
+    run_blocking, suspend_current,
 };
+
+#[cfg(all(
+    test,
+    feature = "fibers",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    not(target_family = "wasm")
+))]
+mod tests {
+    use super::*;
+    use crate::context::RuntimeContext;
+    use crate::options::RuntimeOptions;
+    use solix_common::bytecode::BinaryProgram;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    fn make_empty_vm() -> VirtualMachine {
+        let context =
+            RuntimeContext::new(RuntimeOptions::new().with_binary(BinaryProgram::new()))
+                .expect("empty runtime context");
+        VirtualMachine::try_new(context).expect("empty vm")
+    }
+
+    #[test]
+    fn run_blocking_outside_fiber_executes_inline() {
+        struct Payload {
+            caller_tid: std::thread::ThreadId,
+            ran_tid: Option<std::thread::ThreadId>,
+        }
+        unsafe extern "C" fn work(raw: *mut c_void) {
+            let payload = unsafe { &mut *raw.cast::<Payload>() };
+            payload.ran_tid = Some(std::thread::current().id());
+        }
+        let mut payload = Payload {
+            caller_tid: std::thread::current().id(),
+            ran_tid: None,
+        };
+        unsafe { run_blocking(work, (&mut payload as *mut Payload).cast()) };
+        assert_eq!(payload.ran_tid, Some(payload.caller_tid));
+    }
+
+    #[test]
+    fn run_blocking_yields_fiber_while_other_fiber_progresses() {
+        let mut vm = make_empty_vm();
+        let mut scheduler = FiberScheduler::new();
+        let progress = Arc::new(AtomicUsize::new(0));
+        let blocker_done = Arc::new(AtomicBool::new(false));
+        let progress_for_blocker = Arc::clone(&progress);
+        let done_for_blocker = Arc::clone(&blocker_done);
+        let progress_for_other = Arc::clone(&progress);
+        let done_for_other = Arc::clone(&blocker_done);
+
+        let root_handle = Arc::clone(&vm.thread_handle);
+        let other_handle = Arc::new(VmThreadHandle::new_detached_placeholder());
+
+        let blocker_id = scheduler
+            .spawn_fiber(
+                root_handle,
+                Box::new(move |_fiber_vm| {
+                    let slot = Arc::new(std::sync::Mutex::new(Some(Duration::from_millis(60))));
+                    unsafe extern "C" fn sleep_work(raw: *mut c_void) {
+                        let arc = unsafe { Arc::from_raw(raw.cast::<std::sync::Mutex<Option<Duration>>>()) };
+                        let dur = arc
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .take()
+                            .unwrap_or(Duration::from_millis(10));
+                        std::thread::sleep(dur);
+                    }
+                    let ptr = Arc::into_raw(slot).cast::<c_void>() as *mut c_void;
+                    unsafe { run_blocking(sleep_work, ptr) };
+                    done_for_blocker.store(true, Ordering::Release);
+                    Ok(Value::I32(progress_for_blocker.load(Ordering::Acquire) as i32))
+                }),
+                0,
+                true,
+            )
+            .expect("spawn blocker fiber");
+
+        scheduler
+            .spawn_fiber(
+                other_handle,
+                Box::new(move |_fiber_vm| {
+                    while !done_for_other.load(Ordering::Acquire) {
+                        progress_for_other.fetch_add(1, Ordering::AcqRel);
+                        let _ = suspend_current(FiberYieldReason::YieldNow);
+                    }
+                    Ok(Value::Null)
+                }),
+                0,
+                false,
+            )
+            .expect("spawn active fiber");
+
+        let outcome = scheduler
+            .run_until_complete(&mut vm, blocker_id)
+            .expect("scheduler completes");
+        match outcome {
+            Value::I32(ticks) => assert!(ticks > 0, "other fiber should progress while blocked"),
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn run_blocking_survives_worker_panic_and_wakes_fiber() {
+        let mut vm = make_empty_vm();
+        let mut scheduler = FiberScheduler::new();
+        let root_handle = Arc::clone(&vm.thread_handle);
+        let root_id = scheduler
+            .spawn_fiber(
+                root_handle,
+                Box::new(|_fiber_vm| {
+                    // Matches SolixVmContext::run_blocking's trampoline: Rust panics are caught
+                    // inside the `extern "C"` boundary so the worker always wakes the fiber.
+                    unsafe extern "C" fn caught_panic_work(_raw: *mut c_void) {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            panic!("intentional worker panic");
+                        }));
+                    }
+                    unsafe { run_blocking(caught_panic_work, std::ptr::null_mut()) };
+                    Ok(Value::I32(99))
+                }),
+                0,
+                true,
+            )
+            .expect("spawn panic fiber");
+
+        let outcome = scheduler
+            .run_until_complete(&mut vm, root_id)
+            .expect("scheduler wakes after worker panic");
+        assert_eq!(outcome, Value::I32(99));
+    }
+
+    #[test]
+    fn run_blocking_pool_handles_more_than_eight_concurrent_calls() {
+        let mut vm = make_empty_vm();
+        let mut scheduler = FiberScheduler::new();
+        let barrier = Arc::new(std::sync::Barrier::new(12));
+        let completed = Arc::new(AtomicUsize::new(0));
+        let root_handle = Arc::clone(&vm.thread_handle);
+
+        for _ in 0..11 {
+            let barrier_clone = Arc::clone(&barrier);
+            let completed_clone = Arc::clone(&completed);
+            scheduler
+                .spawn_fiber(
+                    Arc::new(VmThreadHandle::new_detached_placeholder()),
+                    Box::new(move |_fiber_vm| {
+                        unsafe extern "C" fn wait_barrier(raw: *mut c_void) {
+                            let b = unsafe { Arc::from_raw(raw.cast::<std::sync::Barrier>()) };
+                            b.wait();
+                        }
+                        let ptr = Arc::into_raw(barrier_clone).cast::<c_void>() as *mut c_void;
+                        unsafe { run_blocking(wait_barrier, ptr) };
+                        completed_clone.fetch_add(1, Ordering::AcqRel);
+                        Ok(Value::Null)
+                    }),
+                    0,
+                    false,
+                )
+                .expect("spawn concurrent fiber");
+        }
+
+        let completed_root = Arc::clone(&completed);
+        let root_id = scheduler
+            .spawn_fiber(
+                root_handle,
+                Box::new(move |_fiber_vm| {
+                    unsafe extern "C" fn wait_barrier(raw: *mut c_void) {
+                        let b = unsafe { Arc::from_raw(raw.cast::<std::sync::Barrier>()) };
+                        b.wait();
+                    }
+                    let ptr = Arc::into_raw(barrier).cast::<c_void>() as *mut c_void;
+                    unsafe { run_blocking(wait_barrier, ptr) };
+                    completed_root.fetch_add(1, Ordering::AcqRel);
+                    while completed_root.load(Ordering::Acquire) < 12 {
+                        let _ = suspend_current(FiberYieldReason::YieldNow);
+                    }
+                    Ok(Value::I32(completed_root.load(Ordering::Acquire) as i32))
+                }),
+                0,
+                true,
+            )
+            .expect("spawn root barrier fiber");
+
+        let outcome = scheduler
+            .run_until_complete(&mut vm, root_id)
+            .expect("all 12 concurrent blocking calls complete without starvation");
+        assert_eq!(outcome, Value::I32(12));
+    }
+}

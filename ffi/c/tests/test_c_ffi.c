@@ -235,6 +235,31 @@ static int32_t mock_is_stop_requested(void* vm_ptr) {
     return 0;
 }
 
+static int32_t mock_is_fiber_mode(void* vm_ptr) {
+    (void)vm_ptr;
+    return 0;
+}
+
+static void mock_fiber_yield(void* vm_ptr) {
+    (void)vm_ptr;
+}
+
+static void mock_fiber_sleep_ms(void* vm_ptr, uint64_t millis) {
+    (void)vm_ptr;
+    (void)millis;
+}
+
+static void mock_run_blocking(
+    void* vm_ptr,
+    void (*work)(void* user_data),
+    void* user_data
+) {
+    (void)vm_ptr;
+    if (work != NULL) {
+        work(user_data);
+    }
+}
+
 static SolixCValue native_sample_add(
     void* vm_context,
     const SolixCValue* arguments,
@@ -293,8 +318,8 @@ int main(void) {
     TEST_CHECK(SOLIX_ARRAY_TAG_CHAR == 12U);
     TEST_CHECK(SOLIX_ARRAY_TAG_REF == 13U);
 
-    /* 2. Verify SolixVmContext C-ABI layout size (magic + abi_version/struct_size + 27 pointers = 29 * 8 = 232 bytes on 64-bit) */
-    TEST_CHECK(sizeof(SolixVmContext) == sizeof(uint64_t) * 2U + sizeof(void*) * 27U);
+    /* 2. Verify SolixVmContext C-ABI layout size (magic + abi_version/struct_size + 31 pointers = 33 * 8 = 264 bytes on 64-bit) */
+    TEST_CHECK(sizeof(SolixVmContext) == sizeof(uint64_t) * 2U + sizeof(void*) * 31U);
 
     /* 3. Verify SolixVmContext helpers end-to-end */
     MockVmState state;
@@ -330,6 +355,10 @@ int main(void) {
         mock_read_field_u64_by_offset,
         mock_write_field_u64_by_offset,
         mock_is_stop_requested,
+        mock_is_fiber_mode,
+        mock_fiber_yield,
+        mock_fiber_sleep_ms,
+        mock_run_blocking,
     };
 
     const SolixVmContext* verified = solix_vm_context_from_ptr(&vm_ctx);

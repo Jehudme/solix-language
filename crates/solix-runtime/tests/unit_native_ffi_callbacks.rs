@@ -49,6 +49,10 @@ fn make_test_context(vm_pointer: *mut c_void) -> SolixVmContext {
         read_field_u64_by_offset: solix_vm_read_field_u64_by_offset,
         write_field_u64_by_offset: solix_vm_write_field_u64_by_offset,
         is_stop_requested: solix_runtime::native::ffi::solix_vm_is_stop_requested,
+        is_fiber_mode: solix_runtime::native::ffi::solix_vm_is_fiber_mode,
+        fiber_yield: solix_runtime::native::ffi::solix_vm_fiber_yield,
+        fiber_sleep_ms: solix_runtime::native::ffi::solix_vm_fiber_sleep_ms,
+        run_blocking: solix_runtime::native::ffi::solix_vm_run_blocking,
     }
 }
 

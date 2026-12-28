@@ -56,6 +56,7 @@ Non-owning aliases returned by `Thread::current()`, `Thread::all_threads()`, and
 - `public static void sleep(int64 millis)` / `sleep_ns(int64 nanos)` / `sleep_until(int64 epoch_millis)`
 - `public static void yield_now()`
 - `public static void check_interrupted()` / `public static bool is_current_stop_requested()`
+- `public static bool is_fiber_mode()` / `public static bool is_entry_fiber_mode()`
 - `public static int32 hardware_concurrency()` / `public static int32 active_count()`
 - `public static Thread[] all_threads()` / `public static Thread find_by_id(int64 thread_id)`
 - `public static void stop_all()` / `public static void stop_all(int64 timeout_ms)`
