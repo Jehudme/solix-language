@@ -354,6 +354,8 @@ impl LanguageServer for SolixLanguageServer {
                 .workspace
                 .get_document(&uri)
                 .map_or(1, |doc| doc.version);
+            self.workspace
+                .update_document(&uri, doc_version, text.clone());
             let snapshot_opt = tokio::task::spawn_blocking(move || {
                 if !workspace
                     .get_document(&target_uri)

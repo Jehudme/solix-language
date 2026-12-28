@@ -956,6 +956,7 @@ pub fn execute_pass1_symbol_discovery(
                     alias_name: alias.alias_name.clone(),
                     target_type: Box::new(resolved_target),
                 };
+                entry.parameter_names = alias.parameter_names.clone();
             }
         }
 

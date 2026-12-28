@@ -3969,7 +3969,16 @@ impl VirtualMachine {
             && let Ok(str_addr) = self.heap.allocate(message.len(), BlockTag::String)
         {
             if self.heap.write_bytes(str_addr, message.as_bytes()).is_ok() {
-                // Owned directly by exc_addr's ARC field; do NOT also track as interned.
+                // `string` fields are excluded from `reference_field_offsets`, so track the
+                // allocated exception message buffer with the VM's interned strings for teardown.
+                if self.heap.is_multithreaded() {
+                    self.shared_interned_string_addrs
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(str_addr);
+                } else {
+                    self.interned_string_addrs.push(str_addr);
+                }
                 let _ = self
                     .heap
                     .write_u64(exc_addr + 8, Value::Ref(str_addr).to_raw_u64());

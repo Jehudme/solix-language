@@ -163,14 +163,20 @@ fn test_loop_break_arc_cleanup() {
         .expect("item local variable")
         .register;
 
-    // Before the break jump instruction, DEC_REF item_reg (item) must be emitted
+    // Before the break jump instruction, DEC_REF item_reg and LOAD_NULL item_reg must be emitted
+    // (clearing the slot prevents double-free if an enclosing `try` unwinder runs on throw).
     let mut found_break_decref = false;
     for (idx, inst) in func.instructions.iter().enumerate() {
         if inst.opcode(idx).ok() == Some(OpCode::DecRef) && inst.dst() == item_reg {
             found_break_decref = true;
-            // The subsequent instruction must be JUMP (break)
             assert_eq!(
                 func.instructions[idx + 1].opcode(idx + 1).expect("op"),
+                OpCode::LoadNull
+            );
+            assert_eq!(func.instructions[idx + 1].dst(), item_reg);
+            // The subsequent instruction must be JUMP (break)
+            assert_eq!(
+                func.instructions[idx + 2].opcode(idx + 2).expect("op"),
                 OpCode::Jump
             );
             break;
