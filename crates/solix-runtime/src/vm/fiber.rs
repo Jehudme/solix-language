@@ -311,6 +311,7 @@ mod imp {
         waiting_threads: HashMap<u64, WaitThreadEntry>,
         waiting_queues: HashMap<u64, WaitQueueEntry>,
         waiting_blocking: HashMap<u64, Arc<AtomicBool>>,
+        scratch_woken: Vec<u64>,
         stack_pool: Vec<DefaultStack>,
         next_fiber_id: u64,
         scheduler_thread: std::thread::Thread,
@@ -345,6 +346,7 @@ mod imp {
                 waiting_threads: HashMap::new(),
                 waiting_queues: HashMap::new(),
                 waiting_blocking: HashMap::new(),
+                scratch_woken: Vec::new(),
                 stack_pool: Vec::new(),
                 next_fiber_id: 1,
                 scheduler_thread: std::thread::current(),
@@ -442,85 +444,99 @@ mod imp {
             Ok(fiber_id)
         }
 
-        fn drain_expired_and_woken(&mut self, now: Instant) {
-            while let Some(&Reverse((deadline, fiber_id))) = self.sleep_queue.peek() {
-                if deadline > now {
-                    break;
-                }
-                self.sleep_queue.pop();
-                if self.tasks.contains_key(&fiber_id) {
-                    self.ready_queue.push_back(fiber_id);
+        fn drain_expired_and_woken(&mut self) {
+            if self.sleep_queue.is_empty()
+                && self.waiting_threads.is_empty()
+                && self.waiting_queues.is_empty()
+                && self.waiting_blocking.is_empty()
+            {
+                return;
+            }
+            let now = if !self.sleep_queue.is_empty()
+                || !self.waiting_threads.is_empty()
+                || !self.waiting_queues.is_empty()
+            {
+                Some(Instant::now())
+            } else {
+                None
+            };
+
+            if let Some(current_time) = now {
+                while let Some(&Reverse((deadline, fiber_id))) = self.sleep_queue.peek() {
+                    if deadline > current_time {
+                        break;
+                    }
+                    self.sleep_queue.pop();
+                    if self.tasks.contains_key(&fiber_id) {
+                        self.ready_queue.push_back(fiber_id);
+                    }
                 }
             }
 
-            let woken_threads: Vec<u64> = self
-                .waiting_threads
-                .iter()
-                .filter_map(|(fiber_id, entry)| {
-                    let expired = entry.deadline.is_some_and(|dl| now >= dl);
+            if !self.waiting_threads.is_empty() {
+                let current_time = now.unwrap_or_else(Instant::now);
+                self.scratch_woken.clear();
+                for (fiber_id, entry) in &self.waiting_threads {
+                    let expired = entry.deadline.is_some_and(|dl| current_time >= dl);
                     let flag_set = self
                         .tasks
                         .get(fiber_id)
                         .is_some_and(|task| task.wake_flag.load(Ordering::Acquire));
                     let finished = entry.target.get_state() == ThreadState::Terminated;
                     if expired || flag_set || finished {
-                        Some(*fiber_id)
-                    } else {
-                        None
+                        self.scratch_woken.push(*fiber_id);
                     }
-                })
-                .collect();
-            for fiber_id in woken_threads {
-                if let Some(entry) = self.waiting_threads.remove(&fiber_id) {
-                    entry.target.unregister_fiber_waiter(fiber_id);
                 }
-                if let Some(task) = self.tasks.get(&fiber_id) {
-                    task.wake_flag.store(false, Ordering::Release);
-                    self.ready_queue.push_back(fiber_id);
+                for index in 0..self.scratch_woken.len() {
+                    let fiber_id = self.scratch_woken[index];
+                    if let Some(entry) = self.waiting_threads.remove(&fiber_id) {
+                        entry.target.unregister_fiber_waiter(fiber_id);
+                    }
+                    if let Some(task) = self.tasks.get(&fiber_id) {
+                        task.wake_flag.store(false, Ordering::Release);
+                        self.ready_queue.push_back(fiber_id);
+                    }
                 }
             }
 
-            let woken_queues: Vec<u64> = self
-                .waiting_queues
-                .iter()
-                .filter_map(|(fiber_id, entry)| {
-                    let expired = entry.deadline.is_some_and(|dl| now >= dl);
+            if !self.waiting_queues.is_empty() {
+                let current_time = now.unwrap_or_else(Instant::now);
+                self.scratch_woken.clear();
+                for (fiber_id, entry) in &self.waiting_queues {
+                    let expired = entry.deadline.is_some_and(|dl| current_time >= dl);
                     let flag_set = self
                         .tasks
                         .get(fiber_id)
                         .is_some_and(|task| task.wake_flag.load(Ordering::Acquire));
                     if expired || flag_set {
-                        Some(*fiber_id)
-                    } else {
-                        None
+                        self.scratch_woken.push(*fiber_id);
                     }
-                })
-                .collect();
-            for fiber_id in woken_queues {
-                if let Some(entry) = self.waiting_queues.remove(&fiber_id) {
-                    entry.queue.unregister_fiber_waiter(fiber_id);
                 }
-                if let Some(task) = self.tasks.get(&fiber_id) {
-                    task.wake_flag.store(false, Ordering::Release);
-                    self.ready_queue.push_back(fiber_id);
+                for index in 0..self.scratch_woken.len() {
+                    let fiber_id = self.scratch_woken[index];
+                    if let Some(entry) = self.waiting_queues.remove(&fiber_id) {
+                        entry.queue.unregister_fiber_waiter(fiber_id);
+                    }
+                    if let Some(task) = self.tasks.get(&fiber_id) {
+                        task.wake_flag.store(false, Ordering::Release);
+                        self.ready_queue.push_back(fiber_id);
+                    }
                 }
             }
 
-            let woken_blocking: Vec<u64> = self
-                .waiting_blocking
-                .iter()
-                .filter_map(|(fiber_id, done_flag)| {
+            if !self.waiting_blocking.is_empty() {
+                self.scratch_woken.clear();
+                for (fiber_id, done_flag) in &self.waiting_blocking {
                     if done_flag.load(Ordering::Acquire) {
-                        Some(*fiber_id)
-                    } else {
-                        None
+                        self.scratch_woken.push(*fiber_id);
                     }
-                })
-                .collect();
-            for fiber_id in woken_blocking {
-                self.waiting_blocking.remove(&fiber_id);
-                if self.tasks.contains_key(&fiber_id) {
-                    self.ready_queue.push_back(fiber_id);
+                }
+                for index in 0..self.scratch_woken.len() {
+                    let fiber_id = self.scratch_woken[index];
+                    self.waiting_blocking.remove(&fiber_id);
+                    if self.tasks.contains_key(&fiber_id) {
+                        self.ready_queue.push_back(fiber_id);
+                    }
                 }
             }
         }
@@ -550,8 +566,7 @@ mod imp {
             let vm_ptr = std::ptr::from_mut(vm);
 
             while !self.tasks.is_empty() {
-                let now = Instant::now();
-                self.drain_expired_and_woken(now);
+                self.drain_expired_and_woken();
 
                 if let Some(fiber_id) = self.ready_queue.pop_front() {
                     let Some(mut task) = self.tasks.remove(&fiber_id) else {
@@ -562,16 +577,22 @@ mod imp {
                     };
 
                     // Only arm BIT_COOPERATIVE_YIELD when at least one other fiber exists;
-                    // a lone fiber pays zero safepoint polling overhead.
-                    if !self.tasks.is_empty() {
-                        task.handle
-                            .safepoint_flags
-                            .fetch_or(crate::vm::thread::BIT_COOPERATIVE_YIELD, Ordering::Release);
-                    } else {
-                        task.handle.safepoint_flags.fetch_and(
-                            !crate::vm::thread::BIT_COOPERATIVE_YIELD,
-                            Ordering::Release,
-                        );
+                    // check first to avoid an atomic RMW on every yield when unchanged.
+                    let should_arm = !self.tasks.is_empty();
+                    let cur_flags = task.handle.safepoint_flags.load(Ordering::Relaxed);
+                    let is_armed = (cur_flags & crate::vm::thread::BIT_COOPERATIVE_YIELD) != 0;
+                    if should_arm != is_armed {
+                        if should_arm {
+                            task.handle.safepoint_flags.fetch_or(
+                                crate::vm::thread::BIT_COOPERATIVE_YIELD,
+                                Ordering::Release,
+                            );
+                        } else {
+                            task.handle.safepoint_flags.fetch_and(
+                                !crate::vm::thread::BIT_COOPERATIVE_YIELD,
+                                Ordering::Release,
+                            );
+                        }
                     }
 
                     // Populate exec state's thread handle on first start.
@@ -608,9 +629,8 @@ mod imp {
                     match step_result {
                         CoroutineResult::Yield(reason) => {
                             let id = task.fiber_id;
-                            let handle = Arc::clone(&task.handle);
-                            let wake_flag = Arc::clone(&task.wake_flag);
                             if let FiberYieldReason::Finished(result) = reason {
+                                let handle = Arc::clone(&task.handle);
                                 let stack = coroutine.into_stack();
                                 self.recycle_stack(stack);
                                 vm_ref.thread_manager.mark_thread_finished(&handle);
@@ -633,6 +653,7 @@ mod imp {
                                             self.tasks.insert(id, task);
                                             self.ready_queue.push_back(id);
                                         } else {
+                                            let wake_flag = Arc::clone(&task.wake_flag);
                                             let waiter = FiberWaiter {
                                                 fiber_id: id,
                                                 unparker: self.scheduler_thread.clone(),
@@ -645,6 +666,7 @@ mod imp {
                                         }
                                     }
                                     FiberYieldReason::WaitQueue { queue, deadline } => {
+                                        let wake_flag = Arc::clone(&task.wake_flag);
                                         let waiter = FiberWaiter {
                                             fiber_id: id,
                                             unparker: self.scheduler_thread.clone(),
@@ -687,13 +709,15 @@ mod imp {
                     }
 
                     // Drain any child fibers spawned via `request_spawn_fiber` while running.
-                    let spawned = drain_pending_spawns();
-                    for (child_handle, child_fn, child_stack) in spawned {
-                        if let Err(err) =
-                            self.spawn_fiber(child_handle, child_fn, child_stack, false)
-                            && root_outcome.is_none()
-                        {
-                            root_outcome = Some(Err(err));
+                    if HAS_PENDING_SPAWNS.with(Cell::get) {
+                        let spawned = drain_pending_spawns();
+                        for (child_handle, child_fn, child_stack) in spawned {
+                            if let Err(err) =
+                                self.spawn_fiber(child_handle, child_fn, child_stack, false)
+                                && root_outcome.is_none()
+                            {
+                                root_outcome = Some(Err(err));
+                            }
                         }
                     }
 
@@ -756,11 +780,13 @@ mod imp {
     }
 
     thread_local! {
+        static HAS_PENDING_SPAWNS: Cell<bool> = const { Cell::new(false) };
         static PENDING_SPAWNS: std::cell::RefCell<Vec<(Arc<VmThreadHandle>, FiberEntryFn, usize)>> =
             const { std::cell::RefCell::new(Vec::new()) };
     }
 
     fn drain_pending_spawns() -> Vec<(Arc<VmThreadHandle>, FiberEntryFn, usize)> {
+        HAS_PENDING_SPAWNS.with(|flag| flag.set(false));
         PENDING_SPAWNS.with(|buf| std::mem::take(&mut *buf.borrow_mut()))
     }
 
@@ -784,6 +810,7 @@ mod imp {
         PENDING_SPAWNS.with(|buf| {
             buf.borrow_mut().push((handle, entry_fn, stack_bytes));
         });
+        HAS_PENDING_SPAWNS.with(|flag| flag.set(true));
         suspend_current(FiberYieldReason::YieldNow)?;
         Ok(())
     }
