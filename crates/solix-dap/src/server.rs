@@ -881,6 +881,7 @@ impl DapServer {
                     match parse_literal_to_value(&updated_value_string, vm_ref) {
                         Ok(parsed_value) => {
                             final_value = parsed_value;
+                            let mut transferred_value = false;
                             let requested_scope = reference_manager
                                 .resolve_reference(set_variable_arguments.variables_reference)
                                 .cloned();
@@ -926,6 +927,7 @@ impl DapServer {
                                                 .mutate_register(frame_idx, reg_num, parsed_value)
                                                 .is_ok()
                                             {
+                                                transferred_value = true;
                                                 mutated_ok = true;
                                             } else {
                                                 error_msg = Some(format!(
@@ -948,6 +950,7 @@ impl DapServer {
                                                 .mutate_register(frame_idx, reg_num, parsed_value)
                                                 .is_ok()
                                         {
+                                            transferred_value = true;
                                             mutated_ok = true;
                                         } else {
                                             error_msg = Some(format!(
@@ -1112,6 +1115,7 @@ impl DapServer {
                                                         {
                                                             // `parse_literal_to_value` already returns an owned allocation (rc=1);
                                                             // transfer ownership directly into the field without an extra inc_ref.
+                                                            transferred_value = true;
                                                             let old_raw = vm_ref
                                                                 .heap
                                                                 .read_u64(field_addr)
@@ -1178,6 +1182,12 @@ impl DapServer {
                                 }
                             } else {
                                 error_msg = Some("Unknown variablesReference".to_string());
+                            }
+                            if !transferred_value
+                                && let Value::Ref(heap_addr) = parsed_value
+                                && heap_addr > 0
+                            {
+                                let _ = vm_ref.release_reference(heap_addr);
                             }
                         }
                         Err(parse_err) => {

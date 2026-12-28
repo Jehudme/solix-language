@@ -3992,7 +3992,8 @@ fn is_direct_jit_sig_compatible(
                 })
             })
         && ((is_tail_call && inst_ty.dst_ty != Some(RegType::Boxed))
-            || inst_ty.dst_ty.is_none()
+            || (inst_ty.dst_ty.is_none()
+                && !matches!(target_sig.return_type, Some(RegType::Ref | RegType::Boxed)))
             || target_sig.return_type.is_none()
             || target_sig.return_type == inst_ty.dst_ty)
 }
