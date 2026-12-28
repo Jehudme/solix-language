@@ -156,14 +156,24 @@ impl JitSharedTable {
                         }
                         if let Some(engine) = guard.as_mut() {
                             if let Some(target_pc) = job.osr_pc {
-                                compiler::ensure_osr_compiled_with_context(
+                                if compiler::ensure_osr_compiled_with_context(
                                     &job.context,
                                     crate::options::JitMode::Tiered,
                                     false,
                                     engine,
                                     job.func_id,
                                     target_pc,
-                                );
+                                )
+                                .is_none()
+                                {
+                                    let idx = job.func_id as usize;
+                                    if let Some(osr_ptr) = job.shared.osr_ptrs.get(idx)
+                                        && osr_ptr.load(Ordering::Acquire) == 0
+                                        && let Some(osr_pc) = job.shared.osr_pcs.get(idx)
+                                    {
+                                        osr_pc.store(u32::MAX, Ordering::Release);
+                                    }
+                                }
                             } else {
                                 compiler::ensure_compiled_with_context(
                                     &job.context,
@@ -2032,6 +2042,12 @@ unsafe fn finish_jit_slow_return(
         ctx.set_trap(trap);
         return 1;
     }
+    if (ret_type_code & 0xF) >= 5
+        && let Value::Ref(addr) = ret_val
+        && addr > 0
+    {
+        let _ = vm.release_reference(addr);
+    }
     0
 }
 
@@ -2093,6 +2109,12 @@ unsafe fn invoke_native_callback_from_jit(
                 }
                 ctx.set_trap(trap);
                 return 1;
+            }
+            if (ret_type_code & 0xF) >= 5
+                && let Value::Ref(addr) = ret_val
+                && addr > 0
+            {
+                let _ = vm.release_reference(addr);
             }
             0
         }
@@ -2310,10 +2332,10 @@ fn sig_matches_caller(
     }
     if expected_ret_code < 5 {
         let caller_ret = RegType::from_code(expected_ret_code);
-        if let Some(callee_ret) = sig.return_type
-            && callee_ret != caller_ret
-        {
-            return false;
+        match sig.return_type {
+            Some(callee_ret) if callee_ret != caller_ret => return false,
+            None if caller_ret == RegType::Boxed => return false,
+            _ => {}
         }
     }
     true
@@ -2795,6 +2817,19 @@ unsafe extern "C" fn rt_unpack_captures(
         ctx.set_trap(VmTrap::null_reference());
         return 1;
     };
+    let Ok(header) = vm.heap.read_header(closure_addr) else {
+        ctx.set_trap(VmTrap::null_reference());
+        return 1;
+    };
+    if header.tag != crate::memory::BlockTag::Closure {
+        ctx.set_trap(VmTrap::type_mismatch("closure", &Value::Ref(closure_addr)));
+        return 1;
+    }
+    let max_caps = (header.size.saturating_sub(8)) as usize / 16;
+    if cap_count as usize > max_caps {
+        ctx.set_trap(VmTrap::index_out_of_bounds(cap_count as i64, max_caps));
+        return 1;
+    }
     for idx in 0..cap_count as usize {
         let cell_addr = closure_addr + 8 + (idx * 16) as u32;
         let tag_raw = vm.heap.read_u64(cell_addr).unwrap_or(0);
@@ -3385,6 +3420,15 @@ unsafe extern "C" fn rt_call_callable_slow(
     let (global_func_id, cap_count) = if (callee_ref & JIT_FNPTR_BIT) != 0 {
         (callee_ref & !JIT_FNPTR_BIT, 0)
     } else {
+        let Ok(header) = vm.heap.read_header(callee_ref) else {
+            ctx.set_trap(VmTrap::null_reference());
+            return 1;
+        };
+        if header.tag != crate::memory::BlockTag::Closure {
+            ctx.set_trap(VmTrap::type_mismatch("closure", &Value::Ref(callee_ref)));
+            return 1;
+        }
+        let max_caps = (header.size.saturating_sub(8)) / 16;
         let id = match vm.heap.read_u32(callee_ref) {
             Ok(id) => id,
             Err(err) => {
@@ -3392,7 +3436,7 @@ unsafe extern "C" fn rt_call_callable_slow(
                 return 1;
             }
         };
-        let caps = vm.heap.read_u32(callee_ref + 4).unwrap_or(0);
+        let caps = vm.heap.read_u32(callee_ref + 4).unwrap_or(0).min(max_caps);
         (id, caps)
     };
     let count = arg_count as usize;

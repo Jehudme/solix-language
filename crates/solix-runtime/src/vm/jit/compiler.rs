@@ -329,10 +329,13 @@ fn ensure_compiled_inner(
 
     let clif_func_id = {
         let fn_name = format!("solix_jit_fn_{func_id}");
-        let id = engine
+        let Ok(id) = engine
             .module
             .declare_function(&fn_name, Linkage::Local, &clif_sig)
-            .ok()?;
+        else {
+            engine.mark_unsupported_with_reason(idx, "Cranelift declare_function failed");
+            return None;
+        };
         engine.slots[idx].clif_id = Some(id);
         engine.slots[idx].sig = Some(sig_info.func_sig.clone());
         engine.compiling_depth += 1;
@@ -769,6 +772,21 @@ impl VarTable {
         }
     }
 
+    /// Defines a boolean register, boxing with `TAG_BOOL` when the slot is `RegType::Boxed`.
+    fn def_bool(&self, builder: &mut FunctionBuilder<'_>, reg: u16, val: ClifVal) {
+        if let Some(boxed_var) = self.get_opt(reg, RegType::Boxed) {
+            if let Some(Some((_, is_i64_var))) = self.raw_i64_slots.get(reg as usize) {
+                let zero_flag = builder.ins().iconst(types::I8, 0);
+                builder.def_var(*is_i64_var, zero_flag);
+            }
+            let boxed = emit_box_value(builder, val, RegType::I32, true, self.rt_box_i64);
+            builder.def_var(boxed_var, boxed);
+            return;
+        }
+        builder.def_var(self.get(reg, RegType::I32), val);
+        self.clear_ref_if_present(builder, reg);
+    }
+
     /// Defines `(reg, reg_ty)` with `val`, boxing into `Boxed` when `reg` is dynamically boxed
     /// or clearing any stale `(reg, RegType::Ref)` slot when `reg_ty != RegType::Ref`.
     fn def(&self, builder: &mut FunctionBuilder<'_>, reg: u16, reg_ty: RegType, val: ClifVal) {
@@ -796,6 +814,24 @@ impl VarTable {
             self.clear_ref_if_present(builder, reg);
         }
     }
+}
+
+fn emit_boxed_is_falsy(builder: &mut FunctionBuilder<'_>, boxed: ClifVal) -> ClifVal {
+    let mut is_falsy = builder.ins().icmp_imm_s(IntCC::Equal, boxed, 0);
+    for sentinel in [
+        crate::Value::TAG_NULL,
+        crate::Value::TAG_BOOL,
+        crate::Value::TAG_I32,
+        crate::Value::TAG_I64,
+        crate::Value::TAG_REF,
+        crate::Value::TAG_F64_ZERO,
+        crate::Value::CANONICAL_NAN,
+        0x8000_0000_0000_0000u64,
+    ] {
+        let eq = builder.ins().icmp_imm_s(IntCC::Equal, boxed, sentinel as i64);
+        is_falsy = builder.ins().bor(is_falsy, eq);
+    }
+    is_falsy
 }
 
 fn emit_is_array_header_tag(builder: &mut FunctionBuilder<'_>, tag_nibble: ClifVal) -> ClifVal {
@@ -4717,7 +4753,7 @@ fn translate_function(
                 let val = builder
                     .ins()
                     .iconst(types::I32, if inst.imm32() != 0 { 1 } else { 0 });
-                vars.def(&mut builder, inst.dst(), RegType::I32, val);
+                vars.def_bool(&mut builder, inst.dst(), val);
             }
             OpCode::LoadNull => {
                 let val = builder.ins().iconst(types::I32, 0);
@@ -4907,11 +4943,13 @@ fn translate_function(
                 let is_false = if src_ty == RegType::F64 {
                     let zero_f64 = builder.ins().f64const(0.0);
                     builder.ins().fcmp(FloatCC::UnorderedOrEqual, src, zero_f64)
+                } else if src_ty == RegType::Boxed {
+                    emit_boxed_is_falsy(&mut builder, src)
                 } else {
                     builder.ins().icmp_imm_s(IntCC::Equal, src, 0)
                 };
                 let res = builder.ins().uextend(types::I32, is_false);
-                vars.def(&mut builder, inst.dst(), RegType::I32, res);
+                vars.def_bool(&mut builder, inst.dst(), res);
             }
             OpCode::AddI32Imm => {
                 let src = vars.use_val(&mut builder, inst.src1(), RegType::I32);
@@ -5438,6 +5476,14 @@ fn translate_function(
                         FloatCC::UnorderedOrEqual
                     };
                     builder.ins().fcmp(fcc, cond, zero_f64)
+                } else if cond_ty == RegType::Boxed {
+                    let is_falsy = emit_boxed_is_falsy(&mut builder, cond);
+                    if opcode == OpCode::JumpIfTrue {
+                        let zero_i8 = builder.ins().iconst(types::I8, 0);
+                        builder.ins().icmp(IntCC::Equal, is_falsy, zero_i8)
+                    } else {
+                        is_falsy
+                    }
                 } else {
                     let cc = if opcode == OpCode::JumpIfTrue {
                         IntCC::NotEqual
@@ -9067,11 +9113,15 @@ fn emit_heap_addr_guard(
         .ins()
         .load(ptr_ty, MemFlagsData::new(), ctx_ptr, heap_len_off);
     let addr_ext = builder.ins().uextend(ptr_ty, addr);
+    let heap_too_small = builder
+        .ins()
+        .icmp_imm_s(IntCC::UnsignedLessThan, heap_len, 15);
     let shifted = builder.ins().iadd_imm_s(addr_ext, -8);
     let limit = builder.ins().iadd_imm_s(heap_len, -15);
-    let is_oob = builder
+    let oob_range = builder
         .ins()
         .icmp(IntCC::UnsignedGreaterThanOrEqual, shifted, limit);
+    let is_oob = builder.ins().bor(heap_too_small, oob_range);
     let trap_blk = builder.create_block();
     let ok_blk = builder.create_block();
     builder.ins().brif(is_oob, trap_blk, &[], ok_blk, &[]);
@@ -10048,6 +10098,8 @@ fn emit_slow_call_dispatch(
     } else {
         5
     };
+    let zero_init = builder.ins().iconst(types::I64, 0);
+    builder.ins().stack_store(types::I64, zero_init, out_slot, 0);
     let args_addr = builder.ins().stack_addr(ptr_ty, args_slot, 0);
     let out_addr = builder.ins().stack_addr(ptr_ty, out_slot, 0);
     let target_val =

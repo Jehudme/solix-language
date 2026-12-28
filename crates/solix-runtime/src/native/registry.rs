@@ -356,7 +356,7 @@ fn resolve_map_symbol<'a, Val>(
         }
     }
 
-    if allow_unqualified_fallback || !unhashed.contains("::") {
+    if allow_unqualified_fallback || (!unhashed.contains("::") && !unhashed.contains('.')) {
         let simple = unhashed.rsplit(['.', ':']).next().unwrap_or(unhashed);
         if let Some(val) = map.get(simple) {
             return Some(val);

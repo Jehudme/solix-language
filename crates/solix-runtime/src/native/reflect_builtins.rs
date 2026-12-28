@@ -393,9 +393,9 @@ fn reflect_invoke_static(vm: &mut VirtualMachine, args: &[Value]) -> Result<Valu
     vm.capture_pending_exception = true;
     let invoke_result = (|| -> Result<Value, RuntimeError> {
         let target_depth = vm.call_frames.len();
-        vm.push_frame(func_id, 0, &[])?;
+        vm.push_frame(func_id, u16::MAX, &[])?;
         vm.run_loop(target_depth)?;
-        Ok(Value::Null)
+        Ok(std::mem::replace(&mut vm.last_return_value, Value::Null))
     })();
     vm.capture_pending_exception = prev_capture;
     invoke_result
