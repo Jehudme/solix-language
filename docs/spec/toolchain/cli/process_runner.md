@@ -10,7 +10,7 @@
 
 ## Summary
 
-The Subprocess Execution Helper (`crates/solix-toolchain/src/process.rs`) provides cross-platform host executable discovery and `std::process::Command` construction under `#![forbid(unsafe_code)]`. Toolchain commands that delegate work to external host tools—such as `cargo`, `cmake`, `docker`, `cross`, or editor CLIs like `code`—use `find_executable_in_path` and `create_process_command` rather than invoking `Command::new` directly on bare tool names.
+The Subprocess Execution Helper (`crates/solix-toolchain/src/process.rs`) provides cross-platform host executable discovery and `std::process::Command` construction under `#![forbid(unsafe_code)]`. Toolchain commands that delegate work to external host tools, such as `cargo`, `cmake`, `docker`, `cross`, or editor CLIs like `code`, use `find_executable_in_path` and `create_process_command` rather than invoking `Command::new` directly on bare tool names.
 
 Separating executable resolution from `Command` creation solves two recurring Windows platform hazards: Win32 `CreateProcessW` fails with OS error 193 (`%1 is not a valid Win32 application`) if an extensionless POSIX shell wrapper happens to sit ahead of a `.exe` or `.cmd` shim on `PATH`, and `.cmd`/`.bat` wrapper scripts cannot be spawned directly without routing through `cmd.exe /c`. By centralizing these rules in `process.rs`, all callers receive a ready-to-configure `std::process::Command` on which they can attach arguments, environment variables, working directories, and stdio capture pipes.
 
@@ -27,16 +27,16 @@ When `executable_name` is a bare command name, `find_executable_in_search_paths`
 
 Once an executable path is resolved, `create_process_command(executable_path: &Path) -> Command` constructs the `std::process::Command` instance. On non-Windows platforms, it returns `Command::new(executable_path)` directly. On Windows, it inspects the lowercase file extension of `executable_path`: if the extension is `"cmd"` or `"bat"`, it reads `COMSPEC` (defaulting to `"cmd.exe"`), constructs `Command::new(comspec)`, and prepends `"/c"` and `executable_path` as the initial arguments.
 
-Because `create_process_command` returns an unspawned `std::process::Command`, downstream callers retain full control over stdio streams and child process execution. Commands that inspect tool output or suppress noisy probe diagnostics—such as Docker daemon checks (`docker info`) and VS Code extension installation—configure `.stdout(Stdio::piped())` / `.stderr(Stdio::piped())` or call `.output()` to capture stdout and stderr buffers and inspect the child exit status, whereas interactive or long-running native builds inherit terminal stdio via `.status()`.
+Because `create_process_command` returns an unspawned `std::process::Command`, downstream callers retain full control over stdio streams and child process execution. Commands that inspect tool output or suppress noisy probe diagnostics, such as Docker daemon checks (`docker info`) and VS Code extension installation, configure `.stdout(Stdio::piped())` / `.stderr(Stdio::piped())` or call `.output()` to capture stdout and stderr buffers and inspect the child exit status, whereas interactive or long-running native builds inherit terminal stdio via `.status()`.
 
 ---
 
 ## References
 
 ### Uses / Redirects To
-- [CLI Core Index](README.md) — Parent category index describing how subprocess helpers integrate with the rest of the CLI core layer.
+- [CLI Core Index](README.md): Parent category index describing how subprocess helpers integrate with the rest of the CLI core layer.
 
 ### Used By / Referenced From
-- [CLI Core Index](README.md) — Categorizes `process.rs` as the shared host-tool resolution and command-spawning module.
-- [Build Command](../commands/build.md) — Uses `find_executable_in_path` and `create_process_command` to invoke Cargo, CMake, Cross, and Docker for native subprojects.
-- [Install Command](../commands/install.md) — Uses `find_executable_in_path` and `create_process_command` to install the `.vsix` extension into VS Code, VSCodium, or Cursor.
+- [CLI Core Index](README.md): Categorizes `process.rs` as the shared host-tool resolution and command-spawning module.
+- [Build Command](../commands/build.md): Uses `find_executable_in_path` and `create_process_command` to invoke Cargo, CMake, Cross, and Docker for native subprojects.
+- [Install Command](../commands/install.md): Uses `find_executable_in_path` and `create_process_command` to install the `.vsix` extension into VS Code, VSCodium, or Cursor.

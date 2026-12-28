@@ -34,7 +34,7 @@ Because `"this"` is absent from the `58`-entry `KEYWORDS` table in `tokens.rs`, 
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
-`this` is semantically valid exclusively inside non-static members of a `class` declaration: instance methods (including `public`, `private`, `protected`, `internal`, `virtual`, `override`, `abstract` subclass implementations, `final`, and `inline` methods), constructors, parameterless `~ClassName()` destructors, and `operator` overloads. Within `TypeCheckingVisitor::evaluate_expression_type_internal`, encountering `"this"` while `self.is_static_method` is `true`—or while `self.current_class` is `None` (inside a top-level free function or global initializer)—immediately pushes `BindingError::ThisUsedOutsideInstanceMethod` (`E0260`) and returns `Type::Error`.
+`this` is semantically valid exclusively inside non-static members of a `class` declaration: instance methods (including `public`, `private`, `protected`, `internal`, `virtual`, `override`, `abstract` subclass implementations, `final`, and `inline` methods), constructors, parameterless `~ClassName()` destructors, and `operator` overloads. Within `TypeCheckingVisitor::evaluate_expression_type_internal`, encountering `"this"` while `self.is_static_method` is `true`, or while `self.current_class` is `None` (inside a top-level free function or global initializer), immediately pushes `BindingError::ThisUsedOutsideInstanceMethod` (`E0260`) and returns `Type::Error`.
 
 When valid, `this` resolves to `class_entry.symbol_type` of `self.current_class`, preserving any active generic type parameters on generic classes (for example `Box<ItemType>` inside `Box`'s own instance methods). Because `this` is a keyword-like read-only receiver handle rather than a mutable variable, attempting to assign to `this` (`this = other;` or compound assignments) triggers `E0253` (`CannotAssignToReadOnly`) in `pass3_type_checking.rs`, and attempting `++this` or `--this` fails Pass 3 type/increment validation because class references are neither numeric nor writable l-values. Standalone `this;` as an [Expression Statement](../statements/expression_statement.md) is likewise rejected with `E0324` (`InvalidExpressionStatement`) since evaluating `this` without a call or assignment has no side effects.
 
@@ -42,9 +42,9 @@ Member resolution through `this.` honors full class visibility and inheritance r
 
 ## Ownership, Lowering, and Runtime Behavior
 
-In `pipeline.rs`, every instance callable—`compile_method` (when `!is_static`), `compile_constructor`, `compile_default_constructor`, `compile_destructor`, and `compile_operator`—reserves parameter register `r0` via `allocator.alloc_param("this")` and emits a `LocalVariableDebugInfo` record spanning `0..u32::MAX` so debuggers ([DAP Evaluator](../../toolchain/services/dap/execution_and_inspection.md)) can inspect `this` across the entire frame lifetime. Consequently, whenever an expression references `this`, `Emitter::emit_expression` finds `"this"` in `allocator.lookup_local("this")` at register `0` (`r0`), reusing `r0` directly with zero memory loads or emitting `OpCode::Mov` only when an explicit target register other than `r0` is requested.
+In `pipeline.rs`, every instance callable, `compile_method` (when `!is_static`), `compile_constructor`, `compile_default_constructor`, `compile_destructor`, and `compile_operator`, reserves parameter register `r0` via `allocator.alloc_param("this")` and emits a `LocalVariableDebugInfo` record spanning `0..u32::MAX` so debuggers ([DAP Evaluator](../../toolchain/services/dap/execution_and_inspection.md)) can inspect `this` across the entire frame lifetime. Consequently, whenever an expression references `this`, `Emitter::emit_expression` finds `"this"` in `allocator.lookup_local("this")` at register `0` (`r0`), reusing `r0` directly with zero memory loads or emitting `OpCode::Mov` only when an explicit target register other than `r0` is requested.
 
-Because `this` is known statically to reside in `r0` and refer to `self.enclosing_class`, the emitter applies two key optimizations. First, `resolve_field_offset`, `is_weak_field`, and `resolve_field_type_tag` match `obj_name == "this"` directly against `self.enclosing_class` in `class_layouts`, resolving exact field byte offsets and `weak` flags even across generic instantiations without ambiguity. Second, `is_guaranteed_non_null` returns `true` for `this`, which allows virtual method calls of the form `this.helper(args)` to devirtualize into `OpCode::CallDirect` whenever `direct_method_targets` proves the `(vtable_id, slot)` target has a single concrete implementation—avoiding vtable indirection and runtime null checks (`R0005` `NullReferenceAccess`).
+Because `this` is known statically to reside in `r0` and refer to `self.enclosing_class`, the emitter applies two key optimizations. First, `resolve_field_offset`, `is_weak_field`, and `resolve_field_type_tag` match `obj_name == "this"` directly against `self.enclosing_class` in `class_layouts`, resolving exact field byte offsets and `weak` flags even across generic instantiations without ambiguity. Second, `is_guaranteed_non_null` returns `true` for `this`, which allows virtual method calls of the form `this.helper(args)` to devirtualize into `OpCode::CallDirect` whenever `direct_method_targets` proves the `(vtable_id, slot)` target has a single concrete implementation, avoiding vtable indirection and runtime null checks (`R0005` `NullReferenceAccess`).
 
 With respect to Automatic Reference Counting ([ARC Insertion](../../compilation/pipeline/emitter/arc_insertion.md)), `this` is a **borrowed receiver parameter** (`is_borrowed_reference` returns `true` for `Expression::Identifier`). Reading `this` or loading `this.field` emits zero `IncRef` or `DecRef` instructions on `r0`, and `RegisterAllocator` does **not** register `r0` for frame-exit `DecRef` cleanup because the caller owns its reference to the receiver across the call boundary. Conversely, if a method returns `this` (`return this;`), stores `this` into a field or array, or captures `[this]` in a lambda closure, the emitter emits `OpCode::IncRef` on `r0` (or packs it into `BlockTag::Closure` via `PackClosure`) so the target owns an independent strong reference count increment on `VirtualHeap`.
 
@@ -140,15 +140,15 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Expressions Index](README.md) — Places `this` among primary receiver expressions.
-- [Identifier Expression](identifier.md) — Explains why `"this"` parses as `Expression::Identifier` before specialized Pass 3 handling.
-- [Instance Member Access (`.`)](member_access.md) — Specifies field and method resolution on `this.member` expressions.
-- [`super` Base Class Reference](super.md) — Contrasts active-instance `this` access with base-class constructor chaining and non-virtual `super` calls.
-- [Destructor Declaration](../statements/declarations/destructor.md) — Explains `~ClassName()` teardown order and the `E0320` restriction against virtual calls on `this`.
-- [ARC Insertion](../../compilation/pipeline/emitter/arc_insertion.md) — Explains borrowed parameter semantics (`r0`) and `IncRef` emission when returning or storing `this`.
+- [Expressions Index](README.md): Places `this` among primary receiver expressions.
+- [Identifier Expression](identifier.md): Explains why `"this"` parses as `Expression::Identifier` before specialized Pass 3 handling.
+- [Instance Member Access (`.`)](member_access.md): Specifies field and method resolution on `this.member` expressions.
+- [`super` Base Class Reference](super.md): Contrasts active-instance `this` access with base-class constructor chaining and non-virtual `super` calls.
+- [Destructor Declaration](../statements/declarations/destructor.md): Explains `~ClassName()` teardown order and the `E0320` restriction against virtual calls on `this`.
+- [ARC Insertion](../../compilation/pipeline/emitter/arc_insertion.md): Explains borrowed parameter semantics (`r0`) and `IncRef` emission when returning or storing `this`.
 
 ### Used By / Referenced From
-- [Expressions Index](README.md) — Indexes `this` as the active instance receiver expression.
-- [Constructor Declaration](../statements/declarations/constructor.md) — Relies on `this` in `r0` to initialize instance fields after base constructor chaining.
-- [Method Declaration](../statements/declarations/method.md) — Binds `this` to `r0` for all non-static class methods.
-- [Operator Declaration](../statements/declarations/operator.md) — Binds `this` to `r0` as the left-hand receiver operand of overloaded operators.
+- [Expressions Index](README.md): Indexes `this` as the active instance receiver expression.
+- [Constructor Declaration](../statements/declarations/constructor.md): Relies on `this` in `r0` to initialize instance fields after base constructor chaining.
+- [Method Declaration](../statements/declarations/method.md): Binds `this` to `r0` for all non-static class methods.
+- [Operator Declaration](../statements/declarations/operator.md): Binds `this` to `r0` as the left-hand receiver operand of overloaded operators.

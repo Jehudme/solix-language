@@ -25,4 +25,4 @@ Emits warning **`W0500`** (`deprecated_usage`) whenever active code references t
 - [Built-in Attributes Index](../builtins.md) · [Warning Codes](../../../compilation/diagnostics/warning_codes.md)
 
 ### Used By / Referenced From
-- [Built-in Attributes Index](../builtins.md) — Indexes this built-in attribute.
+- [Built-in Attributes Index](../builtins.md): Indexes this built-in attribute.

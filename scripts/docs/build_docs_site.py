@@ -1168,6 +1168,8 @@ def render_mermaid_block(raw_mermaid: str) -> str:
 def shorten_sidebar_title(raw_title: str) -> str:
     """Produce a short, single-line sidebar label from a full page H1 title."""
     cleaned = raw_title.replace("`", "").strip()
+    # Keep only the primary title before a dash subtitle ("solix check - Semantic...")
+    cleaned = re.split(r"\s+[–—-]\s+", cleaned, maxsplit=1)[0].strip()
     # Remove trailing parentheticals like "(CompilationOptions)" or "(github.rs)"
     cleaned = re.sub(r"\s*\([^)]*\)\s*$", "", cleaned).strip()
     # Remove redundant leading "Solix "

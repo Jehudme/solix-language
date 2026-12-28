@@ -10,7 +10,7 @@
 
 ## Summary
 
-The Solix lexical grammar defines how UTF-8 `.slx` source files are segmented into terminal tokens—identifiers, `58` reserved keywords, numeric, character, and string literals, operators, and punctuation—after stripping optional UTF-8 Byte Order Marks (`0xEF 0xBB 0xBF`), ASCII whitespace, and comments. Separating lexical scanning from literal value decoding keeps tokenization single-pass and deterministic across batch builds (`solix build`), static checks (`solix check`), formatting ([Formatter Tool](../toolchain/tools/formatter.md)), and editor highlighting ([LSP Semantic Tokens](../toolchain/services/lsp/editing_and_highlighting.md)).
+The Solix lexical grammar defines how UTF-8 `.slx` source files are segmented into terminal tokens, identifiers, `58` reserved keywords, numeric, character, and string literals, operators, and punctuation, after stripping optional UTF-8 Byte Order Marks (`0xEF 0xBB 0xBF`), ASCII whitespace, and comments. Separating lexical scanning from literal value decoding keeps tokenization single-pass and deterministic across batch builds (`solix build`), static checks (`solix check`), formatting ([Formatter Tool](../toolchain/tools/formatter.md)), and editor highlighting ([LSP Semantic Tokens](../toolchain/services/lsp/editing_and_highlighting.md)).
 
 > [!IMPORTANT]
 > Lexical scanning reports codes `E0000` and `E0011`–`E0018` in [Lexer Errors](../compilation/diagnostics/lexer_errors.md), whereas literal magnitude overflow (`E0150`), invalid escape sequences (`E0151`), and empty or multi-character `char` literals (`E0152`, `E0153`) are reported during literal decoding in [Parser Errors](../compilation/diagnostics/parser_errors.md).
@@ -174,19 +174,19 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Primitives Index](primitives/README.md) — Documents all `16` primitive types (`int8`..`uint64`, `float32`, `float64`, `bool`, `char`, `string`, `tuple`, `void`, `array`) mapped from lexical tokens and literals.
-- [Lexer Pipeline Stage](../compilation/pipeline/lexer.md) — Details lexical scanner execution inside the compilation pipeline.
-- [Spans & Tokens](../compilation/inputs/spans_and_tokens.md) — Defines zero-copy byte spans and source-file coordinate mapping.
-- [Lexer Errors](../compilation/diagnostics/lexer_errors.md) — Catalogs diagnostics `E0000` and `E0011`–`E0018` emitted during lexical scanning.
-- [Parser Pipeline Stage](../compilation/pipeline/parser.md) — Explains generic `>>` bracket splitting and literal decoding (`E0150`–`E0153`).
-- [Parser Errors](../compilation/diagnostics/parser_errors.md) — Catalogs parser literal and syntax diagnostics `E0101`–`E0200`.
-- [Runtime Value Model](../runtime/execution/value_model.md) — Specifies how scalar and string literal constants materialize in VM values.
-- [Formatter Tool](../toolchain/tools/formatter.md) — Describes canonical formatting of Solix comments, whitespace, and tokens.
+- [Primitives Index](primitives/README.md): Documents all `16` primitive types (`int8`..`uint64`, `float32`, `float64`, `bool`, `char`, `string`, `tuple`, `void`, `array`) mapped from lexical tokens and literals.
+- [Lexer Pipeline Stage](../compilation/pipeline/lexer.md): Details lexical scanner execution inside the compilation pipeline.
+- [Spans & Tokens](../compilation/inputs/spans_and_tokens.md): Defines zero-copy byte spans and source-file coordinate mapping.
+- [Lexer Errors](../compilation/diagnostics/lexer_errors.md): Catalogs diagnostics `E0000` and `E0011`–`E0018` emitted during lexical scanning.
+- [Parser Pipeline Stage](../compilation/pipeline/parser.md): Explains generic `>>` bracket splitting and literal decoding (`E0150`–`E0153`).
+- [Parser Errors](../compilation/diagnostics/parser_errors.md): Catalogs parser literal and syntax diagnostics `E0101`–`E0200`.
+- [Runtime Value Model](../runtime/execution/value_model.md): Specifies how scalar and string literal constants materialize in VM values.
+- [Formatter Tool](../toolchain/tools/formatter.md): Describes canonical formatting of Solix comments, whitespace, and tokens.
 
 ### Used By / Referenced From
-- [Language Specs Index](README.md) — Lists this specification as the foundational lexical entry point of the language tier.
-- [Static Type System](types.md) — Builds type-annotation syntax and literal typing rules atop these terminal tokens.
-- [Literal Expression](expressions/literal.md) — Defines expression-level typing for numeric, `char`, `string`, `bool`, and `null` tokens.
-- [Declarations Index](statements/declarations/README.md) — Relies on identifier, keyword, and modifier token classifications for all declaration grammars.
-- [Lexer Pipeline Stage](../compilation/pipeline/lexer.md) — Implements the compiler scanner conforming to this lexical grammar.
-- [LSP Semantic Tokens](../toolchain/services/lsp/editing_and_highlighting.md) — Maps token classifications into editor syntax-highlighting categories.
+- [Language Specs Index](README.md): Lists this specification as the foundational lexical entry point of the language tier.
+- [Static Type System](types.md): Builds type-annotation syntax and literal typing rules atop these terminal tokens.
+- [Literal Expression](expressions/literal.md): Defines expression-level typing for numeric, `char`, `string`, `bool`, and `null` tokens.
+- [Declarations Index](statements/declarations/README.md): Relies on identifier, keyword, and modifier token classifications for all declaration grammars.
+- [Lexer Pipeline Stage](../compilation/pipeline/lexer.md): Implements the compiler scanner conforming to this lexical grammar.
+- [LSP Semantic Tokens](../toolchain/services/lsp/editing_and_highlighting.md): Maps token classifications into editor syntax-highlighting categories.

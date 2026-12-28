@@ -69,10 +69,10 @@ When no paths match any tier, `render_markdown_report` emits a single-line confi
 ## References
 
 ### Uses / Redirects To
-- [Verification Index](README.md) — Parent verification category overview indexing all CI gates.
-- [Changed Subsystem Detector](subsystem_detection.md) — Sibling diff-inspection script computing CI job-skipping flags rather than risk tiers.
-- [Dependabot Update & Grouping Policy](dependabot_config.md) — Configures the `sensitive` label on Cargo and GitHub Actions dependency PRs.
+- [Verification Index](README.md): Parent verification category overview indexing all CI gates.
+- [Changed Subsystem Detector](subsystem_detection.md): Sibling diff-inspection script computing CI job-skipping flags rather than risk tiers.
+- [Dependabot Update & Grouping Policy](dependabot_config.md): Configures the `sensitive` label on Cargo and GitHub Actions dependency PRs.
 
 ### Used By / Referenced From
-- [Verification Index](README.md) — Lists the non-blocking risk auditor among PR governance checks.
-- [CI Workflow](../workflows/ci.md) — Executes `pr_risk_audit.py` on pull requests to manage the `sensitive` label and sticky risk advisory comments.
+- [Verification Index](README.md): Lists the non-blocking risk auditor among PR governance checks.
+- [CI Workflow](../workflows/ci.md): Executes `pr_risk_audit.py` on pull requests to manage the `sensitive` label and sticky risk advisory comments.

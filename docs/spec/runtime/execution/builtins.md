@@ -10,7 +10,7 @@
 
 ## Summary
 
-VM built-in intrinsics provide core language operations—console output (`print`, `println`), runtime assertions (`assert`), Unix epoch timing (`clock`, `now`), and heap-allocated string concatenation (`__builtin_str_concat`)—directly inside the `solix-runtime` host process without loading external `__native_*` shared libraries. By registering these Rust callbacks during virtual machine initialization, Solix guarantees that every program and test harness has deterministic access to essential I/O, diagnostic, and timing primitives regardless of platform dynamic-linking configuration.
+VM built-in intrinsics provide core language operations, console output (`print`, `println`), runtime assertions (`assert`), Unix epoch timing (`clock`, `now`), and heap-allocated string concatenation (`__builtin_str_concat`), directly inside the `solix-runtime` host process without loading external `__native_*` shared libraries. By registering these Rust callbacks during virtual machine initialization, Solix guarantees that every program and test harness has deterministic access to essential I/O, diagnostic, and timing primitives regardless of platform dynamic-linking configuration.
 
 Mechanically, [`register_all_builtins`](../../../../crates/solix-runtime/src/native/builtins.rs) populates a [`NativeRegistry`](native_registry.md) with `NativeCallback::Rust` function pointers keyed by canonical and class-qualified names (`Console::print`, `Console::println`). When bytecode invokes a built-in via `CallNativeDirect` or `CallSymbol` in the [Interpreter Dispatch](interpreter.md) loop, the VM passes a mutable `VirtualMachine` reference and the argument slice from `register_stack` directly to the Rust handler, bypassing `SolixCValue` C-ABI marshaling. Additionally, the [Cranelift JIT](jit/README.md) compiler recognizes `Math::sqrt` and `sqrt` at `CallSymbol` sites with `float64` operands and lowers them directly to the hardware `fsqrt` instruction, as specified in [Cranelift Codegen](jit/codegen.md).
 
@@ -61,7 +61,7 @@ Both `builtin_print` and `builtin_println` format every argument in `args` and j
 
 ## Math Intrinsics & JIT Lowering Boundary
 
-Unlike I/O and heap-allocating helpers in `builtins.rs`, scalar floating-point math intrinsics such as `Math::sqrt` (or unqualified `sqrt`) are intercepted directly in [Cranelift Codegen](jit/codegen.md) when a `CallSymbol` instruction has `arg_count == 1`, an inferred `RegType::F64` argument, and a `RegType::F64` destination. In that case, the JIT emits Cranelift's native `sqrt` IR instruction without entering `NativeRegistry` or `JitContext` trampolines. Outside JIT-compiled code—or when argument types are not statically `F64`—math calls resolve through `NativeRegistry` and standard library bindings.
+Unlike I/O and heap-allocating helpers in `builtins.rs`, scalar floating-point math intrinsics such as `Math::sqrt` (or unqualified `sqrt`) are intercepted directly in [Cranelift Codegen](jit/codegen.md) when a `CallSymbol` instruction has `arg_count == 1`, an inferred `RegType::F64` argument, and a `RegType::F64` destination. In that case, the JIT emits Cranelift's native `sqrt` IR instruction without entering `NativeRegistry` or `JitContext` trampolines. Outside JIT-compiled code, or when argument types are not statically `F64`, math calls resolve through `NativeRegistry` and standard library bindings.
 
 ## `solix.core.Thread` Native Builtins
 
@@ -92,14 +92,14 @@ Daemon status and stack size updates share a per-thread configuration lock with 
 ## References
 
 ### Uses / Redirects To
-- [Native Registry](native_registry.md) — Registers and resolves all built-in symbols via `NativeRegistry::with_builtins` and `register_all_builtins`.
-- [Value Model](value_model.md) — Defines the `Value` variants formatted by `format_vm_value` and returned by built-ins.
-- [Virtual Heap](../memory/virtual_heap.md) — Provides safe `read_header`, `read_string`, `allocate`, and `write_bytes` operations used by `format_vm_value` and `builtin_str_concat`.
-- [Runtime Traps](../errors/runtime_traps.md) — Specifies how `AssertionFailed`, `OutOfMemory`, and `NativeFunctionError` propagate as VM traps.
-- [Cranelift Codegen](jit/codegen.md) — Documents direct `fsqrt` lowering for `Math::sqrt` and `sqrt` in JIT-compiled functions.
+- [Native Registry](native_registry.md): Registers and resolves all built-in symbols via `NativeRegistry::with_builtins` and `register_all_builtins`.
+- [Value Model](value_model.md): Defines the `Value` variants formatted by `format_vm_value` and returned by built-ins.
+- [Virtual Heap](../memory/virtual_heap.md): Provides safe `read_header`, `read_string`, `allocate`, and `write_bytes` operations used by `format_vm_value` and `builtin_str_concat`.
+- [Runtime Traps](../errors/runtime_traps.md): Specifies how `AssertionFailed`, `OutOfMemory`, and `NativeFunctionError` propagate as VM traps.
+- [Cranelift Codegen](jit/codegen.md): Documents direct `fsqrt` lowering for `Math::sqrt` and `sqrt` in JIT-compiled functions.
 
 ### Used By / Referenced From
-- [Execution Index](README.md) — Lists built-in intrinsics as part of the VM execution subsystem.
-- [Interpreter Dispatch](interpreter.md) — Dispatches `CallNativeDirect` and `CallSymbol` invocations to registered built-in handlers.
-- [Inline Quickening](quickening.md) — Quickens `CallSymbol` sites targeting built-in functions into `CallNativeDirect`.
-- [JIT Slow-Path Bridge](jit/slow_path_bridge.md) — Invokes built-ins from JIT code through `rt_call_slow` and `rt_call_symbol_slow`.
+- [Execution Index](README.md): Lists built-in intrinsics as part of the VM execution subsystem.
+- [Interpreter Dispatch](interpreter.md): Dispatches `CallNativeDirect` and `CallSymbol` invocations to registered built-in handlers.
+- [Inline Quickening](quickening.md): Quickens `CallSymbol` sites targeting built-in functions into `CallNativeDirect`.
+- [JIT Slow-Path Bridge](jit/slow_path_bridge.md): Invokes built-ins from JIT code through `rt_call_slow` and `rt_call_symbol_slow`.

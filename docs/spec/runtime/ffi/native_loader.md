@@ -49,14 +49,14 @@ Each candidate is NUL-terminated and queried via `libloading::Library::get::<Nat
 ## References
 
 ### Uses / Redirects To
-- [FFI Index](README.md) — Parent FFI specification index.
-- [ABI Contract](abi_contract.md) — Defines `NativeCFunctionPtr`, `RegisterNativeCallback`, and `SolixRegisterNativesHook`.
-- [Native Registry](../execution/native_registry.md) — Documents `NativeRegistry::resolve_symbol` lookup precedence after libraries are loaded.
-- [Runtime Context](../embedding/runtime_context.md) — Orchestrates `native_libraries` filtering, checksum verification, and function binding during startup.
-- [Runtime Traps](../errors/runtime_traps.md) — Specifies `R0022` (`SharedLibraryError`) and `R0025` (`NativeLibraryChecksumMismatch`).
+- [FFI Index](README.md): Parent FFI specification index.
+- [ABI Contract](abi_contract.md): Defines `NativeCFunctionPtr`, `RegisterNativeCallback`, and `SolixRegisterNativesHook`.
+- [Native Registry](../execution/native_registry.md): Documents `NativeRegistry::resolve_symbol` lookup precedence after libraries are loaded.
+- [Runtime Context](../embedding/runtime_context.md): Orchestrates `native_libraries` filtering, checksum verification, and function binding during startup.
+- [Runtime Traps](../errors/runtime_traps.md): Specifies `R0022` (`SharedLibraryError`) and `R0025` (`NativeLibraryChecksumMismatch`).
 
 ### Used By / Referenced From
-- [FFI Index](README.md) — Parent FFI group indexing this loader specification.
-- [C/C++ FFI SDK](c_sdk.md) — Provides `SOLIX_REGISTER_MODULE` and `SOLIX_EXPORT_NATIVES_BEGIN` macros to emit `solix_register_natives`.
-- [Rust FFI SDK](rust_sdk.md) — Provides `solix_export!` to generate the `solix_register_natives` entrypoint in Rust `cdylib` crates.
-- [Native Builders](../../compilation/bundling/native_builders.md) — Packages compiled native libraries into `.slxp` archives for `SharedLibraryLoader` to discover.
+- [FFI Index](README.md): Parent FFI group indexing this loader specification.
+- [C/C++ FFI SDK](c_sdk.md): Provides `SOLIX_REGISTER_MODULE` and `SOLIX_EXPORT_NATIVES_BEGIN` macros to emit `solix_register_natives`.
+- [Rust FFI SDK](rust_sdk.md): Provides `solix_export!` to generate the `solix_register_natives` entrypoint in Rust `cdylib` crates.
+- [Native Builders](../../compilation/bundling/native_builders.md): Packages compiled native libraries into `.slxp` archives for `SharedLibraryLoader` to discover.

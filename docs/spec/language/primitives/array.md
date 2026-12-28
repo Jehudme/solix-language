@@ -53,7 +53,7 @@ Every array variable or class field stores an `8`-byte `Value::Ref` (or `Value::
 
 During bytecode generation in `emitter.rs`, `new ElementType[size]` lowers to `OpCode::AllocArray` with `flags = type_tag` (`1..=13` for primitives/strings, `0x80 | (vtable_id & 0x7F)` for class/interface elements or `0x80` for nested arrays `depth > 1`) and `src2` carrying either the dense `elem_size` (`1`, `2`, `4`, or `8`) or the element `vtable_id` when `type_tag >= 0x80`. Array literals emit `LoadI32` for the literal length, `AllocArray`, and a sequence of `LoadI32` + `SetArray` instructions (emitting `DecRef` on non-borrowed reference temporaries after `SetArray` moves or retains them).
 
-In the VM execution loop (`fast.rs`), `alloc_array_trap` allocates `8 + array_len * elem_size` bytes on `VirtualHeap` (trapping with `R0001` `OutOfMemory` on checked overflow or heap exhaustion) and writes the `8`-byte array payload header: `u32 array_len` at offset `+0`, `u8 elem_size` at `+4`, `u16 vtable_id` at `+5`, and `u8 type_tag` at `+7`. On `GetArray` and `SetArray`, the VM validates non-nullity (`R0005` `NullReferenceAccess`) and performs an unsigned bounds check `(index as u64) >= (array_len as u64)` (`R0004` `IndexOutOfBounds`). Fast paths optimize 1-byte `bool[]` (`META_BOOL_1B`), 4-byte `int32[]` (`META_I32_4B`), 8-byte `float64[]` (`META_F64_8B`), and reference arrays—including loop-fill optimization (`try_complete_array_fill_loop`) and `FLAG_MOVE` ownership transfers—while `execute_set_array_slow` validates `vtable_id` compatibility on covariant object arrays (`R0027` `ArrayStoreMismatch`), retains new references, and releases overwritten elements.
+In the VM execution loop (`fast.rs`), `alloc_array_trap` allocates `8 + array_len * elem_size` bytes on `VirtualHeap` (trapping with `R0001` `OutOfMemory` on checked overflow or heap exhaustion) and writes the `8`-byte array payload header: `u32 array_len` at offset `+0`, `u8 elem_size` at `+4`, `u16 vtable_id` at `+5`, and `u8 type_tag` at `+7`. On `GetArray` and `SetArray`, the VM validates non-nullity (`R0005` `NullReferenceAccess`) and performs an unsigned bounds check `(index as u64) >= (array_len as u64)` (`R0004` `IndexOutOfBounds`). Fast paths optimize 1-byte `bool[]` (`META_BOOL_1B`), 4-byte `int32[]` (`META_I32_4B`), 8-byte `float64[]` (`META_F64_8B`), and reference arrays, including loop-fill optimization (`try_complete_array_fill_loop`) and `FLAG_MOVE` ownership transfers, while `execute_set_array_slow` validates `vtable_id` compatibility on covariant object arrays (`R0027` `ArrayStoreMismatch`), retains new references, and releases overwritten elements.
 
 ## Verified Examples and Anti-Patterns
 
@@ -118,18 +118,18 @@ Every mistake above is caught statically (`E0108` during parsing; `E0299`, `E025
 ## References
 
 ### Uses / Redirects To
-- [Primitives Index](README.md) — Indexes `array` (`ElementType[]`) among the built-in heap reference primitives.
-- [Static Type System](../types.md) — Defines `Type::Array` depth flattening and covariant assignability.
-- [Array Creation Expression](../expressions/array_creation.md) — Specifies `new ElementType[length]` syntax and capacity checks.
-- [Array Literal Expression](../expressions/array_literal.md) — Details `[...]` and `{...}` literal parsing and type promotion.
-- [Array & String Indexing](../expressions/array_access.md) — Documents `arr[index]` read/write semantics and bounds traps.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Verifies `E0250`, `E0299`, and literal compatibility rules.
-- [Cycle Collector](../../runtime/memory/cycle_collector.md) — Explains `BlockTag::ArrayRef` traversal during Bacon & Rajan cycle sweeps.
-- [Runtime Traps](../../runtime/errors/runtime_traps.md) — Documents `R0004` (`IndexOutOfBounds`), `R0005` (`NullReferenceAccess`), and `R0027` (`ArrayStoreMismatch`).
+- [Primitives Index](README.md): Indexes `array` (`ElementType[]`) among the built-in heap reference primitives.
+- [Static Type System](../types.md): Defines `Type::Array` depth flattening and covariant assignability.
+- [Array Creation Expression](../expressions/array_creation.md): Specifies `new ElementType[length]` syntax and capacity checks.
+- [Array Literal Expression](../expressions/array_literal.md): Details `[...]` and `{...}` literal parsing and type promotion.
+- [Array & String Indexing](../expressions/array_access.md): Documents `arr[index]` read/write semantics and bounds traps.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Verifies `E0250`, `E0299`, and literal compatibility rules.
+- [Cycle Collector](../../runtime/memory/cycle_collector.md): Explains `BlockTag::ArrayRef` traversal during Bacon & Rajan cycle sweeps.
+- [Runtime Traps](../../runtime/errors/runtime_traps.md): Documents `R0004` (`IndexOutOfBounds`), `R0005` (`NullReferenceAccess`), and `R0027` (`ArrayStoreMismatch`).
 
 ### Used By / Referenced From
-- [Primitives Index](README.md) — Summarizes `array` (`ElementType[]`) memory layout and semantics.
-- [Static Type System](../types.md) — References `Type::Array` rank and covariance rules.
-- [Literal Expression](../expressions/literal.md) — Contrasts scalar literals with array literal inference.
-- [Array Creation Expression](../expressions/array_creation.md) — Relies on `Type::Array` element tags and dense sizing.
-- [Array & String Indexing](../expressions/array_access.md) — Delegates rank-reduction and element typing to `Type::Array`.
+- [Primitives Index](README.md): Summarizes `array` (`ElementType[]`) memory layout and semantics.
+- [Static Type System](../types.md): References `Type::Array` rank and covariance rules.
+- [Literal Expression](../expressions/literal.md): Contrasts scalar literals with array literal inference.
+- [Array Creation Expression](../expressions/array_creation.md): Relies on `Type::Array` element tags and dense sizing.
+- [Array & String Indexing](../expressions/array_access.md): Delegates rank-reduction and element typing to `Type::Array`.

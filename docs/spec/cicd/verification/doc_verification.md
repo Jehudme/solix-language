@@ -12,7 +12,7 @@
 
 The Comprehensive Documentation Verifier ([`scripts/ci/verify_docs.py`](../../../../scripts/ci/verify_docs.py)) is Solix's nine-stage source-to-documentation parity auditor. Unlike diff-based gates that inspect only changed files, `verify_docs.py` parses live Rust, Solix, and C source files directly and cross-checks them against the entire documentation tree (`docs/` plus root `README.md`) to ensure zero drift in CLI subcommands, visible `--long` flags, `manifest.yaml` sections, diagnostic error codes, FFI runtime exports, and `GL-0010` structural headers.
 
-Running without mandatory CLI flags, `verify_docs.py` executes all nine checks sequentially, collects every defect into a unified failure list, and exits `0` only when zero defects are found (otherwise printing every itemized failure and exiting `1`). This exhaustive check complements the diff-scoped [Code-to-Doc Sync & `GL-0011` Gate](doc_sync_gate.md), the [Relative Link Integrity Auditor](doc_link_audit.md), `scripts/ci/verify_error_code_tests.py` (which verifies every active `E0xxx` and `R0xxx` code is both emitted in production sources and asserted in real tests), and `scripts/ci/verify_stdlib_test_coverage.py` (which verifies 100% of public `solixlib` classes, constructors, methods, and operators are covered by `libraries/solixlib/tests/`) by catching subtle regressions—such as a newly added `clap` flag, a renamed `solix_vm_*` FFI helper, or a leaked Rust `{:?}` debug string in user-facing diagnostics.
+Running without mandatory CLI flags, `verify_docs.py` executes all nine checks sequentially, collects every defect into a unified failure list, and exits `0` only when zero defects are found (otherwise printing every itemized failure and exiting `1`). This exhaustive check complements the diff-scoped [Code-to-Doc Sync & `GL-0011` Gate](doc_sync_gate.md), the [Relative Link Integrity Auditor](doc_link_audit.md), `scripts/ci/verify_error_code_tests.py` (which verifies every active `E0xxx` and `R0xxx` code is both emitted in production sources and asserted in real tests), and `scripts/ci/verify_stdlib_test_coverage.py` (which verifies 100% of public `solixlib` classes, constructors, methods, and operators are covered by `libraries/solixlib/tests/`) by catching subtle regressions, such as a newly added `clap` flag, a renamed `solix_vm_*` FFI helper, or a leaked Rust `{:?}` debug string in user-facing diagnostics.
 
 > [!NOTE]
 > The rules enforced by Stage 9 (`check_architecture_spec_structure`) implement the universal header, summary, and bidirectional reference invariants defined in [Authoring Docs](../../../guidelines/authoring-docs.md) (`GL-0010`).
@@ -69,12 +69,12 @@ The verifier runs nine sequential checks against live Rust, Solix, and C source 
 ## References
 
 ### Uses / Redirects To
-- [Verification Index](README.md) — Parent verification category overview indexing all CI gates.
-- [Authoring Docs](../../../guidelines/authoring-docs.md) — Defines the `GL-0010` header, summary, and bidirectional reference markers enforced by Stage 9.
-- [Code-to-Doc Sync & `GL-0011` Gate](doc_sync_gate.md) — Companion diff-based gate checking `GL-0013` Trigger Matrix synchronization and single-letter variable hygiene.
-- [Relative Link Integrity Auditor](doc_link_audit.md) — Standalone link-checking script sharing the same relative-link validation semantics as Stage 3.
-- [Governance & Docs Unit Tests](governance_tests.md) — Python `unittest` suite validating `verify_docs.py` extraction and parity helpers.
+- [Verification Index](README.md): Parent verification category overview indexing all CI gates.
+- [Authoring Docs](../../../guidelines/authoring-docs.md): Defines the `GL-0010` header, summary, and bidirectional reference markers enforced by Stage 9.
+- [Code-to-Doc Sync & `GL-0011` Gate](doc_sync_gate.md): Companion diff-based gate checking `GL-0013` Trigger Matrix synchronization and single-letter variable hygiene.
+- [Relative Link Integrity Auditor](doc_link_audit.md): Standalone link-checking script sharing the same relative-link validation semantics as Stage 3.
+- [Governance & Docs Unit Tests](governance_tests.md): Python `unittest` suite validating `verify_docs.py` extraction and parity helpers.
 
 ### Used By / Referenced From
-- [Verification Index](README.md) — Lists `verify_docs.py` as the primary codebase-to-documentation parity gate.
-- [CI Workflow](../workflows/ci.md) — Runs `verify_docs.py` on pull requests and pushes to `dev`.
+- [Verification Index](README.md): Lists `verify_docs.py` as the primary codebase-to-documentation parity gate.
+- [CI Workflow](../workflows/ci.md): Runs `verify_docs.py` on pull requests and pushes to `dev`.

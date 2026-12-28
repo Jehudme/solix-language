@@ -45,12 +45,12 @@ Every register allocation updates `peak_count = max(peak_count, reg + 1)`, which
 ## References
 
 ### Uses / Redirects To
-- [Emitter Index](README.md) — Places `RegisterAllocator` within the per-function code generation subsystem.
-- [Bytecode Emitter Driver](bytecode_emitter.md) — Drives `alloc_temp`, `alloc_local`, and `alloc_window` during AST lowering.
-- [Control Flow Lowering](control_flow.md) — Queries `scope_depth` and `scopes_allocated_from` for non-local exit ARC cleanup.
-- [Runtime Call Frames](../../../runtime/execution/call_frames.md) — Consumes `peak_registers()` to size runtime VM register windows.
-- [Emission Errors](../../diagnostics/emission_errors.md) — Documents `E0302` (`RegisterOverflow`) and `E0303` (`ArgumentCountOverflow`).
+- [Emitter Index](README.md): Places `RegisterAllocator` within the per-function code generation subsystem.
+- [Bytecode Emitter Driver](bytecode_emitter.md): Drives `alloc_temp`, `alloc_local`, and `alloc_window` during AST lowering.
+- [Control Flow Lowering](control_flow.md): Queries `scope_depth` and `scopes_allocated_from` for non-local exit ARC cleanup.
+- [Runtime Call Frames](../../../runtime/execution/call_frames.md): Consumes `peak_registers()` to size runtime VM register windows.
+- [Emission Errors](../../diagnostics/emission_errors.md): Documents `E0302` (`RegisterOverflow`) and `E0303` (`ArgumentCountOverflow`).
 
 ### Used By / Referenced From
-- [Emitter Index](README.md) — Indexes this specification as the frame register allocation module.
-- [Closures Lowering](closures.md) — Uses `RegisterAllocator` both for outer free-variable lookup and for lambda `UnpackCaptures` windows.
+- [Emitter Index](README.md): Indexes this specification as the frame register allocation module.
+- [Closures Lowering](closures.md): Uses `RegisterAllocator` both for outer free-variable lookup and for lambda `UnpackCaptures` windows.

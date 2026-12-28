@@ -39,9 +39,9 @@ Placing `weak` on any non-field declaration triggers parser rejection: `E0196` (
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
-Semantic validation in `pass2_type_hierarchy.rs` enforces strict placement and type constraints on `weak`. If `weak` appears on a top-level standalone field, interface method, free function, class, class method, or constructor, the binder emits `E0275` (`ModifierNotApplicableToDeclaration`). Within a class body, `weak` is valid exclusively on reference-typed fields—covering class types, interface types, arrays, tuples, and function/closure reference types (`unwrapped_field_type.is_reference_type()`).
+Semantic validation in `pass2_type_hierarchy.rs` enforces strict placement and type constraints on `weak`. If `weak` appears on a top-level standalone field, interface method, free function, class, class method, or constructor, the binder emits `E0275` (`ModifierNotApplicableToDeclaration`). Within a class body, `weak` is valid exclusively on reference-typed fields, covering class types, interface types, arrays, tuples, and function/closure reference types (`unwrapped_field_type.is_reference_type()`).
 
-Whenever a `weak` field is declared with a non-reference value type—such as `int32`, `int64`, `float64`, `bool`, `char`, or an `enum`—`pass2_type_hierarchy.rs` rejects it with `E0229` (`InvalidWeakModifier`), because primitive values live inline without heap headers or ARC reference counts. On valid reference-typed `weak` fields, the binder inserts `current_field_offset` into `class_layout.weak_field_offsets` instead of `class_layout.reference_field_offsets`. Subclasses inherit their parent's `weak_field_offsets` verbatim during layout construction.
+Whenever a `weak` field is declared with a non-reference value type, such as `int32`, `int64`, `float64`, `bool`, `char`, or an `enum`, `pass2_type_hierarchy.rs` rejects it with `E0229` (`InvalidWeakModifier`), because primitive values live inline without heap headers or ARC reference counts. On valid reference-typed `weak` fields, the binder inserts `current_field_offset` into `class_layout.weak_field_offsets` instead of `class_layout.reference_field_offsets`. Subclasses inherit their parent's `weak_field_offsets` verbatim during layout construction.
 
 When evaluating expressions that read or write a `weak` field, normal Solix type-checking rules apply without requiring separate `Option` wrapper syntax: reading `node.parent_node` produces a nullable reference of the field's declared class or interface type (yielding `null` if uninitialized or if the referent was destroyed), and assigning `node.parent_node = target` accepts any subtype of the field's declared type or `null`.
 
@@ -58,7 +58,7 @@ At optimization time, [Escape Analysis](../../compilation/pipeline/optimizer/esc
 
 At runtime in `fast.rs` and `heap.rs`, `weak` fields enforce generation-validated zero-on-free safety across writes, reads, and deallocations. On a **weak write** (`SetField` with `FLAG_WEAK`), `execute_set_field_slow` writes the raw value to `field_addr`, skips both `arc::inc_ref` on the new target and `release_reference_cold` on the previous value, and invokes `heap.record_weak_slot(obj_addr, field_addr, target_addr)`. If `target_addr == 0`, prior slot tracking is cleared; if the target block header is live (`tag != BlockTag::Raw && ref_count > 0`), `WeakTracker` assigns or reuses a non-zero generation token in `live_targets[target_addr]`, stores `(target_addr, target_generation)` in `slot_generations[field_addr]`, and records `field_addr` under `slots_by_owner[obj_addr]`, whereas an already-dead target receives generation `0`.
 
-On a **weak read** (`GetField` with `FLAG_WEAK`), before returning `Value::Ref(target_addr)`, `execute_get_field_slow` invokes `heap.validate_weak_slot(field_addr, target_addr)`. Validation checks that `slot_generations[field_addr]` matches `(target_addr, recorded_gen)` with `recorded_gen != 0`, that `live_targets.get(&target_addr) == Some(&recorded_gen)`, and that the target's `BlockHeader` still has `tag != BlockTag::Raw && ref_count > 0`. If any check fails—including when the freed address has been reused by a new allocation—`validate_weak_slot` removes the stale entry, `execute_get_field_slow` lazily writes `Value::TAG_NULL` back to `field_addr`, and the instruction returns `Value::Null`. Finally, on **target or holder destruction** (`invalidate_weak_on_free_cold`), freeing any heap object at `freed_addr` removes `freed_addr` from `live_targets` (invalidating every weak slot pointing to it) and clears every weak slot owned by `freed_addr` in `slots_by_owner`.
+On a **weak read** (`GetField` with `FLAG_WEAK`), before returning `Value::Ref(target_addr)`, `execute_get_field_slow` invokes `heap.validate_weak_slot(field_addr, target_addr)`. Validation checks that `slot_generations[field_addr]` matches `(target_addr, recorded_gen)` with `recorded_gen != 0`, that `live_targets.get(&target_addr) == Some(&recorded_gen)`, and that the target's `BlockHeader` still has `tag != BlockTag::Raw && ref_count > 0`. If any check fails, including when the freed address has been reused by a new allocation, `validate_weak_slot` removes the stale entry, `execute_get_field_slow` lazily writes `Value::TAG_NULL` back to `field_addr`, and the instruction returns `Value::Null`. Finally, on **target or holder destruction** (`invalidate_weak_on_free_cold`), freeing any heap object at `freed_addr` removes `freed_addr` from `live_targets` (invalidating every weak slot pointing to it) and clears every weak slot owned by `freed_addr` in `slots_by_owner`.
 
 > [!WARNING]
 > Do not assume a weak reference remains dangling-free without VM validation: if a target object is destroyed and its heap address is immediately reused by a subsequent `new` allocation, `WeakTracker` detects the generation mismatch and still returns `null` rather than exposing the unrelated new object.
@@ -137,16 +137,16 @@ All four mistakes are rejected during parsing or type hierarchy binding before b
 ## References
 
 ### Uses / Redirects To
-- [Modifiers Index](README.md) — Parent overview of all 14 declaration and member modifiers in Solix.
-- [ARC Memory Model](../../runtime/memory/arc.md) — Explains strong `inc_ref`/`dec_ref` semantics, deterministic teardown, and `FLAG_WEAK`.
-- [Cycle Collector](../../runtime/memory/cycle_collector.md) — Bacon & Rajan cycle reclamation that skips `weak_field_offsets`.
-- [Object Layout](../../runtime/memory/object_layout.md) — Heap block headers, `BlockTag`, and field offset encoding.
-- [Parser Errors](../../compilation/diagnostics/parser_errors.md) — Diagnostic reference for `E0117`, `E0130`, `E0154`, `E0172`, `E0173`, `E0185`, and `E0196`–`E0200`.
-- [Binder Errors](../../compilation/diagnostics/binder_errors.md) — Diagnostic reference for `E0229` (`InvalidWeakModifier`) and `E0275` (`ModifierNotApplicableToDeclaration`).
-- [Binder Type Hierarchy](../../compilation/pipeline/binder/type_hierarchy.md) — Records `weak_field_offsets` during `ClassLayout` construction.
+- [Modifiers Index](README.md): Parent overview of all 14 declaration and member modifiers in Solix.
+- [ARC Memory Model](../../runtime/memory/arc.md): Explains strong `inc_ref`/`dec_ref` semantics, deterministic teardown, and `FLAG_WEAK`.
+- [Cycle Collector](../../runtime/memory/cycle_collector.md): Bacon & Rajan cycle reclamation that skips `weak_field_offsets`.
+- [Object Layout](../../runtime/memory/object_layout.md): Heap block headers, `BlockTag`, and field offset encoding.
+- [Parser Errors](../../compilation/diagnostics/parser_errors.md): Diagnostic reference for `E0117`, `E0130`, `E0154`, `E0172`, `E0173`, `E0185`, and `E0196`–`E0200`.
+- [Binder Errors](../../compilation/diagnostics/binder_errors.md): Diagnostic reference for `E0229` (`InvalidWeakModifier`) and `E0275` (`ModifierNotApplicableToDeclaration`).
+- [Binder Type Hierarchy](../../compilation/pipeline/binder/type_hierarchy.md): Records `weak_field_offsets` during `ClassLayout` construction.
 
 ### Used By / Referenced From
-- [Modifiers Index](README.md) — Indexes `weak` under ARC Ownership for class instance fields.
-- [Field Declaration](../statements/declarations/field.md) — Documents `weak` on reference-typed class fields.
-- [ARC Memory Model](../../runtime/memory/arc.md) — Links to `weak` syntax for breaking strong reference cycles.
-- [Memory & ARC Guide](../../../guide/11_memory_and_arc.md) — Showcases `weak` parent back-references in tree structures.
+- [Modifiers Index](README.md): Indexes `weak` under ARC Ownership for class instance fields.
+- [Field Declaration](../statements/declarations/field.md): Documents `weak` on reference-typed class fields.
+- [ARC Memory Model](../../runtime/memory/arc.md): Links to `weak` syntax for breaking strong reference cycles.
+- [Memory & ARC Guide](../../../guide/11_memory_and_arc.md): Showcases `weak` parent back-references in tree structures.

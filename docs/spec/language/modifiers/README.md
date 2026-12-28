@@ -53,7 +53,7 @@ The table below catalogs every universal modifier invariant, target-placement re
 | `abstract` + `virtual`, `abstract` + `inline`, `abstract` + `native`, or `abstract` + `extern` | Forbidden | `E0274` | Abstract methods are already implicitly polymorphic and bodyless (`abstract` on `interface` also emits `E0274`). |
 | `native` + `abstract`, `virtual`, `override`, `inline`, `extern`, or generic `<T>` | Forbidden | `E0274` | Native FFI methods bind directly to a monomorphic C-ABI host symbol without virtual dispatch or inlining. |
 | `final` + `abstract` (class or method) | Contradictory (Avoid) | `E0217` + `E0235` / `E0265` + `E0267` | Not blocked by `E0274` directly, but renders a class both un-instantiable (`E0217`) and un-extensible (`E0235`), and an abstract method un-overridable (`E0267`) yet required (`E0265`). |
-| `final` + `override` (method) | **Allowed** | — | Implements an inherited `virtual`/`abstract` slot while sealing it against deeper overrides (`E0267`). |
+| `final` + `override` (method) | **Allowed** | - | Implements an inherited `virtual`/`abstract` slot while sealing it against deeper overrides (`E0267`). |
 | `weak` + non-reference field (scalar primitive or `enum`) | Forbidden | `E0229` | Weak references track ARC heap targets only (`InvalidWeakModifier`). |
 | `static` on free function | Forbidden | `E0174` | Package-level functions are already static (`StaticOnFreeFunction`). |
 | Visibility modifier on standalone top-level field | Forbidden | `E0175` | Standalone top-level fields do not accept visibility qualifiers (`StandaloneFieldWithAccessModifier`). |
@@ -66,27 +66,27 @@ The table below catalogs every universal modifier invariant, target-placement re
 ## References
 
 ### Uses / Redirects To
-- [Modifier `public`](public.md) — Specifies unrestricted cross-package access visibility and public API export semantics.
-- [Modifier `private`](private.md) — Specifies declaring-class-only encapsulation and member access enforcement (`E0208`).
-- [Modifier `protected`](protected.md) — Specifies declaring-class and `extends`-subclass member accessibility (`E0209`).
-- [Modifier `internal`](internal.md) — Specifies package-scoped accessibility hidden from external library consumers.
-- [Modifier `static`](static.md) — Specifies class-namespace binding, `::` scope resolution, static storage, and initialization ordering.
-- [Modifier `const`](const.md) — Specifies compile-time constant expression validation (`E0287`) and immutable binding enforcement (`E0210`).
-- [Modifier `virtual`](virtual.md) — Specifies polymorphic dispatch and subclass overridability in class hierarchies.
-- [Modifier `override`](override.md) — Specifies checked subclass reimplementation of `virtual`, `abstract`, or interface-declared methods.
-- [Modifier `abstract`](abstract.md) — Specifies non-instantiable base classes and bodyless polymorphic method contracts.
-- [Modifier `final`](final.md) — Specifies non-extensible classes and non-overridable instance methods.
-- [Modifier `inline`](inline.md) — Specifies function, method, constructor, and operator inlining hints.
-- [Modifier `extern`](extern.md) — Specifies bodiless external declarations and `extern import` statements.
-- [Modifier `weak`](weak.md) — Specifies non-owning ARC weak reference fields that break strong reference cycles.
-- [Modifier `native`](native.md) — Specifies FFI-backed bodiless function and method bindings.
-- [Declarations Index](../statements/declarations/README.md) — Catalogs all fourteen module, type, member, and local declaration forms that accept modifiers.
-- [Binder Visibility Audit](../../compilation/pipeline/binder/visibility_audit.md) — Details compile-time member visibility checks and public-API private-dependency leak detection.
+- [Modifier `public`](public.md): Specifies unrestricted cross-package access visibility and public API export semantics.
+- [Modifier `private`](private.md): Specifies declaring-class-only encapsulation and member access enforcement (`E0208`).
+- [Modifier `protected`](protected.md): Specifies declaring-class and `extends`-subclass member accessibility (`E0209`).
+- [Modifier `internal`](internal.md): Specifies package-scoped accessibility hidden from external library consumers.
+- [Modifier `static`](static.md): Specifies class-namespace binding, `::` scope resolution, static storage, and initialization ordering.
+- [Modifier `const`](const.md): Specifies compile-time constant expression validation (`E0287`) and immutable binding enforcement (`E0210`).
+- [Modifier `virtual`](virtual.md): Specifies polymorphic dispatch and subclass overridability in class hierarchies.
+- [Modifier `override`](override.md): Specifies checked subclass reimplementation of `virtual`, `abstract`, or interface-declared methods.
+- [Modifier `abstract`](abstract.md): Specifies non-instantiable base classes and bodyless polymorphic method contracts.
+- [Modifier `final`](final.md): Specifies non-extensible classes and non-overridable instance methods.
+- [Modifier `inline`](inline.md): Specifies function, method, constructor, and operator inlining hints.
+- [Modifier `extern`](extern.md): Specifies bodiless external declarations and `extern import` statements.
+- [Modifier `weak`](weak.md): Specifies non-owning ARC weak reference fields that break strong reference cycles.
+- [Modifier `native`](native.md): Specifies FFI-backed bodiless function and method bindings.
+- [Declarations Index](../statements/declarations/README.md): Catalogs all fourteen module, type, member, and local declaration forms that accept modifiers.
+- [Binder Visibility Audit](../../compilation/pipeline/binder/visibility_audit.md): Details compile-time member visibility checks and public-API private-dependency leak detection.
 
 ### Used By / Referenced From
-- [Language Specs Index](../README.md) — Lists modifiers as one of the six primary normative subsections of the Solix language specification.
-- [Language Architecture](../../../architecture/language.md) — Integrates the fourteen modifiers into the end-to-end Solix language design treatise.
-- [Class Declaration](../statements/declarations/class.md) — Delegates class-level modifier rules (`public`, `internal`, `abstract`, `final`, `extern`) to this category.
-- [Field Declaration](../statements/declarations/field.md) — Delegates class and top-level field qualifier semantics (`public`, `protected`, `private`, `internal`, `static`, `const`, `weak`, `extern`) to this category.
-- [Method & Function Declaration](../statements/declarations/method.md) — Delegates method and free-function visibility, dispatch, and linkage modifier rules to this category.
-- [Constructor Declaration](../statements/declarations/constructor.md) — Delegates constructor visibility, `inline`, and `extern` rules to this category.
+- [Language Specs Index](../README.md): Lists modifiers as one of the six primary normative subsections of the Solix language specification.
+- [Language Architecture](../../../architecture/language.md): Integrates the fourteen modifiers into the end-to-end Solix language design treatise.
+- [Class Declaration](../statements/declarations/class.md): Delegates class-level modifier rules (`public`, `internal`, `abstract`, `final`, `extern`) to this category.
+- [Field Declaration](../statements/declarations/field.md): Delegates class and top-level field qualifier semantics (`public`, `protected`, `private`, `internal`, `static`, `const`, `weak`, `extern`) to this category.
+- [Method & Function Declaration](../statements/declarations/method.md): Delegates method and free-function visibility, dispatch, and linkage modifier rules to this category.
+- [Constructor Declaration](../statements/declarations/constructor.md): Delegates constructor visibility, `inline`, and `extern` rules to this category.

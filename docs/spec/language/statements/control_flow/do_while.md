@@ -38,7 +38,7 @@ In `crates/solix-compilation/src/phases/binder/passes/pass3_type_checking.rs`, `
 
 ## Ownership, Lowering, and Runtime Behavior
 
-During bytecode generation in `emit_do_while_statement`, the emitter records `body_pc` at the start of the loop body and pushes a `LoopContext` onto `loop_stack` with the active `scope_depth` and `finally_depth`. It emits `body` directly—releasing block-scoped [ARC](../../../runtime/memory/arc.md) reference registers at the bottom of the block—and then records `cond_pc` immediately after the body. Every `continue` jump collected in `LoopContext::continue_patches` is backpatched to `cond_pc` rather than `body_pc`, ensuring `continue;` still releases inner scope references and evaluates the loop's termination predicate before deciding whether to start another iteration.
+During bytecode generation in `emit_do_while_statement`, the emitter records `body_pc` at the start of the loop body and pushes a `LoopContext` onto `loop_stack` with the active `scope_depth` and `finally_depth`. It emits `body` directly, releasing block-scoped [ARC](../../../runtime/memory/arc.md) reference registers at the bottom of the block, and then records `cond_pc` immediately after the body. Every `continue` jump collected in `LoopContext::continue_patches` is backpatched to `cond_pc` rather than `body_pc`, ensuring `continue;` still releases inner scope references and evaluates the loop's termination predicate before deciding whether to start another iteration.
 
 The emitter then lowers `condition` into a temporary register `r_cond`, emits `OpCode::JumpIfTrue` with the negative backward offset `body_pc - cond_inst_pc`, frees `r_cond`, and patches all `break` jumps to `exit_pc`. Because `do..while` is already bottom-tested in its emitted bytecode layout, it avoids the initial forward skip jump required by top-tested `while` loops and executes a single conditional backward branch per iteration in the [Bytecode Interpreter](../../../runtime/execution/interpreter.md) or [Cranelift JIT](../../../runtime/execution/jit/codegen.md). For more on jump patching and ARC cleanup on early exits, see [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md) and [ARC Insertion](../../../compilation/pipeline/emitter/arc_insertion.md).
 
@@ -97,14 +97,14 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Control Flow Index](README.md) — Catalogs all Solix loop, conditional, jump, and exception constructs.
-- [While Loop Statement](while.md) — Specifies the pre-condition counterpart when zero iterations may be needed.
-- [Break Statement](break.md) — Explains immediate loop termination and enclosing scope ARC drops.
-- [Continue Statement](continue.md) — Details jumping to `cond_pc` at the bottom of a `do..while` loop.
-- [Block Statement](block.md) — Defines the lexical scope boundary separating the `do` body from the `while` predicate.
-- [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md) — Documents `LoopContext` patch lists and backward `JumpIfTrue` emission.
+- [Control Flow Index](README.md): Catalogs all Solix loop, conditional, jump, and exception constructs.
+- [While Loop Statement](while.md): Specifies the pre-condition counterpart when zero iterations may be needed.
+- [Break Statement](break.md): Explains immediate loop termination and enclosing scope ARC drops.
+- [Continue Statement](continue.md): Details jumping to `cond_pc` at the bottom of a `do..while` loop.
+- [Block Statement](block.md): Defines the lexical scope boundary separating the `do` body from the `while` predicate.
+- [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md): Documents `LoopContext` patch lists and backward `JumpIfTrue` emission.
 
 ### Used By / Referenced From
-- [Control Flow Index](README.md) — Lists `do..while` as Solix's post-condition loop construct.
-- [Statements Index](../README.md) — Parent statement taxonomy in the language specification.
-- [Control Flow Guide](../../../../guide/06_control_flow.md) — Demonstrates loop constructs in practical Solix code.
+- [Control Flow Index](README.md): Lists `do..while` as Solix's post-condition loop construct.
+- [Statements Index](../README.md): Parent statement taxonomy in the language specification.
+- [Control Flow Guide](../../../../guide/06_control_flow.md): Demonstrates loop constructs in practical Solix code.

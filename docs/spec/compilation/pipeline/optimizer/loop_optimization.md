@@ -64,10 +64,10 @@ When all structural and register-disjointness preconditions hold, the pass rewri
 ## References
 
 ### Uses / Redirects To
-- [Optimizer Index](README.md) — Indexes loop optimization alongside the other post-emission optimizer passes.
-- [Bytecode Peephole Optimizer (`bytecode_optimizer.rs`)](bytecode_optimizer.md) — Documents the `BytecodeOptimizerPhase` pass order that invokes loop rotation, LICM, post-LICM fusion, array-fill marking, and recursion lowering.
-- [Optimization Presets](../../project_config/optimization_presets.md) — Controls `bytecode_optimization` activation.
+- [Optimizer Index](README.md): Indexes loop optimization alongside the other post-emission optimizer passes.
+- [Bytecode Peephole Optimizer (`bytecode_optimizer.rs`)](bytecode_optimizer.md): Documents the `BytecodeOptimizerPhase` pass order that invokes loop rotation, LICM, post-LICM fusion, array-fill marking, and recursion lowering.
+- [Optimization Presets](../../project_config/optimization_presets.md): Controls `bytecode_optimization` activation.
 
 ### Used By / Referenced From
-- [Optimizer Index](README.md) — Links to `loop_optimization.md` from the optimization passes catalog.
-- [Bytecode Peephole Optimizer (`bytecode_optimizer.rs`)](bytecode_optimizer.md) — Delegates loop-specific pass mechanics to this specification.
+- [Optimizer Index](README.md): Links to `loop_optimization.md` from the optimization passes catalog.
+- [Bytecode Peephole Optimizer (`bytecode_optimizer.rs`)](bytecode_optimizer.md): Delegates loop-specific pass mechanics to this specification.

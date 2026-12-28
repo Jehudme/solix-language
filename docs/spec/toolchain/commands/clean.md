@@ -1,4 +1,4 @@
-# `solix clean` — Build Artifact & Cache Cleanup
+# `solix clean` - Build Artifact & Cache Cleanup
 
 | Field | Value |
 | :--- | :--- |
@@ -74,11 +74,11 @@ Cleaned '/path/to/services/worker/build': Reclaimed 6.40 MB across 34 file(s).
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Lists all 19 Solix CLI subcommands and links to each command specification.
-- [CLI Dispatcher](../cli/dispatcher.md) — Documents global CLI argument parsing and subcommand dispatch.
-- [Package Cache](../store/package_cache.md) — Contrasts project-local `build/.cache/` cleanup with global `~/.solix/` cache management.
-- [`solix uninstall`](uninstall.md) — Documents removal of globally installed packages and binaries from `~/.solix/`.
+- [Commands Index](README.md): Lists all 19 Solix CLI subcommands and links to each command specification.
+- [CLI Dispatcher](../cli/dispatcher.md): Documents global CLI argument parsing and subcommand dispatch.
+- [Package Cache](../store/package_cache.md): Contrasts project-local `build/.cache/` cleanup with global `~/.solix/` cache management.
+- [`solix uninstall`](uninstall.md): Documents removal of globally installed packages and binaries from `~/.solix/`.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Indexes `solix clean` as the build artifact and cache cleanup command.
-- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Introduces `solix clean` in the beginner CLI workflow guide.
+- [Commands Index](README.md): Indexes `solix clean` as the build artifact and cache cleanup command.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md): Introduces `solix clean` in the beginner CLI workflow guide.

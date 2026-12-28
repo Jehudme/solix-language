@@ -35,7 +35,7 @@ Destructors are permitted strictly as direct members of a `class` declaration (`
 
 During Pass 2 in `pass2_type_hierarchy.rs`, each destructor is inserted into `SymbolTable` under `DTOR_SYMBOL` (`"@dtor"`) with `symbol_type` set to `void` and `is_static` set to `false`. Destructors are excluded from `ClassLayout::vtable_methods`; instead, each `CompiledClass` records an optional `destructor_id: Option<u32>` pointing to its effective destructor function. Crucially, when a subclass omits its own `~SubClass()` declaration, `resolve_inherited_destructor_id` in `pipeline.rs` walks `base_vtable_id` links up the inheritance hierarchy so the subclass's `CompiledClass::destructor_id` resolves to the nearest ancestor's destructor.
 
-During Pass 3 in `pass3_type_checking.rs`, `visit_destructor_declaration` sets `current_method_return_type` to `void`, `is_static_method` to `false`, and `is_inside_destructor` to `true` while checking body statements. Inside any expression context, calling a destructor directly—any call whose member identifier begins with `~`, such as `handle.~FileHandle()`—immediately triggers `E0284` (`DestructorInvocationDirect`), because destruction is exclusively managed by ARC reference counting. Within the destructor body itself, invoking a method on `this` whose target symbol carries `Modifier::Virtual` or `Modifier::Override` emits `E0320` (`VirtualCallInDestructorForbidden`), preventing dynamic dispatch against partially torn-down derived state while still allowing non-virtual instance methods, static methods, and field accesses on `this`. Finally, `visit_return_statement` permits a bare `return;` to exit the destructor early, whereas `return <expr>;` emits `E0211` (`ReturnOutsideFunction`).
+During Pass 3 in `pass3_type_checking.rs`, `visit_destructor_declaration` sets `current_method_return_type` to `void`, `is_static_method` to `false`, and `is_inside_destructor` to `true` while checking body statements. Inside any expression context, calling a destructor directly, any call whose member identifier begins with `~`, such as `handle.~FileHandle()`, immediately triggers `E0284` (`DestructorInvocationDirect`), because destruction is exclusively managed by ARC reference counting. Within the destructor body itself, invoking a method on `this` whose target symbol carries `Modifier::Virtual` or `Modifier::Override` emits `E0320` (`VirtualCallInDestructorForbidden`), preventing dynamic dispatch against partially torn-down derived state while still allowing non-virtual instance methods, static methods, and field accesses on `this`. Finally, `visit_return_statement` permits a bare `return;` to exit the destructor early, whereas `return <expr>;` emits `E0211` (`ReturnOutsideFunction`).
 
 > [!WARNING]
 > Calling `this.virtual_helper()` inside `~ClassName()` always fails compilation with `E0320`, even when `~ClassName()` is declared on the base class itself; keep cleanup helpers non-virtual (`private` or non-`virtual` instance methods) or manipulate fields directly.
@@ -141,17 +141,17 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Declarations Index](README.md) — Lists destructors among Solix's class-member declaration forms.
-- [Static Type System](../../types.md) — Explains `void` classification and ARC reference types cleaned up during teardown.
-- [Class Declaration](class.md) — Specifies enclosing class layout, inheritance chains, and `FLAG_POD` eligibility.
-- [ARC Memory Model](../../../runtime/memory/arc.md) — Details `IncRef`/`DecRef` execution and immediate zero-refcount destructor dispatch.
-- [Cycle Collector](../../../runtime/memory/cycle_collector.md) — Explains trial-decrement cycle sweeping and safe destructor sequencing for cyclic graphs.
-- [Exception Unwinding](../../../runtime/memory/unwinding.md) — Details deterministic RAII destructor execution when `throw` unwinds call frames.
-- [Binder Errors](../../../compilation/diagnostics/binder_errors.md) — Documents semantic diagnostics `E0211`, `E0284`, and `E0320`.
-- [Parser Errors](../../../compilation/diagnostics/parser_errors.md) — Documents syntax diagnostics `E0125`, `E0129`, `E0130`, `E0131`, and `E0132`.
+- [Declarations Index](README.md): Lists destructors among Solix's class-member declaration forms.
+- [Static Type System](../../types.md): Explains `void` classification and ARC reference types cleaned up during teardown.
+- [Class Declaration](class.md): Specifies enclosing class layout, inheritance chains, and `FLAG_POD` eligibility.
+- [ARC Memory Model](../../../runtime/memory/arc.md): Details `IncRef`/`DecRef` execution and immediate zero-refcount destructor dispatch.
+- [Cycle Collector](../../../runtime/memory/cycle_collector.md): Explains trial-decrement cycle sweeping and safe destructor sequencing for cyclic graphs.
+- [Exception Unwinding](../../../runtime/memory/unwinding.md): Details deterministic RAII destructor execution when `throw` unwinds call frames.
+- [Binder Errors](../../../compilation/diagnostics/binder_errors.md): Documents semantic diagnostics `E0211`, `E0284`, and `E0320`.
+- [Parser Errors](../../../compilation/diagnostics/parser_errors.md): Documents syntax diagnostics `E0125`, `E0129`, `E0130`, `E0131`, and `E0132`.
 
 ### Used By / Referenced From
-- [Declarations Index](README.md) — Indexes destructor declarations within the language declaration taxonomy.
-- [Statements Index](../README.md) — Places declarations in Solix's top-level statement hierarchy.
-- [Class Declaration](class.md) — Embeds `ClassMember::Destructor` and registers `CompiledClass::destructor_id`.
-- [ARC Memory Model](../../../runtime/memory/arc.md) — Triggers `~ClassName()` hooks deterministically whenever strong `ref_count == 0`.
+- [Declarations Index](README.md): Indexes destructor declarations within the language declaration taxonomy.
+- [Statements Index](../README.md): Places declarations in Solix's top-level statement hierarchy.
+- [Class Declaration](class.md): Embeds `ClassMember::Destructor` and registers `CompiledClass::destructor_id`.
+- [ARC Memory Model](../../../runtime/memory/arc.md): Triggers `~ClassName()` hooks deterministically whenever strong `ref_count == 0`.

@@ -43,9 +43,9 @@ Cache directories are resolved uniformly by `resolve_solix_cache_subdir`, which 
 ## References
 
 ### Uses / Redirects To
-- [Package Store](../store/package_store.md) — Defines the `$SOLIX_HOME` and `~/.solix/packages/` directory structure.
-- [Wiki Generator](../tools/wiki_generator.md) — Explains how `scripts/docs/build_docs_site.py` builds the offline HTML portal staged into `EMBEDDED_WIKI_DOCS_PACK`.
+- [Package Store](../store/package_store.md): Defines the `$SOLIX_HOME` and `~/.solix/packages/` directory structure.
+- [Wiki Generator](../tools/wiki_generator.md): Explains how `scripts/docs/build_docs_site.py` builds the offline HTML portal staged into `EMBEDDED_WIKI_DOCS_PACK`.
 
 ### Used By / Referenced From
-- [CLI Core Index](README.md) — Parent index categorizing embedded asset management as a core CLI infrastructure module.
-- [CLI Argument Dispatcher](dispatcher.md) — Routes `solix wiki` and `solix new` to asset resolution helpers.
+- [CLI Core Index](README.md): Parent index categorizing embedded asset management as a core CLI infrastructure module.
+- [CLI Argument Dispatcher](dispatcher.md): Routes `solix wiki` and `solix new` to asset resolution helpers.

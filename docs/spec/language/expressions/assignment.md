@@ -10,7 +10,7 @@
 
 ## Summary
 
-Assignment expressions (`=`, `+=`, `-=`, `*=`, `/=`, `%=`) store a newly computed value into a mutable storage location—a local variable, parameter, static variable, instance field, or indexed array slot—and evaluate to the target's type so assignments may execute either as standalone [Expression Statements](../statements/expression_statement.md) or nested subexpressions. Placed at the lowest expression precedence tier immediately above statement boundaries, assignment parses right-associatively (`first = second = value`) inside `Expression::Assignment`.
+Assignment expressions (`=`, `+=`, `-=`, `*=`, `/=`, `%=`) store a newly computed value into a mutable storage location, a local variable, parameter, static variable, instance field, or indexed array slot, and evaluate to the target's type so assignments may execute either as standalone [Expression Statements](../statements/expression_statement.md) or nested subexpressions. Placed at the lowest expression precedence tier immediately above statement boundaries, assignment parses right-associatively (`first = second = value`) inside `Expression::Assignment`.
 
 Solix enforces strict separation between syntactic l-value validity, semantic mutability (`const` and read-only symbol protection), and definite-assignment tracking so invalid mutations fail deterministically during compilation rather than corrupting registers or heap objects at runtime. In particular, plain assignment (`=`) to an uninitialized local identifier initializes that local for downstream definite-assignment analysis without triggering `E0272` (`UninitializedVariableUsed`), whereas compound assignments (`+=`, `-=`, `*=`, `/=`, `%=`) require the target variable to be initialized before reading its prior value.
 
@@ -28,7 +28,7 @@ assign_op       ::= "=" | "+=" | "-=" | "*=" | "/=" | "%=" ;
 
 In `parser.rs`, `parse_assignment` first parses the left-hand side via `parse_ternary()`, then checks `match_assignment_operator()` for one of the six assignment token kinds (`OperatorAssign`, `OperatorPlusAssign`, `OperatorMinusAssign`, `OperatorMultiplyAssign`, `OperatorDivideAssign`, `OperatorModuloAssign`). Because the right-hand side recursively calls `parse_assignment()`, chained assignments such as `alpha = beta = 10` associate strictly right-to-left (`alpha = (beta = 10)`), and lower-precedence than ternary means `target = flag ? 1 : 2` assigns the ternary's result to `target`.
 
-Immediately upon recognizing an assignment operator, the parser invokes `self.is_lvalue(&expression)` to validate the syntactic target shape before parsing the right-hand value. Solix accepts exactly three AST forms as syntactic l-values: `Expression::Identifier`, `Expression::MemberAccess` (`.field` or `Owner::field`), and `Expression::ArrayAccess` (`arr[index]`). Attempting to assign to any r-value expression—such as a literal (`5 = value`), binary expression (`(first + second) = 0`), call result (`fetch_item() = other`), or `cast` expression—records `E0106` (`InvalidAssignmentTarget`) in [Parser Errors](../../compilation/diagnostics/parser_errors.md) while continuing recovery to parse the right-hand side.
+Immediately upon recognizing an assignment operator, the parser invokes `self.is_lvalue(&expression)` to validate the syntactic target shape before parsing the right-hand value. Solix accepts exactly three AST forms as syntactic l-values: `Expression::Identifier`, `Expression::MemberAccess` (`.field` or `Owner::field`), and `Expression::ArrayAccess` (`arr[index]`). Attempting to assign to any r-value expression, such as a literal (`5 = value`), binary expression (`(first + second) = 0`), call result (`fetch_item() = other`), or `cast` expression, records `E0106` (`InvalidAssignmentTarget`) in [Parser Errors](../../compilation/diagnostics/parser_errors.md) while continuing recovery to parse the right-hand side.
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
@@ -38,14 +38,14 @@ During Pass 3 in `pass3_type_checking.rs`, target validation checks mutability a
 
 Every target symbol is checked against read-only constraints. Assigning to `this` or `super` emits `E0253` (`CannotAssignToReadOnly`). Assigning to any local, static field, or class field declared [`const`](../modifiers/const.md) emits `E0210` (`CannotAssignToConst`). Furthermore, `is_read_only_symbol` blocks reassignment (`E0253`) to class names, method names, constructors/destructors, named function symbols (`Type::FunctionPointer` symbols outside local variables), enum declarations/variants, and type `alias` names. On [`MemberAccess`](member_access.md) targets, Pass 3 also enforces `.` versus `::` discipline (`E0226` `StaticAccessViaDot`, `E0227` `InstanceAccessViaScopeResolution`) and member visibility (`E0208` `PrivateAccessViolation`, `E0209` `ProtectedAccessViolation`), while [`ArrayAccess`](array_access.md) targets must refer to mutable arrays (`string` character indexing is read-only at runtime/semantics).
 
-For the right-hand value expression, Pass 3 calls `evaluate_expression_with_expected(value, Some(&target_type))`, propagating `target_type` down into lambdas (enabling untyped lambda parameter and return inference) and numeric/string literals (`is_literal_compatible_with_type`). Value compatibility requires `value_type.is_assignable_to(&target_type)`—covering exact matches, lossless numeric widening, `null` assignment to reference types, class/interface upcasting, covariant arrays, and structural function pointer variance—or contextual literal compatibility, otherwise emitting `E0203` (`TypeMismatch`). The result type of the assignment expression itself is `target_type`.
+For the right-hand value expression, Pass 3 calls `evaluate_expression_with_expected(value, Some(&target_type))`, propagating `target_type` down into lambdas (enabling untyped lambda parameter and return inference) and numeric/string literals (`is_literal_compatible_with_type`). Value compatibility requires `value_type.is_assignable_to(&target_type)`, covering exact matches, lossless numeric widening, `null` assignment to reference types, class/interface upcasting, covariant arrays, and structural function pointer variance, or contextual literal compatibility, otherwise emitting `E0203` (`TypeMismatch`). The result type of the assignment expression itself is `target_type`.
 
 > [!WARNING]
 > Although `string` values support `+=` concatenation (`label += suffix`), `string` instances are immutable on the `VirtualHeap`; `+=` computes a brand-new `BlockTag::String` object and rebinds the target variable or field to that new reference rather than mutating the original character buffer in place.
 
 ## Ownership, Lowering, and Runtime Behavior
 
-Assignment lowering in `emit_assignment` branches on target storage kind—local register, module static slot, external global static, instance field, or array element—so every store maintains exact VM register types and ARC reference counts. During emission pre-analysis, `populate_reassigned_locals_from_statements` records every local identifier mutated by `Expression::Assignment` inside `unsafe_non_null_locals`, preventing downstream non-null devirtualization assumptions from remaining active across reassignments.
+Assignment lowering in `emit_assignment` branches on target storage kind, local register, module static slot, external global static, instance field, or array element, so every store maintains exact VM register types and ARC reference counts. During emission pre-analysis, `populate_reassigned_locals_from_statements` records every local identifier mutated by `Expression::Assignment` inside `unsafe_non_null_locals`, preventing downstream non-null devirtualization assumptions from remaining active across reassignments.
 
 When assigning (`=`) to a local register `local_reg`, the emitter avoids creating an extra temporary register if the target is a non-reference, non-conversion scalar and `is_direct_eval_safe(value)` holds, evaluating `value` straight into `local_reg`. When the target is floating-point and `value` is an integer, `OpCode::ConvIToF` promotes the evaluated source into a temporary float register before storing. For reference-typed locals (`is_reference_type()` or registered in `function.reference_registers`), ARC lifetime discipline requires two ordered barriers: if `value` is a borrowed reference (`is_borrowed_reference`, such as another local variable, field access, or array element), the emitter emits `OpCode::IncRef` on `r_val` **before** emitting `OpCode::DecRef` on `local_reg` so self-assignment (`item = item`) never prematurely drops the reference count to zero and triggers premature destruction. When the assignment appears inside an expression context expecting a value (`dst = Some(dst_reg)`), the emitter copies `local_reg` into `dst_reg` via `OpCode::Mov`.
 
@@ -146,18 +146,18 @@ Each counter-example isolates a distinct guard: `E0210` protects `const` binding
 ## References
 
 ### Uses / Redirects To
-- [Expressions Index](README.md) — Lists all 21 expression forms and clarifies assignment precedence relative to ternary and binary expressions.
-- [Ternary Conditional Expression](ternary.md) — Precedes assignment in the precedence hierarchy and permits nested assignment inside its `then` branch.
-- [Instance Member Access (`.`)](member_access.md) — Defines mutable instance field l-value targets and `.` access validation.
-- [Static Scope Resolution (`::`)](scope_resolution.md) — Defines mutable static field l-value targets accessed via `Owner::field`.
-- [Array & String Indexing (`arr[idx]`)](array_access.md) — Defines mutable `ArrayAccess` l-value targets and runtime bounds/covariance checks (`R0004`, `R0027`).
-- [`const` Modifier](../modifiers/const.md) — Specifies immutability rules enforced via `E0210`.
-- [Static Type System](../types.md) — Defines `Type::is_assignable_to`, widening conversions, and contextual literal compatibility.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Implements `E0210`, `E0253`, `E0272`, and assignment compatibility validation.
-- [ARC Insertion](../../compilation/pipeline/emitter/arc_insertion.md) — Governs `IncRef`/`DecRef` ordering on local and field reference overwrites.
-- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md) — Documents `R0003` (`DivideByZero`), `R0004` (`IndexOutOfBounds`), and `R0027` (`ArrayStoreMismatch`).
+- [Expressions Index](README.md): Lists all 21 expression forms and clarifies assignment precedence relative to ternary and binary expressions.
+- [Ternary Conditional Expression](ternary.md): Precedes assignment in the precedence hierarchy and permits nested assignment inside its `then` branch.
+- [Instance Member Access (`.`)](member_access.md): Defines mutable instance field l-value targets and `.` access validation.
+- [Static Scope Resolution (`::`)](scope_resolution.md): Defines mutable static field l-value targets accessed via `Owner::field`.
+- [Array & String Indexing (`arr[idx]`)](array_access.md) - Defines mutable `ArrayAccess` l-value targets and runtime bounds/covariance checks (`R0004`, `R0027`).
+- [`const` Modifier](../modifiers/const.md): Specifies immutability rules enforced via `E0210`.
+- [Static Type System](../types.md): Defines `Type::is_assignable_to`, widening conversions, and contextual literal compatibility.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Implements `E0210`, `E0253`, `E0272`, and assignment compatibility validation.
+- [ARC Insertion](../../compilation/pipeline/emitter/arc_insertion.md): Governs `IncRef`/`DecRef` ordering on local and field reference overwrites.
+- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md): Documents `R0003` (`DivideByZero`), `R0004` (`IndexOutOfBounds`), and `R0027` (`ArrayStoreMismatch`).
 
 ### Used By / Referenced From
-- [Expressions Index](README.md) — Indexes assignment expressions among value-producing expressions.
-- [Expression Statement](../statements/expression_statement.md) — Executes standalone assignment statements via `emit_discarded_expression`.
-- [For Loop](../statements/control_flow/for.md) — Uses assignment expressions commonly in loop update clauses (`index += 1`).
+- [Expressions Index](README.md): Indexes assignment expressions among value-producing expressions.
+- [Expression Statement](../statements/expression_statement.md): Executes standalone assignment statements via `emit_discarded_expression`.
+- [For Loop](../statements/control_flow/for.md): Uses assignment expressions commonly in loop update clauses (`index += 1`).

@@ -12,7 +12,7 @@
 
 Constructor declarations define deterministic initialization routines executed immediately after a class instance is allocated on the `VirtualHeap` via [Instantiation Expression](../../expressions/instantiation.md) (`new ClassName(args)`). Modeled by `ConstructorDeclaration` in `declarations.rs`, a constructor carries no explicit return type, shares the exact unqualified identifier of its enclosing class, and optionally chains arguments to a direct superclass constructor through `: super(args)` before executing its own initialization block.
 
-Solix enforces constructor-specific structural constraints so every object reaches a consistent initial state before any user reference escapes. Separating constructors syntactically from ordinary methods—by forbidding any return type annotation (`E0134`) and enforcing class-name identity (`E0133`)—prevents accidental method/constructor ambiguity, while constructor chaining (`: super(...)`) guarantees that base-class invariants and inherited fields are initialized prior to subclass body statements. When a class omits explicit constructors altogether, the emitter synthesizes a zero-argument default constructor (`@ctor`) that automatically invokes the superclass's zero-argument constructor (if any) and evaluates non-static field initializers in declaration order.
+Solix enforces constructor-specific structural constraints so every object reaches a consistent initial state before any user reference escapes. Separating constructors syntactically from ordinary methods, by forbidding any return type annotation (`E0134`) and enforcing class-name identity (`E0133`), prevents accidental method/constructor ambiguity, while constructor chaining (`: super(...)`) guarantees that base-class invariants and inherited fields are initialized prior to subclass body statements. When a class omits explicit constructors altogether, the emitter synthesizes a zero-argument default constructor (`@ctor`) that automatically invokes the superclass's zero-argument constructor (if any) and evaluates non-static field initializers in declaration order.
 
 > [!NOTE]
 > Constructors may be overloaded by parameter arity and parameter types within the same class, and also support trailing default expressions and variadic parameter packs normalized during [Call Normalization](../../../compilation/pipeline/binder/call_normalization.md).
@@ -129,17 +129,17 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Declarations Index](README.md) — Lists constructors among Solix's class-member declaration forms.
-- [Static Type System](../../types.md) — Specifies parameter type annotations and subtype assignability during overload selection.
-- [Class Declaration](class.md) — Defines the enclosing class layout, inheritance hierarchy, and instance field storage initialized by constructors.
-- [Instantiation Expression](../../expressions/instantiation.md) — Specifies `new ClassName(args)` heap allocation and `@ctor` invocation.
-- [Super Expression](../../expressions/super.md) — Specifies `super` receiver and constructor-chaining rules (`E0218`, `E0228`, `E0242`).
-- [Call Normalization](../../../compilation/pipeline/binder/call_normalization.md) — Details default parameter expansion and variadic pack bundling on constructor calls.
-- [Virtual Heap](../../../runtime/memory/virtual_heap.md) — Details `AllocObject` / `FLAG_POD` allocation before `@ctor` execution.
-- [Exception Unwinding](../../../runtime/memory/unwinding.md) — Explains deterministic frame and reference cleanup when construction throws.
+- [Declarations Index](README.md): Lists constructors among Solix's class-member declaration forms.
+- [Static Type System](../../types.md): Specifies parameter type annotations and subtype assignability during overload selection.
+- [Class Declaration](class.md): Defines the enclosing class layout, inheritance hierarchy, and instance field storage initialized by constructors.
+- [Instantiation Expression](../../expressions/instantiation.md): Specifies `new ClassName(args)` heap allocation and `@ctor` invocation.
+- [Super Expression](../../expressions/super.md): Specifies `super` receiver and constructor-chaining rules (`E0218`, `E0228`, `E0242`).
+- [Call Normalization](../../../compilation/pipeline/binder/call_normalization.md): Details default parameter expansion and variadic pack bundling on constructor calls.
+- [Virtual Heap](../../../runtime/memory/virtual_heap.md): Details `AllocObject` / `FLAG_POD` allocation before `@ctor` execution.
+- [Exception Unwinding](../../../runtime/memory/unwinding.md): Explains deterministic frame and reference cleanup when construction throws.
 
 ### Used By / Referenced From
-- [Declarations Index](README.md) — Indexes constructor declarations within the language declaration taxonomy.
-- [Statements Index](../README.md) — Places declarations in Solix's top-level statement hierarchy.
-- [Class Declaration](class.md) — Embeds `ConstructorDeclaration` nodes inside `ClassMember::Constructor` and synthesizes default constructors when absent.
-- [Instantiation Expression](../../expressions/instantiation.md) — Relies on `@ctor` resolution and parameter checking for `new` expressions.
+- [Declarations Index](README.md): Indexes constructor declarations within the language declaration taxonomy.
+- [Statements Index](../README.md): Places declarations in Solix's top-level statement hierarchy.
+- [Class Declaration](class.md): Embeds `ConstructorDeclaration` nodes inside `ClassMember::Constructor` and synthesizes default constructors when absent.
+- [Instantiation Expression](../../expressions/instantiation.md): Relies on `@ctor` resolution and parameter checking for `new` expressions.

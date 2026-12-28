@@ -82,7 +82,7 @@ See the [Type Alias Spec](../spec/language/statements/declarations/alias.md) for
 
 Widening conversions (for example `int32` to `int64`) are implicit and lossless. Implicit narrowing conversions between numeric types that may lose range, sign, or precision are allowed but emit compiler warning **`W0503`** (`implicit_narrowing_conversion`).
 
-Use an explicit cast — either `cast(value, TargetType)` or `(TargetType)value` — when intentionally converting. Note that explicit narrowing casts emit `W0204` (`narrowing_conversion`) to keep precision loss visible (and redundant casts emit `W0207`):
+Use an explicit cast - either `cast(value, TargetType)` or `(TargetType)value` - when intentionally converting. Note that explicit narrowing casts emit `W0204` (`narrowing_conversion`) to keep precision loss visible (and redundant casts emit `W0207`):
 
 ```solix
 float64 measured = 12.75;

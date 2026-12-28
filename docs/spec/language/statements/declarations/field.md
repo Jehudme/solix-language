@@ -30,7 +30,7 @@ global_modifiers ::= { "static" | "const" | "extern" } ;
 qualified_ident  ::= ident { "::" ident } ;
 ```
 
-Inside a class body, `parse_class_member` in `parser.rs` collects leading modifiers via `parse_modifiers()`, parses `type_annotation` and the field identifier (`name_span`), and—whenever no `(`, `<`, or `{` follows the identifier—commits to parsing a field declaration. It calls `validate_modifiers` with the eight permitted field modifiers (`public`, `protected`, `private`, `internal`, `static`, `const`, `weak`, `extern`), checking for duplicate modifiers (`E0172`) and conflicting visibility qualifiers (`E0173`). It then parses an optional `= expression` initializer and requires a trailing `;` (`E0101` `ExpectedSemicolon` or `E0193` `MissingOperatorInExpression` if absent). Unlike local variable declarations, field declarations do not support comma-separated multi-declarator lists; each field requires its own type annotation and terminating semicolon.
+Inside a class body, `parse_class_member` in `parser.rs` collects leading modifiers via `parse_modifiers()`, parses `type_annotation` and the field identifier (`name_span`), and, whenever no `(`, `<`, or `{` follows the identifier, commits to parsing a field declaration. It calls `validate_modifiers` with the eight permitted field modifiers (`public`, `protected`, `private`, `internal`, `static`, `const`, `weak`, `extern`), checking for duplicate modifiers (`E0172`) and conflicting visibility qualifiers (`E0173`). It then parses an optional `= expression` initializer and requires a trailing `;` (`E0101` `ExpectedSemicolon` or `E0193` `MissingOperatorInExpression` if absent). Unlike local variable declarations, field declarations do not support comma-separated multi-declarator lists; each field requires its own type annotation and terminating semicolon.
 
 At compilation-unit top level, `parse_top_level_element` parses a `FieldDeclaration` when leading modifiers or a type annotation followed by a `::`-qualified name is not followed by `(` or `<`. Top-level global fields forbid access visibility modifiers (`public`, `protected`, `private`, `internal`), emitting `E0175` (`StandaloneFieldWithAccessModifier`) if any appears, and enforce `E0156` (`InvalidExternModifier`) if `extern` is combined with `native`, `inline`, or `abstract`. In both class and top-level contexts, if a field is marked `extern` or lies inside an `extern class` (`inside_extern_class`), providing an `= expression` initializer triggers `E0154` (`ExternWithInitializer`).
 
@@ -40,7 +40,7 @@ Fields are valid strictly inside a `class` body (`ClassMember::Field`) or at the
 
 Modifier compatibility is enforced across Pass 2 and Pass 3. Pass 2 rejects `virtual`, `override`, `abstract`, and `inline` on both class fields and top-level fields with `E0275` (`ModifierNotApplicableToDeclaration`), and rejects `native` with `E0278` (`NativeOnNonMethodOrFunction`); top-level fields additionally reject `weak` with `E0275`. A field's type cannot be `void` (`E0254` `VoidTypeNotAllowedHere`) and must resolve to a known type or an in-scope enclosing class generic parameter (`E0255` `UnknownTypeInDeclaration`). When `weak` is applied to a class field, Pass 2 checks `unwrapped_field_type.is_reference_type()` and emits `E0229` (`InvalidWeakModifier`) if the field has a primitive or enum type. For library targets, `validate_library_public_api_visibility` flags `public` or `const` top-level fields and `public`/`protected` class fields that expose types from `private` dependencies (`E0328` `PrivateDependencyTypeLeak`).
 
-Initializer expressions and mutability obey strict static validation in [Pass 3 Type Checking](../../../compilation/pipeline/binder/type_checking.md). Any field marked [`const`](../../modifiers/const.md) must have an initializer (`= expr`) whose right-hand side passes `is_constant_expression` (`E0287` `InvalidExpressionInConstantContext` if the initializer is missing or non-constant), and any attempt to reassign a `const` field emits `E0210` (`CannotAssignToConst`). Non-constant field initializers are evaluated with `field_type` as the expected target type—allowing compatible numeric literal coercions—and any type incompatibility emits `E0240` (`FieldInitializerTypeMismatch`). For `static` fields, `BinderPhase` builds a cross-field reference graph and emits `E0319` (`CyclicStaticFieldDependency`) if static field initializers depend on each other in a cycle.
+Initializer expressions and mutability obey strict static validation in [Pass 3 Type Checking](../../../compilation/pipeline/binder/type_checking.md). Any field marked [`const`](../../modifiers/const.md) must have an initializer (`= expr`) whose right-hand side passes `is_constant_expression` (`E0287` `InvalidExpressionInConstantContext` if the initializer is missing or non-constant), and any attempt to reassign a `const` field emits `E0210` (`CannotAssignToConst`). Non-constant field initializers are evaluated with `field_type` as the expected target type, allowing compatible numeric literal coercions, and any type incompatibility emits `E0240` (`FieldInitializerTypeMismatch`). For `static` fields, `BinderPhase` builds a cross-field reference graph and emits `E0319` (`CyclicStaticFieldDependency`) if static field initializers depend on each other in a cycle.
 
 > [!WARNING]
 > Solix enforces distinct member-access operators for `static` versus instance fields: reading or writing a `static` field through `.` (`instance.static_field`) emits `E0226` (`StaticAccessViaDot`), while accessing a non-`static`, non-`const` instance field through `::` (`ClassName::instance_field`) emits `E0227` (`InstanceAccessViaScopeResolution`). Accessing `private` or `protected` fields outside permitted scopes emits `E0208` (`PrivateAccessViolation`) or `E0209` (`ProtectedAccessViolation`).
@@ -126,19 +126,19 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Declarations Index](README.md) — Categorizes `field` as both a class member and a top-level global storage declaration.
-- [Static Type System](../../types.md) — Defines valid field type annotations and assignability rules.
-- [Modifiers Index](../../modifiers/README.md) — Details visibility, `static`, `const`, `weak`, and `extern` field qualifiers.
-- [Weak Modifier](../../modifiers/weak.md) — Specifies non-owning reference fields and generation-checked `null` behavior on deallocation.
-- [Class Declaration](class.md) — Specifies the enclosing object layout into which instance fields are packed.
-- [Constructor Declaration](constructor.md) — Explains how instance field initializers execute inside `@ctor` after `: super(...)`.
-- [Scope Resolution](../../expressions/scope_resolution.md) — Details `::` access for `static` class fields and module-qualified globals.
-- [Member Access](../../expressions/member_access.md) — Details `.` access for instance fields (`GetField` / `SetField`).
-- [Static Layout Emitter](../../../compilation/pipeline/emitter/static_layout.md) — Specifies static partition slot assignment and topological `@init` synthesis.
-- [Static Initialization](../../../runtime/loader/static_initialization.md) — Details runtime execution of `@init` before the program entry point.
+- [Declarations Index](README.md): Categorizes `field` as both a class member and a top-level global storage declaration.
+- [Static Type System](../../types.md): Defines valid field type annotations and assignability rules.
+- [Modifiers Index](../../modifiers/README.md): Details visibility, `static`, `const`, `weak`, and `extern` field qualifiers.
+- [Weak Modifier](../../modifiers/weak.md): Specifies non-owning reference fields and generation-checked `null` behavior on deallocation.
+- [Class Declaration](class.md): Specifies the enclosing object layout into which instance fields are packed.
+- [Constructor Declaration](constructor.md): Explains how instance field initializers execute inside `@ctor` after `: super(...)`.
+- [Scope Resolution](../../expressions/scope_resolution.md): Details `::` access for `static` class fields and module-qualified globals.
+- [Member Access](../../expressions/member_access.md): Details `.` access for instance fields (`GetField` / `SetField`).
+- [Static Layout Emitter](../../../compilation/pipeline/emitter/static_layout.md): Specifies static partition slot assignment and topological `@init` synthesis.
+- [Static Initialization](../../../runtime/loader/static_initialization.md): Details runtime execution of `@init` before the program entry point.
 
 ### Used By / Referenced From
-- [Declarations Index](README.md) — Indexes `field` as a primary state-storage declaration form.
-- [Statements Index](../README.md) — Organizes `field` within the declaration statement hierarchy.
-- [Class Declaration](class.md) — Incorporates class fields into `ClassLayout` byte offsets and reference tracing tables.
-- [Modifiers Index](../../modifiers/README.md) — References `field` as a target for visibility, storage, immutability, ARC, and linkage modifiers.
+- [Declarations Index](README.md): Indexes `field` as a primary state-storage declaration form.
+- [Statements Index](../README.md): Organizes `field` within the declaration statement hierarchy.
+- [Class Declaration](class.md): Incorporates class fields into `ClassLayout` byte offsets and reference tracing tables.
+- [Modifiers Index](../../modifiers/README.md): References `field` as a target for visibility, storage, immutability, ARC, and linkage modifiers.

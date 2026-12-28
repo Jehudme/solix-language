@@ -42,22 +42,22 @@ Across compilation, declarations drive symbol discovery, type checking, library 
 ## References
 
 ### Uses / Redirects To
-- [Package Declaration](package.md) — Specifies compilation-unit namespace declaration and root-package ownership enforcement (`E0326`).
-- [Import Declaration](import.md) — Specifies lexical symbol and wildcard imports, `as` aliasing, and visibility rules.
-- [Type Alias Declaration](alias.md) — Specifies concrete and generic type synonyms, cycle checks (`E0230`), and API export behavior.
-- [Class Declaration](class.md) — Specifies nominal ARC-managed reference classes, inheritance, and member layout.
-- [Interface Declaration](interface.md) — Specifies polymorphic interface contracts and multi-interface inheritance.
-- [Enum Declaration](enum.md) — Specifies nominal integer-backed enumeration types and variant access (`Enum::Variant`).
-- [Field Declaration](field.md) — Specifies top-level global and class static/instance field storage and `weak` references.
-- [Method & Function Declaration](method.md) — Specifies free functions, class/interface methods, dispatch modifiers, and default/variadic parameters.
-- [Local Variable Declaration](variable.md) — Specifies block-scoped `[const]` variable bindings and definite-assignment rules.
-- [Constructor Declaration](constructor.md) — Specifies object initialization, `: super(...)` chaining, and `@ctor` emission.
-- [Destructor Declaration](destructor.md) — Specifies deterministic ARC teardown (`~ClassName()`) and destructor safety restrictions.
-- [Operator Overload Declaration](operator.md) — Specifies class operator overloading (`@op_<token>`) and binary/unary signatures.
-- [Generic Type & Method Parameters](generic.md) — Specifies bounded and variadic generic parameters and monomorphization blueprints.
+- [Package Declaration](package.md): Specifies compilation-unit namespace declaration and root-package ownership enforcement (`E0326`).
+- [Import Declaration](import.md): Specifies lexical symbol and wildcard imports, `as` aliasing, and visibility rules.
+- [Type Alias Declaration](alias.md): Specifies concrete and generic type synonyms, cycle checks (`E0230`), and API export behavior.
+- [Class Declaration](class.md): Specifies nominal ARC-managed reference classes, inheritance, and member layout.
+- [Interface Declaration](interface.md): Specifies polymorphic interface contracts and multi-interface inheritance.
+- [Enum Declaration](enum.md): Specifies nominal integer-backed enumeration types and variant access (`Enum::Variant`).
+- [Field Declaration](field.md): Specifies top-level global and class static/instance field storage and `weak` references.
+- [Method & Function Declaration](method.md): Specifies free functions, class/interface methods, dispatch modifiers, and default/variadic parameters.
+- [Local Variable Declaration](variable.md): Specifies block-scoped `[const]` variable bindings and definite-assignment rules.
+- [Constructor Declaration](constructor.md): Specifies object initialization, `: super(...)` chaining, and `@ctor` emission.
+- [Destructor Declaration](destructor.md): Specifies deterministic ARC teardown (`~ClassName()`) and destructor safety restrictions.
+- [Operator Overload Declaration](operator.md): Specifies class operator overloading (`@op_<token>`) and binary/unary signatures.
+- [Generic Type & Method Parameters](generic.md): Specifies bounded and variadic generic parameters and monomorphization blueprints.
 
 ### Used By / Referenced From
-- [Statements Index](../README.md) — Organizes declarations as one of Solix's three core statement families.
-- [Modifiers Index](../../modifiers/README.md) — Maps the `14` visibility, storage, dispatch, and FFI modifiers onto the declarations listed here.
-- [Language Architecture](../../../../architecture/language.md) — References this index for the complete catalog of `14` Solix declaration constructs.
-- [Classes & OOP Guide](../../../../guide/08_classes_and_oop.md) — Directs readers to this index for normative declaration rules.
+- [Statements Index](../README.md): Organizes declarations as one of Solix's three core statement families.
+- [Modifiers Index](../../modifiers/README.md): Maps the `14` visibility, storage, dispatch, and FFI modifiers onto the declarations listed here.
+- [Language Architecture](../../../../architecture/language.md): References this index for the complete catalog of `14` Solix declaration constructs.
+- [Classes & OOP Guide](../../../../guide/08_classes_and_oop.md): Directs readers to this index for normative declaration rules.

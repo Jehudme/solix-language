@@ -12,7 +12,7 @@
 
 Every function, class, static variable, operator overload, constructor, destructor, and closure emitted into an `.slxb` binary requires a canonical, unambiguous symbol string. Implemented in [`crates/solix-common/src/bytecode/symbols.rs`](../../../../crates/solix-common/src/bytecode/symbols.rs), this schema standardizes `::`-delimited package qualification, `@`-prefixed compiler-synthesized member names, and `<pkg>#<sha256_16>::<Symbol>` content-addressed external relocation descriptors.
 
-Content-addressed symbol mangling prevents silent symbol collisions when a dependency graph links multiple packages—or multiple distinct builds of the same package name—whose internal or exported symbols would otherwise share identical `pkg::Symbol` paths. By embedding the first 16 lowercase hexadecimal characters of the target `.slxb` binary's SHA-256 digest directly into external relocation symbols, both the static linker and the runtime loader can distinguish symbols by exact binary content rather than package name alone.
+Content-addressed symbol mangling prevents silent symbol collisions when a dependency graph links multiple packages, or multiple distinct builds of the same package name, whose internal or exported symbols would otherwise share identical `pkg::Symbol` paths. By embedding the first 16 lowercase hexadecimal characters of the target `.slxb` binary's SHA-256 digest directly into external relocation symbols, both the static linker and the runtime loader can distinguish symbols by exact binary content rather than package name alone.
 
 > [!NOTE]
 > The 16-character hash prefix is derived from `BinaryProgram::sha256_prefix_16`, whose full SHA-256 computation and caching behavior are specified in [`.slxb` Bytecode Container Format](slxb_format.md).
@@ -51,10 +51,10 @@ When stripping an existing leading package prefix (`<pkg>::`, `<pkg>.`, or `<dot
 ## References
 
 ### Uses / Redirects To
-- [Outputs Index](README.md) — Parent category overview indexing all compiler output specifications.
-- [`.slxb` Bytecode Container Format (`SLXB` v1.1)](slxb_format.md) — Defines `BinaryProgram::sha256_prefix_16` and the Sections 2, 4, and 5 tables that store qualified and mangled symbols.
+- [Outputs Index](README.md): Parent category overview indexing all compiler output specifications.
+- [`.slxb` Bytecode Container Format (`SLXB` v1.1)](slxb_format.md): Defines `BinaryProgram::sha256_prefix_16` and the Sections 2, 4, and 5 tables that store qualified and mangled symbols.
 
 ### Used By / Referenced From
-- [Outputs Index](README.md) — Indexes this symbol schema alongside the `.slxb` binary container format.
-- [Runtime Binary Loader](../../runtime/loader/binary_loader.md) — Parses `<pkg>#<sha256_16>::` relocation descriptors and synthetic `@init`/`@ctor`/`@dtor` symbols when linking modules.
-- [External Symbol Mangler](../pipeline/emitter/external_mangler.md) — Applies `mangle_external_symbol` during bytecode emission for cross-package calls.
+- [Outputs Index](README.md): Indexes this symbol schema alongside the `.slxb` binary container format.
+- [Runtime Binary Loader](../../runtime/loader/binary_loader.md): Parses `<pkg>#<sha256_16>::` relocation descriptors and synthetic `@init`/`@ctor`/`@dtor` symbols when linking modules.
+- [External Symbol Mangler](../pipeline/emitter/external_mangler.md): Applies `mangle_external_symbol` during bytecode emission for cross-package calls.

@@ -12,7 +12,7 @@
 
 [`scripts/bench/solix_bench.py`](../../../../scripts/bench/solix_bench.py) is the standalone Python 3 benchmark harness and telemetry CLI for the Solix toolchain. It orchestrates correctness verification (`verify`), timed multi-engine benchmarking (`run`), and regression analysis (`compare`) across Linux, macOS, and Windows without requiring third-party Python packages beyond the standard library (using `psutil` opportunistically if installed). Every timed invocation executes in an isolated child process so heap state, JIT caches, and OS page tables start cleanly on each sample.
 
-To separate compilation overhead from VM execution throughput, the harness precompiles Solix workloads into `.slxb` bytecode via `solix compile --profile release` before timing `solix run`, unless `--no-precompile` is explicitly passed. Comparative native and bytecode engines—C (`gcc -O3 -lm`) and Lua 5.4 (`luac` bytecode)—are similarly compiled once into a temporary build cache (`solix_bench_build`) before timed runs begin, while CPython 3 and LuaJIT execute directly from source. For exact workload definitions and checksum invariants, see [Benchmark Workloads & Scenarios](workloads.md).
+To separate compilation overhead from VM execution throughput, the harness precompiles Solix workloads into `.slxb` bytecode via `solix compile --profile release` before timing `solix run`, unless `--no-precompile` is explicitly passed. Comparative native and bytecode engines, C (`gcc -O3 -lm`) and Lua 5.4 (`luac` bytecode), are similarly compiled once into a temporary build cache (`solix_bench_build`) before timed runs begin, while CPython 3 and LuaJIT execute directly from source. For exact workload definitions and checksum invariants, see [Benchmark Workloads & Scenarios](workloads.md).
 
 Because virtualized CI runners introduce scheduling jitter and noisy-neighbor contention, `BenchmarkRunner` supports Linux CPU core pinning via `taskset -c 0` (`--pin-cpu`), performs an unmeasured cold-start pass plus configurable warmup iterations before sampling, and summarizes timings using median wall-clock latency alongside minimum, maximum, standard deviation, and peak resident set size (RSS). Downstream baseline math and Markdown report schemas are specified in [Cross-Language & PR Baseline Reporting](comparison.md).
 
@@ -135,15 +135,15 @@ Compares two baselines (`--current` vs `--previous`) or two or more positional/`
 ## References
 
 ### Uses / Redirects To
-- [Performance Benchmarks Index](README.md) — Parent category overview summarizing the three benchmark specifications and CI workflow roles.
-- [Benchmark Workloads & Scenarios](workloads.md) — Catalogs the sixteen standardized workloads and their `RESULT:<value>` checksum contract.
-- [Cross-Language & PR Baseline Reporting](comparison.md) — Specifies `compare` regression math, baseline fallback resolution, and Markdown rendering.
-- [Telemetry Reporter (`--metrics` & `--time`)](../../toolchain/cli/telemetry.md) — Documents internal `solix` binary telemetry flags complementary to external harness timings.
+- [Performance Benchmarks Index](README.md): Parent category overview summarizing the three benchmark specifications and CI workflow roles.
+- [Benchmark Workloads & Scenarios](workloads.md): Catalogs the sixteen standardized workloads and their `RESULT:<value>` checksum contract.
+- [Cross-Language & PR Baseline Reporting](comparison.md): Specifies `compare` regression math, baseline fallback resolution, and Markdown rendering.
+- [Telemetry Reporter (`--metrics` & `--time`)](../../toolchain/cli/telemetry.md): Documents internal `solix` binary telemetry flags complementary to external harness timings.
 
 ### Used By / Referenced From
-- [Performance Benchmarks Index](README.md) — Indexes this harness specification as the core execution engine.
-- [CICD Architecture](../../../architecture/cicd.md) — References `solix_bench.py` subcommands and engine configuration in the CI/CD overview.
-- [Toolchain Architecture](../../../architecture/toolchain.md) — Links compiler/VM telemetry output to the CI benchmark harness.
-- [CI Workflow](../workflows/ci.md) — Invokes `solix_bench.py verify` in `test-matrix` and `solix_bench.py run` / `compare` in `pr-benchmark`.
-- [Dev Release Workflow](../workflows/dev_release.md) — Runs `solix_bench.py` to generate rolling `dev` benchmark reports.
-- [Production Release Workflow](../workflows/production_release.md) — Runs `solix_bench.py run --pin-cpu` and `compare --same-host --cross-language` in `benchmark-release`.
+- [Performance Benchmarks Index](README.md): Indexes this harness specification as the core execution engine.
+- [CICD Architecture](../../../architecture/cicd.md): References `solix_bench.py` subcommands and engine configuration in the CI/CD overview.
+- [Toolchain Architecture](../../../architecture/toolchain.md): Links compiler/VM telemetry output to the CI benchmark harness.
+- [CI Workflow](../workflows/ci.md): Invokes `solix_bench.py verify` in `test-matrix` and `solix_bench.py run` / `compare` in `pr-benchmark`.
+- [Dev Release Workflow](../workflows/dev_release.md): Runs `solix_bench.py` to generate rolling `dev` benchmark reports.
+- [Production Release Workflow](../workflows/production_release.md): Runs `solix_bench.py run --pin-cpu` and `compare --same-host --cross-language` in `benchmark-release`.

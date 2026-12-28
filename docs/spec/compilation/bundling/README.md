@@ -12,7 +12,7 @@
 
 The Project Bundling subsystem governs how Solix transforms a project directory containing `manifest.yaml`, `.slx` source trees, optional native Rust or C/C++ subprojects under `natives/`, and static assets under `resources/` into a self-contained, verifiable `.slxp` distribution archive. Rather than treating bytecode compilation and native library distribution as separate manual steps, the [Project Builder](project_builder.md) orchestrates a deterministic multi-phase pipeline that isolates build caches under `build/.cache/`, rebuilds staging trees from scratch on every invocation, and binds compiled bytecode together with platform-indexed native shared libraries and cryptographic integrity metadata.
 
-Because Solix applications frequently pair portable VM bytecode with platform-specific FFI bindings, the bundling layer separates portable compilation from target-specific native compilation. [Native Builders](native_builders.md) auto-detects `Cargo.toml` and `CMakeLists.txt` subprojects, enforces shared-library emission conventions, and routes compilation through the [Cross-Compilation & Container Matrix](cross_compilation.md) using Docker `cross`, `dockcross`, and OSXCross containers—or composable Zig and `cargo-xwin` toolchains in the Python build engine. Static assets follow a parallel path through [Packaged Resources & `res://` URI Model](resource_staging.md), which stages `resources/` into the archive and enforces Zip-Slip path sanitization during extraction.
+Because Solix applications frequently pair portable VM bytecode with platform-specific FFI bindings, the bundling layer separates portable compilation from target-specific native compilation. [Native Builders](native_builders.md) auto-detects `Cargo.toml` and `CMakeLists.txt` subprojects, enforces shared-library emission conventions, and routes compilation through the [Cross-Compilation & Container Matrix](cross_compilation.md) using Docker `cross`, `dockcross`, and OSXCross containers, or composable Zig and `cargo-xwin` toolchains in the Python build engine. Static assets follow a parallel path through [Packaged Resources & `res://` URI Model](resource_staging.md), which stages `resources/` into the archive and enforces Zip-Slip path sanitization during extraction.
 
 > [!NOTE]
 > For CLI flag ergonomics, positional arguments, and package-store installation triggers (`--install`, `--check-env`, `--platform`, `--target`), consult the [Toolchain Build Command](../../toolchain/commands/build.md). For the underlying project manifest schema consumed by the builder, see the [Manifest Schema](../project_config/manifest_schema.md).
@@ -32,15 +32,15 @@ Once native compilation, resource staging, and Solix bytecode emission finish, t
 ## References
 
 ### Uses / Redirects To
-- [Project Builder (`solix build` Phase 0–6 Orchestrator)](project_builder.md) — Specifies the end-to-end declarative build lifecycle, hook environment variables, dependency native staging, and cache isolation under `build/.cache/`.
-- [`.slxp` Package Container Format](slxp_container.md) — Defines the deterministic ZIP structure, pruned `manifest.yaml` serialization, SHA-256 verification, and sidecar cache extraction rules.
-- [Native Cargo (`solix-ffi`) & CMake (`solix::ffi`) Auto-Detection](native_builders.md) — Documents how native subprojects under `natives/` are discovered, compiled with local FFI source patching, and staged into `bin/<triple>/`.
-- [Packaged Resources & `res://` URI Model](resource_staging.md) — Details how `resources/` trees are filtered, validated against Zip-Slip traversal, and resolved at runtime via `SOLIX_RESOURCE_ROOT` and `res://`.
-- [Cross-Compilation & Container Matrix](cross_compilation.md) — Explains platform token expansion, Docker `cross`/`dockcross` container mapping, OSXCross Darwin image provisioning, and Zig CMake toolchains.
-- [Manifest Schema](../project_config/manifest_schema.md) — Defines the `manifest.yaml` configuration, profile, dependency, and native target fields consumed by the bundling pipeline.
+- [Project Builder (`solix build` Phase 0–6 Orchestrator)](project_builder.md): Specifies the end-to-end declarative build lifecycle, hook environment variables, dependency native staging, and cache isolation under `build/.cache/`.
+- [`.slxp` Package Container Format](slxp_container.md): Defines the deterministic ZIP structure, pruned `manifest.yaml` serialization, SHA-256 verification, and sidecar cache extraction rules.
+- [Native Cargo (`solix-ffi`) & CMake (`solix::ffi`) Auto-Detection](native_builders.md): Documents how native subprojects under `natives/` are discovered, compiled with local FFI source patching, and staged into `bin/<triple>/`.
+- [Packaged Resources & `res://` URI Model](resource_staging.md): Details how `resources/` trees are filtered, validated against Zip-Slip traversal, and resolved at runtime via `SOLIX_RESOURCE_ROOT` and `res://`.
+- [Cross-Compilation & Container Matrix](cross_compilation.md): Explains platform token expansion, Docker `cross`/`dockcross` container mapping, OSXCross Darwin image provisioning, and Zig CMake toolchains.
+- [Manifest Schema](../project_config/manifest_schema.md): Defines the `manifest.yaml` configuration, profile, dependency, and native target fields consumed by the bundling pipeline.
 
 ### Used By / Referenced From
-- [Compilation Index](../README.md) — Routes compilation readers to the bundling subsystem for packaging, native builds, and cross-compilation contracts.
-- [Toolchain Build Command](../../toolchain/commands/build.md) — Delegates CLI build execution semantics, container orchestration, and `.slxp` packaging details to this subsystem.
-- [Native Rust Guide](../../../guide/17_native_rust.md) — Provides a developer-facing walkthrough of Cargo native plugins built by this subsystem.
-- [Native C Guide](../../../guide/18_native_c.md) — Provides a developer-facing walkthrough of CMake native plugins built by this subsystem.
+- [Compilation Index](../README.md): Routes compilation readers to the bundling subsystem for packaging, native builds, and cross-compilation contracts.
+- [Toolchain Build Command](../../toolchain/commands/build.md): Delegates CLI build execution semantics, container orchestration, and `.slxp` packaging details to this subsystem.
+- [Native Rust Guide](../../../guide/17_native_rust.md): Provides a developer-facing walkthrough of Cargo native plugins built by this subsystem.
+- [Native C Guide](../../../guide/18_native_c.md): Provides a developer-facing walkthrough of CMake native plugins built by this subsystem.

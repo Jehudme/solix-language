@@ -43,10 +43,10 @@ Running `solix update` (or `solix update <package>`) re-resolves constraints and
 ## References
 
 ### Uses / Redirects To
-- [Store & Registry SHA-256 Utilities](sha256_utils.md) — FIPS 180-4 digest computation.
-- [GitHub Package Resolution](github_resolution.md) — Remote release resolution pinned in `solix.lock`.
-- [`solix update` Command](../commands/update.md) — Command that refreshes `solix.lock`.
+- [Store & Registry SHA-256 Utilities](sha256_utils.md): FIPS 180-4 digest computation.
+- [GitHub Package Resolution](github_resolution.md): Remote release resolution pinned in `solix.lock`.
+- [`solix update` Command](../commands/update.md): Command that refreshes `solix.lock`.
 
 ### Used By / Referenced From
-- [Local Package Store Index](README.md) — Indexes `solix.lock` alongside store layout and registry specs.
-- [Toolchain Architecture](../../../architecture/toolchain.md) — Overview of lockfile pinning and verification.
+- [Local Package Store Index](README.md): Indexes `solix.lock` alongside store layout and registry specs.
+- [Toolchain Architecture](../../../architecture/toolchain.md): Overview of lockfile pinning and verification.

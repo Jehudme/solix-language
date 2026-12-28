@@ -369,6 +369,9 @@ pub struct ProfileConfig {
     /// Override whether unreachable declarations are pruned prior to emission when an entrypoint exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strip_dead_code: Option<bool>,
+    /// Override whether package documentation (`docs/`) is bundled into the `.slxp` archive (default `false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs: Option<bool>,
     /// Optimization level: 0..=3 (defaults to 0 when omitted).
     #[serde(default, alias = "opt_level", skip_serializing_if = "Option::is_none")]
     pub optimization_level: Option<u8>,
@@ -455,6 +458,8 @@ pub struct ResolvedProfile {
     pub embed_ast: bool,
     /// Whether unreachable declarations are stripped prior to bytecode emission.
     pub strip_dead_code: bool,
+    /// Whether package documentation (`docs/`) is bundled into the `.slxp` archive (default `false`).
+    pub docs: bool,
     /// Optimization level: 0..=3.
     pub opt_level: u8,
     /// Inlining threshold statement limit.
@@ -546,6 +551,7 @@ impl ResolvedProfile {
             kind: crate::bytecode::TargetKind::Executable,
             embed_ast: false,
             strip_dead_code: true,
+            docs: false,
             opt_level: 3,
             inline_threshold: 16,
             debug_symbols: false,
@@ -582,6 +588,7 @@ impl ResolvedProfile {
             kind: crate::bytecode::TargetKind::Executable,
             embed_ast: false,
             strip_dead_code: false,
+            docs: false,
             opt_level: 0,
             inline_threshold: 0,
             debug_symbols: true,
@@ -1344,6 +1351,9 @@ impl ProjectManifest {
             }
             if let Some(strip_dead_code) = user_config.strip_dead_code {
                 resolved.strip_dead_code = strip_dead_code;
+            }
+            if let Some(docs) = user_config.docs {
+                resolved.docs = docs;
             }
             if let Some(inline_threshold) = user_config.inline_threshold {
                 resolved.inline_threshold = inline_threshold;

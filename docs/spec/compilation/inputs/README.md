@@ -32,12 +32,12 @@ Before any compilation phase executes, user-supplied settings in [Compilation Op
 ## References
 
 ### Uses / Redirects To
-- [Compilation Options (`CompilationOptions`)](compilation_options.md) — Defines `CompilationOptions`, `BuildProfile`, `LinkMode`, and profile-driven optimization defaults consumed by `CompilationContext::new`.
-- [Source File Mapping & Diagnostics Origin](source_mapping.md) — Specifies deterministic `u16` `source_id` allocation, incremental invalidation, dependency graphs, and external `ProgramAst` span remapping.
-- [Source Spans & Lexical Token Streams](spans_and_tokens.md) — Defines `Span { id, start, end }`, `Token { kind, span }`, and the `TokenKind` terminal taxonomy shared across lexing, parsing, binding, and diagnostics.
-- [Pluggable Compilation Phases (`CompilationPhase`)](phase_plugins.md) — Documents the `CompilationPhase` trait, `PhaseDecision` flow control, the `extensions` `TypeId` blackboard, and `E9001` custom diagnostics.
-- [Compiler Phase Telemetry (`CompilerTelemetry`)](telemetry.md) — Details `PhaseMetric` and `CompilerTelemetry` instrumentation recorded by `CompilationPipeline::execute`.
+- [Compilation Options (`CompilationOptions`)](compilation_options.md): Defines `CompilationOptions`, `BuildProfile`, `LinkMode`, and profile-driven optimization defaults consumed by `CompilationContext::new`.
+- [Source File Mapping & Diagnostics Origin](source_mapping.md): Specifies deterministic `u16` `source_id` allocation, incremental invalidation, dependency graphs, and external `ProgramAst` span remapping.
+- [Source Spans & Lexical Token Streams](spans_and_tokens.md): Defines `Span { id, start, end }`, `Token { kind, span }`, and the `TokenKind` terminal taxonomy shared across lexing, parsing, binding, and diagnostics.
+- [Pluggable Compilation Phases (`CompilationPhase`)](phase_plugins.md): Documents the `CompilationPhase` trait, `PhaseDecision` flow control, the `extensions` `TypeId` blackboard, and `E9001` custom diagnostics.
+- [Compiler Phase Telemetry (`CompilerTelemetry`)](telemetry.md): Details `PhaseMetric` and `CompilerTelemetry` instrumentation recorded by `CompilationPipeline::execute`.
 
 ### Used By / Referenced From
-- [Compilation Index](../README.md) — Parent compilation architecture index routing to inputs, pipeline stages, bundling, outputs, and diagnostics.
-- [Pipeline Index](../pipeline/README.md) — Sequential compilation phases that read `CompilationOptions` and mutate `CompilationContext` state.
+- [Compilation Index](../README.md): Parent compilation architecture index routing to inputs, pipeline stages, bundling, outputs, and diagnostics.
+- [Pipeline Index](../pipeline/README.md): Sequential compilation phases that read `CompilationOptions` and mutate `CompilationContext` state.

@@ -10,7 +10,7 @@
 
 ## Summary
 
-The `return` statement immediately terminates execution of the innermost enclosing callable—method, free function, constructor, destructor, operator overload, or lambda body—and transfers control back to its caller, optionally passing an evaluated return value. Represented in the AST by `ReturnStatement` inside `Statement::Return`, it serves both as the primary value-yielding mechanism for non-`void` callables and as an early-exit control transfer in `void` functions and constructors.
+The `return` statement immediately terminates execution of the innermost enclosing callable, method, free function, constructor, destructor, operator overload, or lambda body, and transfers control back to its caller, optionally passing an evaluated return value. Represented in the AST by `ReturnStatement` inside `Statement::Return`, it serves both as the primary value-yielding mechanism for non-`void` callables and as an early-exit control transfer in `void` functions and constructors.
 
 Solix enforces strict static return contracts alongside deterministic cleanup. Non-`void` concrete methods must satisfy `block_definitely_returns` across every reachable execution path (`E0212` `MissingReturn`), returned expressions must match or implicitly convert to the declared return type (`E0213` `ReturnTypeMismatch`), destructors (`~ClassName()`) forbid returning any value (`E0211` `ReturnOutsideFunction`), and `return` statements outside callable bodies are rejected in both parsing (`E0124`) and Pass 3 (`E0211`).
 
@@ -50,7 +50,7 @@ Two distinct ARC paths follow based on whether `finally` handlers are active:
 - **Enclosing `finally` blocks active (`!self.finally_stack.is_empty() && aliases_local`):** The emitter allocates a dedicated temporary `saved_reg`, copies `evaluated_return_register` via `OpCode::Mov`, and emits `OpCode::IncRef` on `saved_reg` whenever the value is a reference, generic, or unresolved type. Because `finally` runs before frame cleanup, snapshotting into `saved_reg` ensures mutations like `local_obj = null;` inside `finally` cannot overwrite or deallocate the returned value.
 - **Borrowed reference without `finally` snapshot:** When `!is_returning_owned_local`, the returned expression is a reference/generic/unresolved type, and `self.is_borrowed_reference(return_value_expression)` is `true` (for example, returning a field `this.cached_item`, an array element `items[0]`, or a non-local identifier), the emitter emits `OpCode::IncRef` on `evaluated_return_register` so the caller receives an independent owned strong reference. By contrast, returning a freshly constructed object (`return new Item();`) or owned local (`return local_item;`) transfers the existing +1 reference directly to the caller without an extra `IncRef`/`DecRef` pair.
 
-After preparing the return register, `emit_return_statement` calls `emit_active_finally_blocks_up_to(0)` to inline all active enclosing `finally` blocks in innermost-to-outermost order, calls `emit_return_arc_cleanup(Some(active_return_register))`—which iterates over `allocator.all_allocated_registers()` and emits `OpCode::DecRef` for every reference register **except** `active_return_register`—and emits `Instruction::format_a(OpCode::ReturnValue, 0, active_return_register, 0, 0)`. When `return_stmt.value` is `None`, it simply runs `emit_active_finally_blocks_up_to(0)`, `emit_return_arc_cleanup(None)` (dropping every active local and parameter reference register), and `OpCode::Return`.
+After preparing the return register, `emit_return_statement` calls `emit_active_finally_blocks_up_to(0)` to inline all active enclosing `finally` blocks in innermost-to-outermost order, calls `emit_return_arc_cleanup(Some(active_return_register))`, which iterates over `allocator.all_allocated_registers()` and emits `OpCode::DecRef` for every reference register **except** `active_return_register`, and emits `Instruction::format_a(OpCode::ReturnValue, 0, active_return_register, 0, 0)`. When `return_stmt.value` is `None`, it simply runs `emit_active_finally_blocks_up_to(0)`, `emit_return_arc_cleanup(None)` (dropping every active local and parameter reference register), and `OpCode::Return`.
 
 At load time, `context.rs` checks `can_fall_through` and appends a sentinel `OpCode::Return` at the end of functions whose execution could reach `instructions.len()`. At runtime in `vm/fast.rs`, `OpCode::Return` writes `Value::Null` and `OpCode::ReturnValue` writes `prev_reg_base[src_idx]` into `caller_reg_base[frame.caller_dst]` (or into `self.last_return_value` when popping the entry frame, where `VirtualMachine::execute()` maps `Value::I32(code)` / `Value::I64(code)` / `Value::Null` to the final process exit code). Note that the bytecode verifier (`verifier.rs`) checks `ReturnValue`'s destination register index bounds, and eligible leaf functions without ARC references may execute tail calls via `OpCode::TailCallDirect`.
 
@@ -135,16 +135,16 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Method Declaration](../declarations/method.md) — Defines declared return types and concrete vs `abstract`/`native`/`extern` return contracts.
-- [Destructor Declaration](../declarations/destructor.md) — Specifies `~ClassName()` restrictions permitting bare `return;` while forbidding value returns (`E0211`).
-- [Finally Clause](finally.md) — Details `finally` execution order and local return-value snapshotting prior to cleanup.
-- [Lambda Expression](../../expressions/lambda.md) — Explains `return` type checking and inference inside block-bodied lambdas.
-- [Call Frames](../../../runtime/execution/call_frames.md) — Specifies `CallFrame` register windows, `caller_dst` return handoff, and frame popping.
-- [ARC Insertion](../../../compilation/pipeline/emitter/arc_insertion.md) — Explains `emit_return_arc_cleanup`, `is_borrowed_reference`, and `IncRef`/`DecRef` balance on return.
-- [Parser Errors](../../../compilation/diagnostics/parser_errors.md) — Catalogs `E0124` (`ReturnOutsideFunction`) and semicolon diagnostics.
-- [Binder Errors](../../../compilation/diagnostics/binder_errors.md) — Catalogs `E0211`, `E0212` (`MissingReturn`), and `E0213` (`ReturnTypeMismatch`).
+- [Method Declaration](../declarations/method.md): Defines declared return types and concrete vs `abstract`/`native`/`extern` return contracts.
+- [Destructor Declaration](../declarations/destructor.md): Specifies `~ClassName()` restrictions permitting bare `return;` while forbidding value returns (`E0211`).
+- [Finally Clause](finally.md): Details `finally` execution order and local return-value snapshotting prior to cleanup.
+- [Lambda Expression](../../expressions/lambda.md): Explains `return` type checking and inference inside block-bodied lambdas.
+- [Call Frames](../../../runtime/execution/call_frames.md): Specifies `CallFrame` register windows, `caller_dst` return handoff, and frame popping.
+- [ARC Insertion](../../../compilation/pipeline/emitter/arc_insertion.md): Explains `emit_return_arc_cleanup`, `is_borrowed_reference`, and `IncRef`/`DecRef` balance on return.
+- [Parser Errors](../../../compilation/diagnostics/parser_errors.md): Catalogs `E0124` (`ReturnOutsideFunction`) and semicolon diagnostics.
+- [Binder Errors](../../../compilation/diagnostics/binder_errors.md): Catalogs `E0211`, `E0212` (`MissingReturn`), and `E0213` (`ReturnTypeMismatch`).
 
 ### Used By / Referenced From
-- [Control Flow Index](README.md) — Indexes `ReturnStatement` as Solix's callable termination and value-return statement.
-- [Else Branch Clause](else.md) — Relies on `statement_definitely_returns` across `if`/`else` paths to satisfy `E0212`.
-- [Bytecode Verifier](../../../runtime/loader/bytecode_verifier.md) — Validates `OpCode::Return` and `OpCode::ReturnValue` register operands at load time.
+- [Control Flow Index](README.md): Indexes `ReturnStatement` as Solix's callable termination and value-return statement.
+- [Else Branch Clause](else.md): Relies on `statement_definitely_returns` across `if`/`else` paths to satisfy `E0212`.
+- [Bytecode Verifier](../../../runtime/loader/bytecode_verifier.md): Validates `OpCode::Return` and `OpCode::ReturnValue` register operands at load time.

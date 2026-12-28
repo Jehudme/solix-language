@@ -114,7 +114,7 @@ public abstract class PublicEndpoint extends Attribute {}
 
 Flags come from `profiles.<name>.flags` in `manifest.yaml`, repeatable `-D` / `--flag <NAME>` CLI options, and the automatic `__<PROFILE>_PROFILE` flag (such as `__DEBUG_PROFILE` or `__RELEASE_PROFILE`).
 
-Because stripped declarations disappear completely before binding (no silent `0`/`null` rewriting), provide a matching `enabled = false` stub for unconditionally called functions—or use a block-level `@Conditional("DEBUG") { ... }` inside a method:
+Because stripped declarations disappear completely before binding (no silent `0`/`null` rewriting), provide a matching `enabled = false` stub for unconditionally called functions, or use a block-level `@Conditional("DEBUG") { ... }` inside a method:
 
 ```solix
 @Conditional("DEBUG") {

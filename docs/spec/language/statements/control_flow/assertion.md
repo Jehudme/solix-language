@@ -17,7 +17,7 @@ Solix enforces strict static typing on both arguments to `assert` so invariant c
 > [!IMPORTANT]
 > At bytecode lowering, `assert` does **not** emit a special assert opcode: `emit_assert_statement` branches past a failure block with `OpCode::JumpIfTrue`, formats a `"AssertionError: ..."` string, and raises it via `OpCode::Throw`. Consequently, failed assertions execute enclosing `finally` blocks, can be caught by `AssertionError`, `Exception`, `RuntimeException`, or `string` handlers, and surface as `R0014` (`UserException`) when uncaught (distinct from the internal native builtin trap `R0018` `AssertionFailed` in [Runtime Builtins](../../../runtime/execution/builtins.md)).
 
-Because failed `assert` statements lower directly to `OpCode::Throw`, assertion failures participate seamlessly in Solix's deterministic Automatic Reference Counting (ARC) and stack-unwinding machinery ([Stack Unwinding](../../../runtime/memory/unwinding.md)). When `condition` evaluates `true`—the hot path—execution takes a single forward `JumpIfTrue` without allocating any failure string or touching the heap.
+Because failed `assert` statements lower directly to `OpCode::Throw`, assertion failures participate seamlessly in Solix's deterministic Automatic Reference Counting (ARC) and stack-unwinding machinery ([Stack Unwinding](../../../runtime/memory/unwinding.md)). When `condition` evaluates `true`, the hot path, execution takes a single forward `JumpIfTrue` without allocating any failure string or touching the heap.
 
 ## Syntax and Lexical Grammar
 
@@ -33,7 +33,7 @@ Unlike function-call expressions, `assert(...)` cannot be invoked as a value-pro
 
 `AssertStatement` is permitted only inside executable statement blocks and control-flow arms (methods, free functions, constructors, destructors, operator overloads, and block-bodied lambdas), rejecting file top-level (`E0195`), class-body (`E0128`), and modifier-prefixed (`E0117`, `E0155`) contexts. The statement accepts zero modifiers.
 
-During Pass 3 (`visit_assert_statement`), `evaluate_expression_type(&node.condition)` evaluates `condition` first (evaluating any subexpressions strictly left to right). Unless `condition_type` is `Type::Error` (which suppresses cascading diagnostics), any type other than `Type::Primitive(PrimitiveKind::Bool)`—including `int32`, `float64`, `string`, or class references—emits `E0203` (`TypeMismatch`, expected `bool`). Next, if `node.message` is `Some(message_expr)`, `evaluate_expression_type(message_expr)` checks whether the message type is `"std::string"`, `"std.string"`, `"string"`, or `"solix.core.String"` ([String Primitive](../../primitives/string.md)); any other non-error type emits `E0317` (`AssertMessageNotString`).
+During Pass 3 (`visit_assert_statement`), `evaluate_expression_type(&node.condition)` evaluates `condition` first (evaluating any subexpressions strictly left to right). Unless `condition_type` is `Type::Error` (which suppresses cascading diagnostics), any type other than `Type::Primitive(PrimitiveKind::Bool)`, including `int32`, `float64`, `string`, or class references, emits `E0203` (`TypeMismatch`, expected `bool`). Next, if `node.message` is `Some(message_expr)`, `evaluate_expression_type(message_expr)` checks whether the message type is `"std::string"`, `"std.string"`, `"string"`, or `"solix.core.String"` ([String Primitive](../../primitives/string.md)); any other non-error type emits `E0317` (`AssertMessageNotString`).
 
 Notice that `statement_definitely_returns` returns `false` for `Statement::Assert` even when the condition is the literal `false`. Therefore, an `assert(false, "unreachable");` inside a non-void method branch does **not** satisfy `block_definitely_returns` for `E0212` (`MissingReturn`), nor does it mark sibling `if`/`else` local variable initializations as guaranteed; developers who need a compiler-recognized terminating exit in a non-void branch must follow or replace it with `throw` ([Throw Statement](throw.md)), `return` ([Return Statement](return.md)), or `exit` ([Exit Statement](exit.md)).
 
@@ -42,8 +42,8 @@ Notice that `statement_definitely_returns` returns `false` for `Statement::Asser
 In `emitter/control_flow.rs`, `emit_assert_statement` compiles `assert` with zero heap overhead on passing checks. First, it evaluates `assert_stmt.condition` into `condition_register`, emits `Instruction::format_c(OpCode::JumpIfTrue, 0, condition_register, 0)` (`jump_patch_pc`), and immediately frees `condition_register`. Next, inside the failure path (executed only when `condition` is `false`), it allocates `error_register` and constructs the thrown payload according to three cases:
 
 1. **No custom message:** Adds `"AssertionError: Assertion failed"` to the module constant pool and emits `OpCode::LoadConst` into `error_register`.
-2. **String-literal message (`assert(cond, "text");`):** Prepends `"AssertionError: "` at compile time (`format!("AssertionError: {literal_string}")`), interns the combined constant string directly in the constant pool, and emits a single `OpCode::LoadConst`—requiring zero runtime string concatenation.
-3. **Dynamic string expression (`assert(cond, build_msg());`):** Evaluates `message_expression` into `message_temp` only inside the failure branch (lazy evaluation—the message expression is never evaluated when `condition` is `true`!), loads `"AssertionError: "` into `prefix_register`, copies both into a 2-register argument window, invokes `OpCode::CallSymbol` on `__builtin_str_concat` to produce `error_register`, and frees the temporary window and registers.
+2. **String-literal message (`assert(cond, "text");`):** Prepends `"AssertionError: "` at compile time (`format!("AssertionError: {literal_string}")`), interns the combined constant string directly in the constant pool, and emits a single `OpCode::LoadConst`, requiring zero runtime string concatenation.
+3. **Dynamic string expression (`assert(cond, build_msg());`):** Evaluates `message_expression` into `message_temp` only inside the failure branch (lazy evaluation, the message expression is never evaluated when `condition` is `true`!), loads `"AssertionError: "` into `prefix_register`, copies both into a 2-register argument window, invokes `OpCode::CallSymbol` on `__builtin_str_concat` to produce `error_register`, and frees the temporary window and registers.
 
 After populating `error_register`, the emitter emits `Instruction::format_a(OpCode::Throw, 0, error_register, 0, 0)`, frees `error_register`, and backpatches `jump_patch_pc` (`OpCode::JumpIfTrue`) to `pass_pc` immediately after `Throw`.
 
@@ -111,16 +111,16 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Bool Primitive](../../primitives/bool.md) — Specifies the strict `bool` condition type enforced on `assert` (`E0203`).
-- [String Primitive](../../primitives/string.md) — Specifies the `string` / `solix.core.String` message contract enforced by `E0317`.
-- [Throw Statement](throw.md) — Documents `OpCode::Throw` exception unwinding, which `assert` lowers to upon failure.
-- [Try Statement](try.md) — Details guarded PC ranges capable of intercepting or cleaning up after failed assertions.
-- [Catch Clause](catch.md) — Explains runtime matching for `AssertionError`, `Exception`, `RuntimeException`, and `string` handlers.
-- [Binder Errors](../../../compilation/diagnostics/binder_errors.md) — Catalogs `E0203` (`TypeMismatch`), `E0212` (`MissingReturn`), and `E0317` (`AssertMessageNotString`).
-- [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md) — Documents `JumpIfTrue` bypass emission, constant formatting, and `__builtin_str_concat` calls.
-- [Runtime Traps](../../../runtime/errors/runtime_traps.md) — Distinguishes uncaught assertion `R0014` (`UserException`) from internal native builtin `R0018` (`AssertionFailed`).
+- [Bool Primitive](../../primitives/bool.md): Specifies the strict `bool` condition type enforced on `assert` (`E0203`).
+- [String Primitive](../../primitives/string.md): Specifies the `string` / `solix.core.String` message contract enforced by `E0317`.
+- [Throw Statement](throw.md): Documents `OpCode::Throw` exception unwinding, which `assert` lowers to upon failure.
+- [Try Statement](try.md): Details guarded PC ranges capable of intercepting or cleaning up after failed assertions.
+- [Catch Clause](catch.md): Explains runtime matching for `AssertionError`, `Exception`, `RuntimeException`, and `string` handlers.
+- [Binder Errors](../../../compilation/diagnostics/binder_errors.md): Catalogs `E0203` (`TypeMismatch`), `E0212` (`MissingReturn`), and `E0317` (`AssertMessageNotString`).
+- [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md): Documents `JumpIfTrue` bypass emission, constant formatting, and `__builtin_str_concat` calls.
+- [Runtime Traps](../../../runtime/errors/runtime_traps.md): Distinguishes uncaught assertion `R0014` (`UserException`) from internal native builtin `R0018` (`AssertionFailed`).
 
 ### Used By / Referenced From
-- [Control Flow Index](README.md) — Indexes `AssertStatement` among Solix's diagnostic and control-flow statements.
-- [String Primitive](../../primitives/string.md) — References `assert`'s `E0317` string message requirement.
-- [Stack Unwinding](../../../runtime/memory/unwinding.md) — Unwinds stack frames and drops ARC references when an assertion fails via `OpCode::Throw`.
+- [Control Flow Index](README.md): Indexes `AssertStatement` among Solix's diagnostic and control-flow statements.
+- [String Primitive](../../primitives/string.md): References `assert`'s `E0317` string message requirement.
+- [Stack Unwinding](../../../runtime/memory/unwinding.md): Unwinds stack frames and drops ARC references when an assertion fails via `OpCode::Throw`.

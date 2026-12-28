@@ -156,6 +156,8 @@ pub fn execute_compile(args: CompileArgs) -> Result<()> {
         no_embed_ast: args.no_embed_ast,
         strip_dead_code: args.strip_dead_code,
         no_strip_dead_code: args.no_strip_dead_code,
+        docs: args.docs,
+        no_docs: args.no_docs,
         disasm: args.disasm,
         log_level: args.log_level,
         log_file: args.log_file,
@@ -413,10 +415,21 @@ pub(crate) fn execute_compile_source_with_resolved(
             && matches!(profile, solix_compilation::BuildProfile::Release)
     };
 
+    let effective_docs = if args.docs {
+        true
+    } else if args.no_docs {
+        false
+    } else if let Some(resolved) = effective_resolved_profile {
+        resolved.docs
+    } else {
+        false
+    };
+
     options = options
         .with_target_kind(effective_target_kind)
         .with_emit_export_metadata(effective_embed_ast)
-        .with_strip_dead_code(effective_strip_dead_code);
+        .with_strip_dead_code(effective_strip_dead_code)
+        .with_docs(effective_docs);
 
     if let Some(jit_str) = args.jit.as_deref() {
         let parsed_jit = solix_common::JitMode::parse_str(jit_str).ok_or_else(|| {
@@ -1068,6 +1081,8 @@ fn execute_compile_package_to_output_with_overrides(
             no_embed_ast: no_embed_ast_flag,
             strip_dead_code: strip_dead_code_flag,
             no_strip_dead_code: no_strip_dead_code_flag,
+            docs: false,
+            no_docs: false,
             disasm: disasm_override,
             log_level: None,
             log_file: None,
@@ -1125,6 +1140,8 @@ mod tests {
             no_embed_ast: false,
             strip_dead_code: false,
             no_strip_dead_code: false,
+            docs: false,
+            no_docs: false,
             disasm: false,
             log_level: None,
             log_file: None,

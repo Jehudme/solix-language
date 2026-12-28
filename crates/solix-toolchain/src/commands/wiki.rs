@@ -15,34 +15,48 @@ use std::path::{Path, PathBuf};
 /// Returns an error if embedded documentation could not be resolved or exported cleanly.
 pub fn execute_wiki(args: WikiArgs) -> Result<()> {
     if let Some(pkg_target) = args.pkg.as_deref() {
-        let index_path = crate::commands::wiki_pkg::build_package_wiki_portal(
+        let out_path = crate::commands::wiki_pkg::export_package_docs(
             pkg_target,
             args.pkg_dir.as_deref(),
             args.output.as_deref(),
+            args.raw,
         )?;
-        let canonical_index = std::fs::canonicalize(&index_path).unwrap_or(index_path);
+        let is_zip = crate::commands::wiki_pkg::is_zip_path(&out_path);
+        let canonical_out = std::fs::canonicalize(&out_path).unwrap_or(out_path);
         let active_query = args
             .search
             .as_deref()
             .or(args.query.as_deref())
             .map(str::trim)
             .filter(|value| !value.is_empty());
-        let browser_target = build_browser_launch_target(&canonical_index, active_query)?;
         if args.path {
-            println!("{}", canonical_index.display());
-        } else if args.no_open {
-            println!(
-                "Package documentation portal ready: {}",
-                canonical_index.display()
-            );
-            if let Some(query) = active_query {
-                println!("Search filter: {query}");
+            println!("{}", canonical_out.display());
+        } else if is_zip || args.raw || args.no_open {
+            if is_zip {
+                let kind = if args.raw {
+                    "raw Markdown"
+                } else {
+                    "HTML portal"
+                };
+                println!("Exported {kind} docs archive: {}", canonical_out.display());
+            } else if args.raw {
+                println!("Exported raw Markdown docs: {}", canonical_out.display());
+            } else {
+                let browser_target = build_browser_launch_target(&canonical_out, active_query)?;
+                println!(
+                    "Package documentation portal ready: {}",
+                    canonical_out.display()
+                );
+                if let Some(query) = active_query {
+                    println!("Search filter: {query}");
+                }
+                println!("Open in browser: {browser_target}");
             }
-            println!("Open in browser: {browser_target}");
         } else {
+            let browser_target = build_browser_launch_target(&canonical_out, active_query)?;
             println!("Opening Solix package docs in your browser...");
             open_target_in_browser(&browser_target);
-            println!("Local entry point: {}", canonical_index.display());
+            println!("Local entry point: {}", canonical_out.display());
         }
         return Ok(());
     }

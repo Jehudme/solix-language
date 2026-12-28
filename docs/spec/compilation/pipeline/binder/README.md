@@ -55,19 +55,19 @@ flowchart TD
 ## References
 
 ### Uses / Redirects To
-- [Symbol Discovery](symbol_discovery.md) — Specifies Pass 1 global symbol registration, package ownership (`E0326`), alias cycle checking, and import resolution.
-- [Type Resolver](type_resolver.md) — Specifies how `TypeAnnotation` AST nodes are lowered into `solix_common::Type` descriptors across all binder passes.
-- [Type Hierarchy](type_hierarchy.md) — Specifies Pass 2 superclass and interface graph resolution, cycle detection (`E0204`, `E0323`), and override verification.
-- [Class Layout](layout.md) — Specifies `ClassLayout` memory layout, field offsets (`>= 8`), ARC reference offset lists, and `vtable`/`itable` construction.
-- [Call Normalization](call_normalization.md) — Specifies pre-Pass-3 default argument injection and variadic parameter bundling into `TupleCreation` nodes.
-- [Type Checking](type_checking.md) — Specifies Pass 3 `TypeCheckingVisitor` expression and statement validation, `::` vs `.` separation, and LSP span maps.
-- [Visibility Audit](visibility_audit.md) — Specifies member visibility enforcement (`E0208`, `E0209`) and `TargetKind::Library` private dependency leak auditing (`E0328`).
-- [Static Type System](../../../language/types.md) — Defines the language-level type semantics enforced during binding.
-- [Modifiers Index](../../../language/modifiers/README.md) — Defines visibility and inheritance modifiers validated by the binder.
-- [Binder Errors](../../diagnostics/binder_errors.md) — Catalogs all `E0201`–`E0328` semantic diagnostics emitted by `BindingError`.
+- [Symbol Discovery](symbol_discovery.md): Specifies Pass 1 global symbol registration, package ownership (`E0326`), alias cycle checking, and import resolution.
+- [Type Resolver](type_resolver.md): Specifies how `TypeAnnotation` AST nodes are lowered into `solix_common::Type` descriptors across all binder passes.
+- [Type Hierarchy](type_hierarchy.md): Specifies Pass 2 superclass and interface graph resolution, cycle detection (`E0204`, `E0323`), and override verification.
+- [Class Layout](layout.md): Specifies `ClassLayout` memory layout, field offsets (`>= 8`), ARC reference offset lists, and `vtable`/`itable` construction.
+- [Call Normalization](call_normalization.md): Specifies pre-Pass-3 default argument injection and variadic parameter bundling into `TupleCreation` nodes.
+- [Type Checking](type_checking.md): Specifies Pass 3 `TypeCheckingVisitor` expression and statement validation, `::` vs `.` separation, and LSP span maps.
+- [Visibility Audit](visibility_audit.md): Specifies member visibility enforcement (`E0208`, `E0209`) and `TargetKind::Library` private dependency leak auditing (`E0328`).
+- [Static Type System](../../../language/types.md): Defines the language-level type semantics enforced during binding.
+- [Modifiers Index](../../../language/modifiers/README.md): Defines visibility and inheritance modifiers validated by the binder.
+- [Binder Errors](../../diagnostics/binder_errors.md): Catalogs all `E0201`–`E0328` semantic diagnostics emitted by `BindingError`.
 
 ### Used By / Referenced From
-- [Pipeline Index](../README.md) — Positions the Semantic Binder as Phase 4 of the Solix compilation pipeline.
-- [Optimizer Index](../optimizer/README.md) — Consumes `BindingArtifacts` produced by the semantic binder to optimize typed ASTs.
-- [Emitter Index](../emitter/README.md) — Consumes `ClassLayout`, `SymbolTable`, and resolved symbols to emit `.slxb` bytecode.
-- [LSP Intelligence](../../../toolchain/services/lsp/intelligence.md) — Queries `BindingArtifacts::node_types` and `BindingArtifacts::resolved_symbols` for hover and navigation.
+- [Pipeline Index](../README.md): Positions the Semantic Binder as Phase 4 of the Solix compilation pipeline.
+- [Optimizer Index](../optimizer/README.md): Consumes `BindingArtifacts` produced by the semantic binder to optimize typed ASTs.
+- [Emitter Index](../emitter/README.md): Consumes `ClassLayout`, `SymbolTable`, and resolved symbols to emit `.slxb` bytecode.
+- [LSP Intelligence](../../../toolchain/services/lsp/intelligence.md): Queries `BindingArtifacts::node_types` and `BindingArtifacts::resolved_symbols` for hover and navigation.

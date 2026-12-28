@@ -1,4 +1,4 @@
-# `solix add` — Dependency Manifest Registration
+# `solix add` - Dependency Manifest Registration
 
 | Field | Value |
 | :--- | :--- |
@@ -69,12 +69,12 @@ Added dependency 'mathkit@^1.2.0' (profile: debug, visibility: public) to ./my_l
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Parent CLI subcommand registry indexing all 19 `solix` commands.
-- [CLI Dispatcher](../cli/dispatcher.md) — Documents top-level `clap` parsing and command routing.
-- [Requirement Syntax](../../compilation/dependency_system/requirement_syntax.md) — Specifies valid package name, version constraint, and `#profile` syntax.
-- [Visibility Rules](../../compilation/project_config/visibility_rules.md) — Details `private` versus `public` dependency re-export enforcement in the binder.
-- [Package Store](../store/package_store.md) — Describes the `~/.solix/packages/` directory queried by `ClientModuleSolver`.
+- [Commands Index](README.md): Parent CLI subcommand registry indexing all 19 `solix` commands.
+- [CLI Dispatcher](../cli/dispatcher.md): Documents top-level `clap` parsing and command routing.
+- [Requirement Syntax](../../compilation/dependency_system/requirement_syntax.md): Specifies valid package name, version constraint, and `#profile` syntax.
+- [Visibility Rules](../../compilation/project_config/visibility_rules.md): Details `private` versus `public` dependency re-export enforcement in the binder.
+- [Package Store](../store/package_store.md): Describes the `~/.solix/packages/` directory queried by `ClientModuleSolver`.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Lists `solix add` as the dependency manifest registration command.
-- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Demonstrates adding dependencies in the getting-started CLI workflow.
+- [Commands Index](README.md): Lists `solix add` as the dependency manifest registration command.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md): Demonstrates adding dependencies in the getting-started CLI workflow.

@@ -34,15 +34,15 @@ Once execution is underway, `DapController` intercepts instruction dispatch and 
 ## References
 
 ### Uses / Redirects To
-- [DAP Server & Message Transport](session_and_launch.md) — Specifies the `--stdio` and TCP `--port` JSON Content-Length transport loop, capability negotiation, and session teardown.
-- [Debuggee Compilation & Launch Pipeline](session_and_launch.md) — Specifies how `.slx`, `.slxb`, and `.slxp`/`.slxarc` targets are compiled or loaded with debug symbols and `JitMode::Off`.
-- [Source Breakpoint Resolution & Execution Control](execution_and_inspection.md) — Specifies `SourceMapEntry` breakpoint snapping, `DapController` hook dispatch, and `SteppingState` transitions.
-- [Threads, Stack Frames, Scopes & Variables](execution_and_inspection.md) — Specifies stack frame unwinding, `VariableReferenceManager` handle allocation, and register/object/array inspection.
-- [Interactive Debug Expression Evaluator](execution_and_inspection.md) — Specifies expression parsing, operator precedence, hit-count checks, and logpoint template interpolation.
-- [Binary Loader](../../../runtime/loader/binary_loader.md) — Loads `.slxb` and `.slxp` binaries along with their embedded source maps and symbol tables.
-- [JIT Eligibility](../../../runtime/execution/jit/eligibility.md) — Governs `JitMode::Off` enforcement so the interpreter loop invokes `VmDebugHook` on every instruction.
-- [Virtual Machine](../../../runtime/embedding/virtual_machine.md) — Defines the `VirtualMachine` runtime, `VmDebugHook` callbacks, and frame/heap inspection APIs consumed by `solix-dap`.
+- [DAP Server & Message Transport](session_and_launch.md): Specifies the `--stdio` and TCP `--port` JSON Content-Length transport loop, capability negotiation, and session teardown.
+- [Debuggee Compilation & Launch Pipeline](session_and_launch.md): Specifies how `.slx`, `.slxb`, and `.slxp`/`.slxarc` targets are compiled or loaded with debug symbols and `JitMode::Off`.
+- [Source Breakpoint Resolution & Execution Control](execution_and_inspection.md): Specifies `SourceMapEntry` breakpoint snapping, `DapController` hook dispatch, and `SteppingState` transitions.
+- [Threads, Stack Frames, Scopes & Variables](execution_and_inspection.md): Specifies stack frame unwinding, `VariableReferenceManager` handle allocation, and register/object/array inspection.
+- [Interactive Debug Expression Evaluator](execution_and_inspection.md): Specifies expression parsing, operator precedence, hit-count checks, and logpoint template interpolation.
+- [Binary Loader](../../../runtime/loader/binary_loader.md): Loads `.slxb` and `.slxp` binaries along with their embedded source maps and symbol tables.
+- [JIT Eligibility](../../../runtime/execution/jit/eligibility.md): Governs `JitMode::Off` enforcement so the interpreter loop invokes `VmDebugHook` on every instruction.
+- [Virtual Machine](../../../runtime/embedding/virtual_machine.md): Defines the `VirtualMachine` runtime, `VmDebugHook` callbacks, and frame/heap inspection APIs consumed by `solix-dap`.
 
 ### Used By / Referenced From
-- [Services Index](../README.md) — Parent toolchain services category indexing `lsp` and `dap`.
-- [DAP Command](../../commands/dap.md) — CLI entrypoint (`solix dap`) that parses `--stdio` and `--port` flags and launches `run_dap_server_blocking`.
+- [Services Index](../README.md): Parent toolchain services category indexing `lsp` and `dap`.
+- [DAP Command](../../commands/dap.md): CLI entrypoint (`solix dap`) that parses `--stdio` and `--port` flags and launches `run_dap_server_blocking`.

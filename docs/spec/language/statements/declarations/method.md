@@ -145,19 +145,19 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Declarations Index](README.md) — Lists methods and free functions among Solix's callable member and module declaration constructs.
-- [Static Type System](../../types.md) — Specifies parameter and return `type_annotation` parsing, assignability, and function-pointer types.
-- [Generic Declaration](generic.md) — Specifies `<ParamType>` method type parameters, bounds, and call-site template argument deduction.
-- [Modifiers Index](../../modifiers/README.md) — Defines the full compatibility matrix for `public`, `protected`, `private`, `internal`, `static`, `virtual`, `override`, `abstract`, `final`, `inline`, `native`, and `extern`.
-- [Return Statement](../control_flow/return.md) — Specifies `return` value checking and path-exhaustiveness analysis (`E0212`, `E0213`).
-- [Call Normalization](../../../compilation/pipeline/binder/call_normalization.md) — Details default argument injection and variadic tuple-pack bundling at call sites.
-- [Entry Resolution](../../../runtime/loader/entry_resolution.md) — Specifies runtime discovery and signature checks for `Main::main` and free `main` entry points.
-- [Bytecode Emitter](../../../compilation/pipeline/emitter/bytecode_emitter.md) — Details `CompiledFunction` lowering, register allocation (`E0302`/`E0303`), and ARC return cleanup.
-- [JIT Eligibility](../../../runtime/execution/jit/eligibility.md) — Specifies Cranelift JIT parameter (`<= 4`), exception-free, and call-threshold criteria.
+- [Declarations Index](README.md): Lists methods and free functions among Solix's callable member and module declaration constructs.
+- [Static Type System](../../types.md): Specifies parameter and return `type_annotation` parsing, assignability, and function-pointer types.
+- [Generic Declaration](generic.md): Specifies `<ParamType>` method type parameters, bounds, and call-site template argument deduction.
+- [Modifiers Index](../../modifiers/README.md): Defines the full compatibility matrix for `public`, `protected`, `private`, `internal`, `static`, `virtual`, `override`, `abstract`, `final`, `inline`, `native`, and `extern`.
+- [Return Statement](../control_flow/return.md): Specifies `return` value checking and path-exhaustiveness analysis (`E0212`, `E0213`).
+- [Call Normalization](../../../compilation/pipeline/binder/call_normalization.md): Details default argument injection and variadic tuple-pack bundling at call sites.
+- [Entry Resolution](../../../runtime/loader/entry_resolution.md): Specifies runtime discovery and signature checks for `Main::main` and free `main` entry points.
+- [Bytecode Emitter](../../../compilation/pipeline/emitter/bytecode_emitter.md): Details `CompiledFunction` lowering, register allocation (`E0302`/`E0303`), and ARC return cleanup.
+- [JIT Eligibility](../../../runtime/execution/jit/eligibility.md): Specifies Cranelift JIT parameter (`<= 4`), exception-free, and call-threshold criteria.
 
 ### Used By / Referenced From
-- [Declarations Index](README.md) — Indexes method and free-function declarations within the language declaration taxonomy.
-- [Statements Index](../README.md) — Places declarations at the root of Solix's statement grammar hierarchy.
-- [Class Declaration](class.md) — Embeds `MethodDeclaration` nodes as `ClassMember::Method` entries inside class bodies.
-- [Interface Declaration](interface.md) — Embeds bodyless `MethodDeclaration` signatures inside interface contracts.
-- [Entry Resolution](../../../runtime/loader/entry_resolution.md) — References method and free-function declarations as valid program entry points.
+- [Declarations Index](README.md): Indexes method and free-function declarations within the language declaration taxonomy.
+- [Statements Index](../README.md): Places declarations at the root of Solix's statement grammar hierarchy.
+- [Class Declaration](class.md): Embeds `MethodDeclaration` nodes as `ClassMember::Method` entries inside class bodies.
+- [Interface Declaration](interface.md): Embeds bodyless `MethodDeclaration` signatures inside interface contracts.
+- [Entry Resolution](../../../runtime/loader/entry_resolution.md): References method and free-function declarations as valid program entry points.

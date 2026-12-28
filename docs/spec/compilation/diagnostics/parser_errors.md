@@ -10,7 +10,7 @@
 
 ## Summary
 
-Parser diagnostics (`E0101`–`E0200`) are emitted by `ParsingError` in `crates/solix-compilation/src/diagnostics/parsing.rs` during `ParserPhase`, when the recursive-descent and precedence-climbing expression parser transforms token streams into `ProgramAst` trees. In addition to grammar violations—such as missing delimiters, misplaced `package` or `import` statements, illegal local type declarations, and invalid modifier combinations—the parser performs deferred literal validation (`E0150`–`E0153`) and enforces structural bounds such as the expression nesting depth ceiling (`E0148`) and the `u16` source buffer limit (`E0159`).
+Parser diagnostics (`E0101`–`E0200`) are emitted by `ParsingError` in `crates/solix-compilation/src/diagnostics/parsing.rs` during `ParserPhase`, when the recursive-descent and precedence-climbing expression parser transforms token streams into `ProgramAst` trees. In addition to grammar violations, such as missing delimiters, misplaced `package` or `import` statements, illegal local type declarations, and invalid modifier combinations, the parser performs deferred literal validation (`E0150`–`E0153`) and enforces structural bounds such as the expression nesting depth ceiling (`E0148`) and the `u16` source buffer limit (`E0159`).
 
 Emitting fine-grained `ParsingError` variants rather than a single generic syntax error lets the compiler pinpoint exact recovery sites, suggest misspelled control-flow keywords via Levenshtein distance (`E0158`), and guide developers toward Solix-specific rules such as `::` scope resolution in type paths (`E0157`). Every variant implements `miette::Diagnostic` with a `solix::parser::*` code, a labeled `SourceSpan`, and a remediation hint. For the unified wrapper contract, see [Diagnostic Format](diagnostic_format.md); for upstream lexical errors, see [Lexer Errors](lexer_errors.md).
 
@@ -158,7 +158,7 @@ All 99 parser diagnostics (`E0101`–`E0200`) are organized into six thematic gr
 
 The subsections below illustrate non-obvious grammar rules, disambiguation cases, and parser recovery behavior.
 
-### `E0108` & `E0170` — `new` Expression Disambiguation
+### `E0108` & `E0170` - `new` Expression Disambiguation
 
 After `new Type`, the parser must immediately see either constructor arguments `(...)` or an array length `[size]`. Omitting both triggers `E0170`; writing empty brackets `new Type[]` triggers `E0108`.
 
@@ -167,7 +167,7 @@ var items = new int32[];       // E0108: ArrayAllocationRequiresSize (use new in
 var user = new User;           // E0170: ExpectedConstructorCallOrSize (use new User())
 ```
 
-### `E0109` & `E0187` — Parenthesized Expressions, Tuples & Lambdas
+### `E0109` & `E0187` - Parenthesized Expressions, Tuples & Lambdas
 
 Because `(...)` introduces grouping, tuple literals, and lambda parameter lists, empty `()` without a trailing `=>` is rejected as an empty tuple (`E0187`), and a typed parameter list without `=>` triggers `E0109`.
 
@@ -176,7 +176,7 @@ var empty = ();                          // E0187: EmptyTupleExpression
 var bad = (int32 value) { return value; }; // E0109: ExpectedLambdaArrow -> use (int32 value) => { return value; }
 ```
 
-### `E0120` — Solitary Variable Declaration in Branch or Loop
+### `E0120` - Solitary Variable Declaration in Branch or Loop
 
 Solix forbids declaring a variable directly as the unbraced single-statement body of `if`, `else`, `while`, or `for`, because the declared binding would be immediately unreachable outside that branch.
 
@@ -185,7 +185,7 @@ if (flag)
     int32 temp = 42;       // E0120: wrap in braces: if (flag) { int32 temp = 42; }
 ```
 
-### `E0157` — `::` Required in Qualified Type Paths
+### `E0157` - `::` Required in Qualified Type Paths
 
 In Solix, `.` is reserved for instance member access and `package`/`import` path syntax; qualified type names in annotations, `extends`, `implements`, and `new` expressions must use `::`.
 
@@ -194,7 +194,7 @@ std.List<int32> xs = new std.List<int32>();   // E0157: DotNotAllowedInTypePath
 std::List<int32> ys = new std::List<int32>(); // OK
 ```
 
-### `E0158` — Control-Flow Typo Recovery (`UnknownControlFlowKeyword`)
+### `E0158` - Control-Flow Typo Recovery (`UnknownControlFlowKeyword`)
 
 When a statement begins with an unrecognized identifier that is not a valid expression statement, `ParserState` computes ASCII Levenshtein distances against control-flow keywords (`if`, `else`, `while`, `for`, `switch`, `return`, `break`, `continue`, `try`, `throw`) and embeds a "did you mean" suggestion in `E0158` before synchronizing to the next statement boundary.
 
@@ -202,7 +202,7 @@ When a statement begins with an unrecognized identifier that is not a valid expr
 retrun 0;   // E0158: Unknown statement or identifier 'retrun' (help: did you mean 'return'?)
 ```
 
-### `E0165` — Nested Generic Closing Angle Brackets (`>>` Splitting)
+### `E0165` - Nested Generic Closing Angle Brackets (`>>` Splitting)
 
 `TokenCursor` splits `TokenKind::OperatorShiftRight` (`>>`) into two `>` tokens when parsing nested generic arguments such as `List<List<int32>>`. If a generic argument list is left unclosed before a delimiter such as `(` or `;`, the parser emits `E0165` (`ExpectedCloseAngle`).
 
@@ -211,7 +211,7 @@ List<Map<string, int32> items;  // E0165: missing second '>' before 'items'
 List<Map<string, int32>> ok;    // OK (TokenCursor splits '>>' into '>' + '>')
 ```
 
-### `E0193` — Consecutive Expressions Without an Operator
+### `E0193` - Consecutive Expressions Without an Operator
 
 Inside expression parsing, encountering two adjacent primary expressions with no intervening binary operator emits `E0193` instead of cascading into unrelated statement errors.
 
@@ -224,13 +224,13 @@ int32 total = base bonus;   // E0193: MissingOperatorInExpression (missing '+' o
 ## References
 
 ### Uses / Redirects To
-- [Diagnostics Index](README.md) — Lists all compiler diagnostic categories and code ranges.
-- [Diagnostic Format](diagnostic_format.md) — Specifies `CompilationDiagnostic::Parse`, `SourceSpan` mapping, and `Display` hygiene rules.
-- [Lexer Errors](lexer_errors.md) — Documents upstream lexical tokenization errors (`E0000`, `E0011`–`E0018`).
-- [Binder Errors](binder_errors.md) — Documents downstream semantic analysis errors (`E0201`–`E0299`, `E0315`–`E0328`).
-- [Syntax Parsing & Recovery Phase](../pipeline/parser.md) — Documents `TokenCursor`, `>>` splitting, and resilient LSP synchronization rules.
+- [Diagnostics Index](README.md): Lists all compiler diagnostic categories and code ranges.
+- [Diagnostic Format](diagnostic_format.md): Specifies `CompilationDiagnostic::Parse`, `SourceSpan` mapping, and `Display` hygiene rules.
+- [Lexer Errors](lexer_errors.md): Documents upstream lexical tokenization errors (`E0000`, `E0011`–`E0018`).
+- [Binder Errors](binder_errors.md): Documents downstream semantic analysis errors (`E0201`–`E0299`, `E0315`–`E0328`).
+- [Syntax Parsing & Recovery Phase](../pipeline/parser.md): Documents `TokenCursor`, `>>` splitting, and resilient LSP synchronization rules.
 
 ### Used By / Referenced From
-- [Diagnostics Index](README.md) — Indexes `E0101`–`E0200` under the parser subsystem.
-- [Syntax Parsing & Recovery Phase](../pipeline/parser.md) — Links to this catalog for all `E0101`–`E0200` parser errors.
-- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) — Maps `E0101`–`E0200` codes to IDE diagnostic entries and documentation links.
+- [Diagnostics Index](README.md): Indexes `E0101`–`E0200` under the parser subsystem.
+- [Syntax Parsing & Recovery Phase](../pipeline/parser.md): Links to this catalog for all `E0101`–`E0200` parser errors.
+- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md): Maps `E0101`–`E0200` codes to IDE diagnostic entries and documentation links.

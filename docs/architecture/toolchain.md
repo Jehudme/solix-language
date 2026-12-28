@@ -12,7 +12,7 @@
 
 The Toolchain Architecture unifies Solix developer workflows behind a single standalone `solix` executable backed by local package storage, cross-platform native build orchestration, source formatting and documentation tools, and interactive editor protocol services. By consolidating CLI command routing ([`crates/solix-toolchain/`](../../crates/solix-toolchain/)), Language Server Protocol 3.17 analysis ([`crates/solix-lsp/`](../../crates/solix-lsp/)), and Debug Adapter Protocol execution ([`crates/solix-dap/`](../../crates/solix-dap/)) over shared core abstractions in [`crates/solix-common/src/`](../../crates/solix-common/src/), every tool interprets `manifest.yaml` profiles, dependency graphs, diagnostic codes, container archives, and formatting rules identically.
 
-A foundational architectural invariant across all three Rust toolchain crates — `solix-toolchain`, `solix-lsp`, and `solix-dap` — is strict fault isolation combined with compile-time memory safety. Every crate in the toolchain domain enforces `#![forbid(unsafe_code)]`, confining unsafe native FFI marshaling, Cranelift JIT trampolines, and low-level register VM fast paths strictly within the [Runtime VM Architecture](runtime.md). Conversely, lexing, resilient parsing, multi-pass type binding, optimization, register bytecode emission, and `.slxb`/`.slxp` packaging live inside the pure compiler domain ([Compilation Architecture](compilation.md)). Consequently, CLI compilation commands, background LSP analyzers, and interactive DAP debuggers invoke the exact same [`CompilationPipeline`](../../crates/solix-compilation/src/pipeline.rs) entrypoints without duplicating type-system logic or creating divergence between terminal builds and editor diagnostics.
+A foundational architectural invariant across all three Rust toolchain crates - `solix-toolchain`, `solix-lsp`, and `solix-dap` - is strict fault isolation combined with compile-time memory safety. Every crate in the toolchain domain enforces `#![forbid(unsafe_code)]`, confining unsafe native FFI marshaling, Cranelift JIT trampolines, and low-level register VM fast paths strictly within the [Runtime VM Architecture](runtime.md). Conversely, lexing, resilient parsing, multi-pass type binding, optimization, register bytecode emission, and `.slxb`/`.slxp` packaging live inside the pure compiler domain ([Compilation Architecture](compilation.md)). Consequently, CLI compilation commands, background LSP analyzers, and interactive DAP debuggers invoke the exact same [`CompilationPipeline`](../../crates/solix-compilation/src/pipeline.rs) entrypoints without duplicating type-system logic or creating divergence between terminal builds and editor diagnostics.
 
 To balance zero-configuration onboarding with verifiable dependency integrity, the toolchain embeds a pre-compiled offline HTML documentation portal and scaffold scripts directly inside the `solix` executable via `build.rs`. On first invocation, lazy bootstrap materializes these embedded assets into `$SOLIX_HOME` (defaulting to `~/.solix/`) through Zip-Slip-sanitized extraction routines and atomic version stamps. Subsequent invocations bypass redundant unpacking, while extracted `.slxb` containers and native shared libraries sit behind binary `.slxp_meta_*.bin` sidecars and `meta.json` digest caches anchored to dependency-free FIPS 180-4 SHA-256 verification.
 
@@ -213,6 +213,17 @@ To operate completely serverless straight from local filesystems without trigger
 > [!TIP]
 > Passing a keyword such as `solix wiki diagnostics` percent-encodes the search parameter onto the local `file://` URI so the browser portal opens already pre-filtered to diagnostic specifications without needing network access or a local web server.
 
+### Package Docs Bundling & Merged Portals (`wiki_pkg.rs`)
+
+Packages can bundle their own Markdown documentation and safe image assets directly inside `.slxp` archives ([Package Docs Spec](../spec/toolchain/tools/package_docs.md)). Bundling is controlled per profile via `profiles.<name>.docs` (`ProfileConfig::docs: Option<bool>` → `ResolvedProfile::docs: bool`, mirroring `CompilationOptions::docs: bool`), which **defaults to `false`** across all baseline profiles and can be overridden on `solix build` / `solix compile` with `--docs` or `--no-docs`. Templates emitted by `solix new` / `solix init` enable `docs: true` on `release` and set `docs: false` on `debug` and `test`.
+
+During `solix build`, `stage_project_docs` verifies the effective toggle and optional `configuration.docs` path override (rejecting absolute paths and `..`), filters to safe extensions (`.md`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`), skips symlinks, enforces `MAX_PACKAGED_DOCS_BYTES`, and falls back to root `README.md` if `docs/README.md` is absent.
+
+At read time, `solix wiki --pkg <TARGET>` runs `build_package_wiki_portal` to merge into a single offline HTML portal sharing `style.css`, `app.js`, and a unified `assets/search_index.js`:
+- Root package docs at the top level.
+- Bundled `solix-language` wiki under `solix_language/` (with relative `assets/` links rewritten to resolve from the portal root).
+- All **direct** dependencies (both `public` and `private`) plus **transitive** `visibility: public` dependencies (depth ≥ 2) under `dependencies/<name>/` (or `dependencies/<name>@<version>/` when multiple versions coexist).
+
 ---
 
 ## Language Server Protocol Architecture (`solix-lsp`)
@@ -297,26 +308,26 @@ Compiler and runtime telemetry is routed through [`crates/solix-toolchain/src/lo
 ## References
 
 ### Uses / Redirects To
-- [Toolchain Specifications Index](../spec/toolchain/README.md) — Canonical specification tree partitioning the CLI core, local package store, 20 subcommands, developer tools, and LSP/DAP/VS Code services.
-- [CLI Core Specifications Index](../spec/toolchain/cli/README.md) — Normative contracts for `clap` dispatch, cross-platform subprocess execution, `--time`/`--metrics` telemetry, and embedded toolchain assets.
-- [Local Package Store Index](../spec/toolchain/store/README.md) — Detailed `~/.solix/` layout contracts, `FilesystemPackageCache`, FIPS 180-4 SHA-256 utilities, `registry.json` reconciliation, and bundled bootstrap rules.
-- [CLI Subcommands Reference Index](../spec/toolchain/commands/README.md) — Individual option tables, defaults, and behavior rules covering every `solix` subcommand.
-- [Developer Tools Specifications Index](../spec/toolchain/tools/README.md) — Authoritative formatting rules, `solix doc` AST HTML/Markdown extraction, and offline `solix wiki` portal compilation.
-- [Editor Intelligence Services Index](../spec/toolchain/services/README.md) — Child specification hubs for `solix-lsp`, `solix-dap`, and `editors/vscode/`.
-- [Language Architecture](language.md) — Surface grammar, static vs instance access (`::` vs `.`), generics, and deterministic RAII semantics displayed by hover, completions, inlay hints, and formatting.
-- [Compilation Architecture](compilation.md) — Shared [`CompilationPipeline`](../../crates/solix-compilation/src/pipeline.rs), dependency solver, and `.slxb`/`.slxp` bundling invoked cleanly by CLI and LSP paths.
-- [Runtime VM Architecture](runtime.md) — 64-bit register VM, Cranelift JIT modes, deterministic ARC heap, and [`VmDebugHook`](../../crates/solix-runtime/src/vm/debug.rs) driven directly by `run`, `test`, and `dap`.
-- [CICD Architecture](cicd.md) — Automated CI verification gates and release train workflows publishing CLI installers, `.vsix` artifacts, and offline `solix wiki` bundles.
-- [Installation Guide](../guide/01_installation.md) — End-user release installer instructions and `solix --version` verification.
-- [CLI Overview Guide](../guide/03_cli_overview.md) — Practical starter showcase covering everyday `solix` project and store workflows.
-- [Hello World Tutorial](../guide/02_hello_world.md) — Step-by-step introductory walkthrough scaffolding, checking, building, and running a package project.
+- [Toolchain Specifications Index](../spec/toolchain/README.md): Canonical specification tree partitioning the CLI core, local package store, 20 subcommands, developer tools, and LSP/DAP/VS Code services.
+- [CLI Core Specifications Index](../spec/toolchain/cli/README.md): Normative contracts for `clap` dispatch, cross-platform subprocess execution, `--time`/`--metrics` telemetry, and embedded toolchain assets.
+- [Local Package Store Index](../spec/toolchain/store/README.md): Detailed `~/.solix/` layout contracts, `FilesystemPackageCache`, FIPS 180-4 SHA-256 utilities, `registry.json` reconciliation, and bundled bootstrap rules.
+- [CLI Subcommands Reference Index](../spec/toolchain/commands/README.md): Individual option tables, defaults, and behavior rules covering every `solix` subcommand.
+- [Developer Tools Specifications Index](../spec/toolchain/tools/README.md): Authoritative formatting rules, `solix doc` AST HTML/Markdown extraction, and offline `solix wiki` portal compilation.
+- [Editor Intelligence Services Index](../spec/toolchain/services/README.md): Child specification hubs for `solix-lsp`, `solix-dap`, and `editors/vscode/`.
+- [Language Architecture](language.md): Surface grammar, static vs instance access (`::` vs `.`), generics, and deterministic RAII semantics displayed by hover, completions, inlay hints, and formatting.
+- [Compilation Architecture](compilation.md): Shared [`CompilationPipeline`](../../crates/solix-compilation/src/pipeline.rs), dependency solver, and `.slxb`/`.slxp` bundling invoked cleanly by CLI and LSP paths.
+- [Runtime VM Architecture](runtime.md): 64-bit register VM, Cranelift JIT modes, deterministic ARC heap, and [`VmDebugHook`](../../crates/solix-runtime/src/vm/debug.rs) driven directly by `run`, `test`, and `dap`.
+- [CICD Architecture](cicd.md): Automated CI verification gates and release train workflows publishing CLI installers, `.vsix` artifacts, and offline `solix wiki` bundles.
+- [Installation Guide](../guide/01_installation.md): End-user release installer instructions and `solix --version` verification.
+- [CLI Overview Guide](../guide/03_cli_overview.md): Practical starter showcase covering everyday `solix` project and store workflows.
+- [Hello World Tutorial](../guide/02_hello_world.md): Step-by-step introductory walkthrough scaffolding, checking, building, and running a package project.
 
 ### Used By / Referenced From
-- [Architectures Index](README.md) — Top-level repository architecture hub summarizing all six Solix domains.
-- [Repository Root README](../../README.md) — Project landing overview linking directly to the unified `solix` toolchain documentation.
-- [Toolchain Specifications Index](../spec/toolchain/README.md) — Parent architecture link for all toolchain specification indexes and leaf docs.
-- [Specifications Hub](../spec/README.md) — Cross-domain specification tree linking `spec/toolchain/` back to this domain architecture.
-- [CLI Overview Guide](../guide/03_cli_overview.md) — Introductory CLI workflow guide redirecting readers here for end-to-end architectural internals.
-- [Compilation Architecture](compilation.md) — Companion compiler architecture referencing CLI callers driving checking, compilation, and bundling.
-- [Runtime VM Architecture](runtime.md) — Companion VM architecture documenting runtime consumers invoked by `solix run`, `solix test`, and `solix dap`.
-- [CICD Architecture](cicd.md) — Companion automation architecture referencing offline wiki site builds and VS Code extension artifacts.
+- [Architectures Index](README.md): Top-level repository architecture hub summarizing all six Solix domains.
+- [Repository Root README](../../README.md): Project landing overview linking directly to the unified `solix` toolchain documentation.
+- [Toolchain Specifications Index](../spec/toolchain/README.md): Parent architecture link for all toolchain specification indexes and leaf docs.
+- [Specifications Hub](../spec/README.md): Cross-domain specification tree linking `spec/toolchain/` back to this domain architecture.
+- [CLI Overview Guide](../guide/03_cli_overview.md): Introductory CLI workflow guide redirecting readers here for end-to-end architectural internals.
+- [Compilation Architecture](compilation.md): Companion compiler architecture referencing CLI callers driving checking, compilation, and bundling.
+- [Runtime VM Architecture](runtime.md): Companion VM architecture documenting runtime consumers invoked by `solix run`, `solix test`, and `solix dap`.
+- [CICD Architecture](cicd.md): Companion automation architecture referencing offline wiki site builds and VS Code extension artifacts.

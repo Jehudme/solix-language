@@ -137,7 +137,7 @@ Other supported profile keys include `opt_level` (alias for `optimization_level`
 Each entry under `dependencies:` accepts `version`, `profile` (default `"release"`), `visibility` (`"private"` default or `"public"`), and either `github:` or `path:` (mutually exclusive). Top-level manifest keys also include `manifest_version` (defaults to `1`; invalid values raise `E0406`), `supported_platforms:`, `dynamic_libraries:`, `native_library_checksums:`, and custom `x-*` vendor keys. Solix searches `manifest.yaml`, `manifest.yml`, and legacy `manifest.toml` in priority order.
 
 > [!IMPORTANT]
-> The deprecated `inherits:` key inside profiles is rejected with `E0402`; use YAML anchors (`&`) and aliases (`*`) under `vars:` instead. `configuration.entrypoint` is legacy — prefer `profiles.<name>.entrypoint`.
+> The deprecated `inherits:` key inside profiles is rejected with `E0402`; use YAML anchors (`&`) and aliases (`*`) under `vars:` instead. `configuration.entrypoint` is legacy - prefer `profiles.<name>.entrypoint`.
 
 Build or run a specific profile with `--profile`:
 

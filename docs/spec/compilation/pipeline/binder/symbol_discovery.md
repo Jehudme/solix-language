@@ -45,11 +45,11 @@ Second, the import validation sweep inspects every `ImportEntry` in `symbol_tabl
 ## References
 
 ### Uses / Redirects To
-- [Binder Index](README.md) — Parent overview describing how Pass 1 fits into the multi-pass semantic binder pipeline.
-- [Type Resolver](type_resolver.md) — Specifies `resolve_type_annotation`, used by Pass 1 to lower alias targets and free-function signatures.
-- [Type Hierarchy](type_hierarchy.md) — Consumes the `SymbolTable` outline produced by Pass 1 to build inheritance graphs and class layouts.
-- [Binder Errors](../../diagnostics/binder_errors.md) — Documents all `E0201`–`E0328` semantic diagnostics, including `E0202`, `E0230`, `E0231`, `E0232`, `E0321`, and `E0326`.
+- [Binder Index](README.md): Parent overview describing how Pass 1 fits into the multi-pass semantic binder pipeline.
+- [Type Resolver](type_resolver.md): Specifies `resolve_type_annotation`, used by Pass 1 to lower alias targets and free-function signatures.
+- [Type Hierarchy](type_hierarchy.md): Consumes the `SymbolTable` outline produced by Pass 1 to build inheritance graphs and class layouts.
+- [Binder Errors](../../diagnostics/binder_errors.md): Documents all `E0201`–`E0328` semantic diagnostics, including `E0202`, `E0230`, `E0231`, `E0232`, `E0321`, and `E0326`.
 
 ### Used By / Referenced From
-- [Binder Index](README.md) — Invokes `execute_pass1_symbol_discovery` as the first semantic pass inside `bind_context`.
-- [Type Checking](type_checking.md) — Relies on Pass 1 `SymbolTable`, `file_imports`, and `GenericBlueprintRegistry` entries during body traversal.
+- [Binder Index](README.md): Invokes `execute_pass1_symbol_discovery` as the first semantic pass inside `bind_context`.
+- [Type Checking](type_checking.md): Relies on Pass 1 `SymbolTable`, `file_imports`, and `GenericBlueprintRegistry` entries during body traversal.

@@ -19,17 +19,17 @@ The diagnostics module bridges Solix's byte-indexed compiler error types and the
 In addition to translating hard compiler errors, `diagnostics.rs` performs two lightweight static-analysis passes over each compiled `AnalysisSnapshot`: `collect_dead_code_diagnostics` emits `W0001` warnings for unreachable statements following terminal control flow, and `collect_unused_symbols_diagnostics` emits `W0002` hints for unreferenced `private` declarations. Both passes attach `DiagnosticTag::UNNECESSARY` so editors visually fade dead or unused code.
 
 > [!IMPORTANT]
-> Because Solix compiler `Span` offsets measure UTF-8 byte indices while LSP `Position` coordinates measure 0-based lines and UTF-16 code units, every LSP capability module—including completion, hover, navigation, and semantic tokens—imports `byte_offset_to_position`, `position_to_byte_offset`, and `span_to_range` from `diagnostics.rs` to guarantee coordinate consistency across multi-byte Unicode files and CRLF line endings.
+> Because Solix compiler `Span` offsets measure UTF-8 byte indices while LSP `Position` coordinates measure 0-based lines and UTF-16 code units, every LSP capability module, including completion, hover, navigation, and semantic tokens, imports `byte_offset_to_position`, `position_to_byte_offset`, and `span_to_range` from `diagnostics.rs` to guarantee coordinate consistency across multi-byte Unicode files and CRLF line endings.
 
 #### UTF-8 Byte Offset to UTF-16 Position Mapping
 
 `byte_offset_to_position(source_text, byte_offset)` converts a 0-based UTF-8 byte offset into an LSP `Position { line, character }`. It clamps `byte_offset` to `source_text.len()` and scans `source_text.char_indices()` up to the clamped offset. Each `'\n'` increments `line_number` and resets `character_offset` to `0`, carriage returns (`'\r'`) are skipped without advancing `character_offset` so CRLF files never shift column counts, and every other Unicode scalar advances `character_offset` by `character.len_utf16() as u32` (1 for BMP characters, 2 for astral-plane characters such as emoji).
 
-Conversely, `position_to_byte_offset(source_text, position)` translates an incoming LSP `Position` back into a 0-based UTF-8 byte offset. Scanning `char_indices()`, it counts `'\n'` characters until `current_line == position.line`—returning `byte_index + 1` immediately when `position.character == 0` on the target line—and then accumulates `character.len_utf16() as u32` until `current_character_utf16 >= position.character` or a newline is reached. If the requested position lies beyond the end of the buffer, it returns `source_text.len()`. `span_to_range(source_text, span)` composes `byte_offset_to_position` over `span.start` and `span.end` to build an LSP `Range`.
+Conversely, `position_to_byte_offset(source_text, position)` translates an incoming LSP `Position` back into a 0-based UTF-8 byte offset. Scanning `char_indices()`, it counts `'\n'` characters until `current_line == position.line`, returning `byte_index + 1` immediately when `position.character == 0` on the target line, and then accumulates `character.len_utf16() as u32` until `current_character_utf16 >= position.character` or a newline is reached. If the requested position lies beyond the end of the buffer, it returns `source_text.len()`. `span_to_range(source_text, span)` composes `byte_offset_to_position` over `span.start` and `span.end` to build an LSP `Range`.
 
 #### Compiler Diagnostic Translation & URL Routing
 
-Compiler errors from `solix-compilation` are converted through dedicated translators—`lexing_error_to_diagnostic`, `parsing_error_to_diagnostic`, `binding_error_to_diagnostic`, and `compilation_diagnostic_to_lsp`. Each sets `severity: Some(DiagnosticSeverity::ERROR)`, `source: Some("solix".to_string())`, `code: Some(NumberOrString::String(error_code.to_string()))`, and `message: error.to_string()`. `compilation_diagnostic_to_lsp` dispatches `Lex`, `Parse`, and `Bind` variants to their specialized translators, unwraps `CompilationDiagnostic::Located` recursively, and handles any remaining variants (such as dependency or manifest errors) using `diagnostic.source_span()` (defaulting to `(0, 0)..(0, 0)` when spanless) and `make_code_description(error_code)`.
+Compiler errors from `solix-compilation` are converted through dedicated translators, `lexing_error_to_diagnostic`, `parsing_error_to_diagnostic`, `binding_error_to_diagnostic`, and `compilation_diagnostic_to_lsp`. Each sets `severity: Some(DiagnosticSeverity::ERROR)`, `source: Some("solix".to_string())`, `code: Some(NumberOrString::String(error_code.to_string()))`, and `message: error.to_string()`. `compilation_diagnostic_to_lsp` dispatches `Lex`, `Parse`, and `Bind` variants to their specialized translators, unwraps `CompilationDiagnostic::Located` recursively, and handles any remaining variants (such as dependency or manifest errors) using `diagnostic.source_span()` (defaulting to `(0, 0)..(0, 0)` when spanless) and `make_code_description(error_code)`.
 
 Every translated diagnostic receives a `CodeDescription { href }` built against `ERROR_WIKI_BASE_URL` (`https://github.com/Jehudme/solix-language/blob/master/docs/spec/`) with the lowercase error code as the fragment (`#<error_code>`). `make_code_description` routes error codes to their authoritative specification pages as follows:
 
@@ -51,7 +51,7 @@ Every translated diagnostic receives a `CodeDescription { href }` built against 
 
 After parsing and binding complete in `WorkspaceManager::analyze_document`, two static inspection passes enrich the published diagnostic list:
 
-- **Unreachable Code (`W0001`)**: `collect_dead_code_diagnostics(source_text, ast)` walks top-level and class-member methods, constructors, destructors, and operators, recursing into nested `Block`, `If`, `While`, `DoWhile`, `For`, `Try` (`try`/`catch`/`finally`), and `Switch` (`case`/`default`) statement lists. Whenever `statement_always_terminates` returns `true`—which holds for `return`, `break`, `continue`, `throw`, `exit`, any `Block` containing a terminating statement, or an `If` statement whose `then_branch` and `else_branch` both terminate—all subsequent statements in that block are flagged with `DiagnosticSeverity::WARNING`, code `"W0001"`, and `DiagnosticTag::UNNECESSARY`.
+- **Unreachable Code (`W0001`)**: `collect_dead_code_diagnostics(source_text, ast)` walks top-level and class-member methods, constructors, destructors, and operators, recursing into nested `Block`, `If`, `While`, `DoWhile`, `For`, `Try` (`try`/`catch`/`finally`), and `Switch` (`case`/`default`) statement lists. Whenever `statement_always_terminates` returns `true`, which holds for `return`, `break`, `continue`, `throw`, `exit`, any `Block` containing a terminating statement, or an `If` statement whose `then_branch` and `else_branch` both terminate, all subsequent statements in that block are flagged with `DiagnosticSeverity::WARNING`, code `"W0001"`, and `DiagnosticTag::UNNECESSARY`.
 - **Unused Private Symbols (`W0002`)**: `collect_unused_symbols_diagnostics(source_text, source_id, symbol_table, resolved_symbols)` collects the set of all `SymbolId` values referenced in `resolved_symbols`. It then inspects every `SymbolEntry` belonging to `source_id` where `is_private()` is true and `symbol_entry.name != "main"`. Any unreferenced private symbol receives `DiagnosticSeverity::HINT`, code `"W0002"`, and `DiagnosticTag::UNNECESSARY`.
 
 ---
@@ -80,7 +80,7 @@ In addition to delimiter swaps, `add_syntax_and_cleanup_actions` handles five si
 
 When `add_undefined_symbol_actions` encounters `E0201` (or a message containing `"Undefined symbol"` or `"Unresolved symbol"`), it extracts the single-quoted identifier from `diagnostic.message` and searches two sources via `collect_import_candidates`. First, it scans all other `AnalysisSnapshot` ASTs in `workspace.all_snapshots()` for `Public` classes, interfaces, enums, methods, and `Public` or `Const` fields matching the unresolved name. Second, it queries package indices for `solix`, `std`, `workspace.cached_dependency_package_names()`, and every resolved dependency in `manifest.resolved_dependencies()`.
 
-For each candidate `(namespace_path, symbol_name)`, the engine skips any `import` statement already present in the file and computes the insertion point via `compute_import_insert_position`—placing the new `import` immediately after the last existing `import`, after the `package` statement, or at line `0`, column `0`. Each namespace emits an exact `"Import '<namespace>.<symbol>'"` action (marked `is_preferred: true` when only one candidate exists) plus a `"Import all from '<namespace>.*'"` wildcard action (`is_preferred: false`). If `snapshot.last_good_semantic` is available, the handler also computes Levenshtein edit distance (`<= 2`) against visible symbols (`source_id == snapshot.source_id || symbol.is_public()`) and emits up to three `"Replace with '<candidate>'"` fixes, marking them preferred when no import candidates were found.
+For each candidate `(namespace_path, symbol_name)`, the engine skips any `import` statement already present in the file and computes the insertion point via `compute_import_insert_position`, placing the new `import` immediately after the last existing `import`, after the `package` statement, or at line `0`, column `0`. Each namespace emits an exact `"Import '<namespace>.<symbol>'"` action (marked `is_preferred: true` when only one candidate exists) plus a `"Import all from '<namespace>.*'"` wildcard action (`is_preferred: false`). If `snapshot.last_good_semantic` is available, the handler also computes Levenshtein edit distance (`<= 2`) against visible symbols (`source_id == snapshot.source_id || symbol.is_public()`) and emits up to three `"Replace with '<candidate>'"` fixes, marking them preferred when no import candidates were found.
 
 #### Control-Flow, Override, and Class Stub Quick Fixes
 
@@ -99,21 +99,21 @@ Four specialized handlers repair semantic contract violations inside classes, me
 ## References
 
 ### Uses / Redirects To
-- [LSP Index](README.md) — Parent category index for `solix-lsp`.
-- [Diagnostics Index](../../../compilation/diagnostics/README.md) — Root compilation diagnostics specification referenced as the default anchor fallback.
-- [Lexer Errors](../../../compilation/diagnostics/lexer_errors.md) — Anchor target for `E00xx` lexical diagnostics.
-- [Parser Errors](../../../compilation/diagnostics/parser_errors.md) — Anchor target for `E01xx` syntax diagnostics.
-- [Binder Errors](../../../compilation/diagnostics/binder_errors.md) — Anchor target for `E02xx` and `E0315`–`E0328` semantic diagnostics.
-- [Warning Codes](../../../compilation/diagnostics/warning_codes.md) — Maps non-fatal `W01xx`–`W04xx` warnings via `compilation_warning_to_lsp` (`DiagnosticSeverity::WARNING`).
-- [Emission Errors](../../../compilation/diagnostics/emission_errors.md) — Anchor target for `E0301`–`E0314` and `E9001` codegen diagnostics.
-- [Manifest Errors](../../../compilation/project_config/manifest_errors.md) — Anchor target for `E04xx` manifest diagnostics.
-- [Cycle Config](../../../runtime/errors/cycle_config.md) — Anchor target for `E0341` cycle-collector configuration diagnostics.
-- [Runtime Traps](../../../runtime/errors/runtime_traps.md) — Anchor target for `R00xx` runtime trap codes.
-- [LSP Index](README.md) — Lists `code_actions.rs` among the JSON-RPC capabilities provided by `solix-lsp`.
-- [LSP Server Protocol & Lifecycle](protocol_and_workspace.md) — Advertises `code_action_provider` and dispatches `textDocument/codeAction` requests.
-- [Workspace & Manifest Resolution](protocol_and_workspace.md) — Provides workspace snapshots, cached dependency packages, and resolved manifest dependencies for auto-imports.
-- [Binder Errors](../../../compilation/diagnostics/binder_errors.md) — Defines `E0201`, `E0206`, `E0207`, `E0212`, `E0226`, `E0227`, `E0265`, `E0268`, `E0271`, `E0282`, `E0283`, and `E0306` diagnostics.
-- [Parser Errors](../../../compilation/diagnostics/parser_errors.md) — Defines `E0101`, `E0112`, `E0153`, and `E0192` diagnostics.
+- [LSP Index](README.md): Parent category index for `solix-lsp`.
+- [Diagnostics Index](../../../compilation/diagnostics/README.md): Root compilation diagnostics specification referenced as the default anchor fallback.
+- [Lexer Errors](../../../compilation/diagnostics/lexer_errors.md): Anchor target for `E00xx` lexical diagnostics.
+- [Parser Errors](../../../compilation/diagnostics/parser_errors.md): Anchor target for `E01xx` syntax diagnostics.
+- [Binder Errors](../../../compilation/diagnostics/binder_errors.md): Anchor target for `E02xx` and `E0315`–`E0328` semantic diagnostics.
+- [Warning Codes](../../../compilation/diagnostics/warning_codes.md): Maps non-fatal `W01xx`–`W04xx` warnings via `compilation_warning_to_lsp` (`DiagnosticSeverity::WARNING`).
+- [Emission Errors](../../../compilation/diagnostics/emission_errors.md): Anchor target for `E0301`–`E0314` and `E9001` codegen diagnostics.
+- [Manifest Errors](../../../compilation/project_config/manifest_errors.md): Anchor target for `E04xx` manifest diagnostics.
+- [Cycle Config](../../../runtime/errors/cycle_config.md): Anchor target for `E0341` cycle-collector configuration diagnostics.
+- [Runtime Traps](../../../runtime/errors/runtime_traps.md): Anchor target for `R00xx` runtime trap codes.
+- [LSP Index](README.md): Lists `code_actions.rs` among the JSON-RPC capabilities provided by `solix-lsp`.
+- [LSP Server Protocol & Lifecycle](protocol_and_workspace.md): Advertises `code_action_provider` and dispatches `textDocument/codeAction` requests.
+- [Workspace & Manifest Resolution](protocol_and_workspace.md): Provides workspace snapshots, cached dependency packages, and resolved manifest dependencies for auto-imports.
+- [Binder Errors](../../../compilation/diagnostics/binder_errors.md): Defines `E0201`, `E0206`, `E0207`, `E0212`, `E0226`, `E0227`, `E0265`, `E0268`, `E0271`, `E0282`, `E0283`, and `E0306` diagnostics.
+- [Parser Errors](../../../compilation/diagnostics/parser_errors.md): Defines `E0101`, `E0112`, `E0153`, and `E0192` diagnostics.
 
 ### Used By / Referenced From
-- [Toolchain Services Index](../README.md) — Navigates consolidated LSP and DAP specifications.
+- [Toolchain Services Index](../README.md): Navigates consolidated LSP and DAP specifications.

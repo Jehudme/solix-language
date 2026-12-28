@@ -35,19 +35,19 @@ For block-bodied lambdas (`LambdaBody::Block`), `populate_reassigned_locals_from
 
 Back at the enclosing function's `Expression::Lambda` site in `emitter.rs`, the emitter reserves a placeholder slot in `synthesized_functions` (preserving deterministic `lambda_id` ordering even when nested lambdas are synthesized inside the body), runs `synthesize_lambda_function_with_context`, and stores the resulting `CompiledFunction` into its assigned slot.
 
-To materialize the closure value into `dst`, the emitter branches on `captured_vars.len()`. When `capture_count == 0`—as well as when referencing a named top-level or static function as a first-class function value—it emits `OpCode::PackClosure` with `cap_base = 0` and `capture_count = 0`. When `capture_count > 0`, it reserves a contiguous window `cap_base = allocator.alloc_window(capture_count)?`, looks up each captured variable in `allocator.lookup_local` (raising `E0312` `EmissionError::SymbolNotFound` if missing), emits `OpCode::Mov` into `cap_base + idx`, emits `OpCode::PackClosure` targeting `dst` with `(lambda_id as u16, cap_base, capture_count as u8)`, and releases the window with `allocator.free_window`.
+To materialize the closure value into `dst`, the emitter branches on `captured_vars.len()`. When `capture_count == 0`, as well as when referencing a named top-level or static function as a first-class function value, it emits `OpCode::PackClosure` with `cap_base = 0` and `capture_count = 0`. When `capture_count > 0`, it reserves a contiguous window `cap_base = allocator.alloc_window(capture_count)?`, looks up each captured variable in `allocator.lookup_local` (raising `E0312` `EmissionError::SymbolNotFound` if missing), emits `OpCode::Mov` into `cap_base + idx`, emits `OpCode::PackClosure` targeting `dst` with `(lambda_id as u16, cap_base, capture_count as u8)`, and releases the window with `allocator.free_window`.
 
 ---
 
 ## References
 
 ### Uses / Redirects To
-- [Emitter Index](README.md) — Situates closure lowering within the bytecode emitter subsystem.
-- [Bytecode Emitter Driver](bytecode_emitter.md) — Triggers `find_free_variables` and `synthesize_lambda_function_with_context` when lowering `Expression::Lambda`.
-- [Register Allocator](register_allocator.md) — Provides `lookup_local` for capture analysis and contiguous windows for `PackClosure` / `UnpackCaptures`.
-- [ARC Insertion](arc_insertion.md) — Explains retain/release invariants applied to captured reference variables.
-- [Emission Errors](../../diagnostics/emission_errors.md) — Documents `E0312` (`SymbolNotFound`) and `E0303` (`ArgumentCountOverflow`) if capture counts exceed 255.
+- [Emitter Index](README.md): Situates closure lowering within the bytecode emitter subsystem.
+- [Bytecode Emitter Driver](bytecode_emitter.md): Triggers `find_free_variables` and `synthesize_lambda_function_with_context` when lowering `Expression::Lambda`.
+- [Register Allocator](register_allocator.md): Provides `lookup_local` for capture analysis and contiguous windows for `PackClosure` / `UnpackCaptures`.
+- [ARC Insertion](arc_insertion.md): Explains retain/release invariants applied to captured reference variables.
+- [Emission Errors](../../diagnostics/emission_errors.md): Documents `E0312` (`SymbolNotFound`) and `E0303` (`ArgumentCountOverflow`) if capture counts exceed 255.
 
 ### Used By / Referenced From
-- [Emitter Index](README.md) — Indexes this specification as the lambda and closure lowering module.
-- [Bytecode Emitter Driver](bytecode_emitter.md) — Delegates lambda function synthesis to `closures.rs`.
+- [Emitter Index](README.md): Indexes this specification as the lambda and closure lowering module.
+- [Bytecode Emitter Driver](bytecode_emitter.md): Delegates lambda function synthesis to `closures.rs`.

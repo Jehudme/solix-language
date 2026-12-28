@@ -83,9 +83,9 @@ Workflows consume the script's outputs through three optional file flags: `--jso
 ## References
 
 ### Uses / Redirects To
-- [Publishing Index](README.md) — Parent category overview organizing all release and documentation publishing tools.
+- [Publishing Index](README.md): Parent category overview organizing all release and documentation publishing tools.
 
 ### Used By / Referenced From
-- [Publishing Index](README.md) — Indexes `prepare_release_train.py` as the release-train coordinator.
-- [Production Release Workflow](../workflows/production_release.md) — Calls `prepare_release_train.py --write` during `workflow_dispatch` releases to compute version bumps and stage release notes.
-- [CICD Architecture](../../../architecture/cicd.md) — Documents the on-demand `dev -> master` production release pipeline powered by this script.
+- [Publishing Index](README.md): Indexes `prepare_release_train.py` as the release-train coordinator.
+- [Production Release Workflow](../workflows/production_release.md): Calls `prepare_release_train.py --write` during `workflow_dispatch` releases to compute version bumps and stage release notes.
+- [CICD Architecture](../../../architecture/cicd.md): Documents the on-demand `dev -> master` production release pipeline powered by this script.

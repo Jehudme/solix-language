@@ -103,7 +103,7 @@ Because `server.rs` registers `CodeLensOptions { resolve_provider: Some(false) }
 
 Before scanning declarations, `code_lenses` queries `workspace.project_manifest_for_uri(&snapshot.uri)` to read `manifest.main_entrypoint()` (defaulting to `"main"`) and `manifest.test_entrypoint()` (defaulting to `"test"`). It also reconstructs `file_package` by joining `ast.package` path segments with `"::"`.
 
-The traversal inspects both top-level `Declaration::Method` nodes and `ClassMember::Method` nodes nested inside `Declaration::Class`. For class member methods, `Modifier::Static` is mandatory for both `main` and `test` lenses—instance methods are never treated as runnable entry points. Entry-point matching uses `matches_entrypoint(candidate_name, qualifier, target_symbol)`, where `qualifier` is `file_package` for top-level methods or `"{file_package}::{class_name}"` (or `class_name` when no package is declared) for static class methods. A method matches if `candidate_name == target_symbol`, `target_symbol` ends with `"::{candidate_name}"`, or the qualified candidate matches or suffixes `target_symbol`.
+The traversal inspects both top-level `Declaration::Method` nodes and `ClassMember::Method` nodes nested inside `Declaration::Class`. For class member methods, `Modifier::Static` is mandatory for both `main` and `test` lenses, instance methods are never treated as runnable entry points. Entry-point matching uses `matches_entrypoint(candidate_name, qualifier, target_symbol)`, where `qualifier` is `file_package` for top-level methods or `"{file_package}::{class_name}"` (or `class_name` when no package is declared) for static class methods. A method matches if `candidate_name == target_symbol`, `target_symbol` ends with `"::{candidate_name}"`, or the qualified candidate matches or suffixes `target_symbol`.
 
 Test detection applies an additional convention: any top-level function or `static` class method whose name starts with `"test"` and whose parameter list is empty (`method_decl.parameters.is_empty()`) is classified as a test entry point alongside explicit `configured_test` matches. When a method matches both, `is_main` takes precedence over `is_test` (`if is_main { ... } else if is_test { ... }`).
 
@@ -152,22 +152,22 @@ When the user commits a new identifier, `rename_symbol_checked` runs four sequen
 ## References
 
 ### Uses / Redirects To
-- [LSP Index](README.md) — Parent category index for `solix-lsp`.
-- [Workspace & Manifest Resolution](protocol_and_workspace.md) — Provides `AnalysisSnapshot`, `BoundSemanticSnapshot::layouts`, `resolved_symbols`, and `workspace_root()`.
-- [Diagnostic Mapping & Doc Anchors](diagnostics_and_actions.md) — Provides `position_to_byte_offset` and `span_to_range`.
-- [Workspace & Manifest Resolution](protocol_and_workspace.md) — Provides `AnalysisSnapshot::ast`, `last_good_semantic`, and `WorkspaceManager::all_snapshots()`.
-- [Diagnostic Mapping & Doc Anchors](diagnostics_and_actions.md) — Provides `span_to_range` for UTF-16 outline and workspace location ranges.
-- [LSP Index](README.md) — Lists `hierarchy.rs` among the JSON-RPC capabilities provided by `solix-lsp`.
-- [LSP Server Protocol & Lifecycle](protocol_and_workspace.md) — Dispatches all six call and type hierarchy JSON-RPC requests.
-- [Workspace & Manifest Resolution](protocol_and_workspace.md) — Supplies `get_snapshot` and `all_snapshots()` for cross-file traversal.
-- [Go-To Definition & References](navigation_and_symbols.md) — Companion symbol navigation module operating on `AnalysisSnapshot`.
-- [LSP Index](README.md) — Lists `code_lens.rs` among the JSON-RPC capabilities provided by `solix-lsp`.
-- [LSP Server Protocol & Lifecycle](protocol_and_workspace.md) — Configures `CodeLensOptions` with `resolve_provider: Some(false)` and dispatches `textDocument/codeLens`.
-- [Workspace & Manifest Resolution](protocol_and_workspace.md) — Supplies `project_manifest_for_uri` and `all_snapshots()` for entry-point configuration and reference counting.
-- [LSP Index](README.md) — Lists `rename.rs` among the JSON-RPC capabilities provided by `solix-lsp`.
-- [LSP Server Protocol & Lifecycle](protocol_and_workspace.md) — Registers `prepare_provider: Some(true)` and maps `rename_symbol_checked` errors to JSON-RPC `invalid_params`.
-- [Go-To Definition & References](navigation_and_symbols.md) — Provides `find_references(..., true)` for multi-file declaration and reference span collection.
-- [Workspace & Manifest Resolution](protocol_and_workspace.md) — Supplies `AnalysisSnapshot` and `WorkspaceManager` state.
+- [LSP Index](README.md): Parent category index for `solix-lsp`.
+- [Workspace & Manifest Resolution](protocol_and_workspace.md): Provides `AnalysisSnapshot`, `BoundSemanticSnapshot::layouts`, `resolved_symbols`, and `workspace_root()`.
+- [Diagnostic Mapping & Doc Anchors](diagnostics_and_actions.md): Provides `position_to_byte_offset` and `span_to_range`.
+- [Workspace & Manifest Resolution](protocol_and_workspace.md): Provides `AnalysisSnapshot::ast`, `last_good_semantic`, and `WorkspaceManager::all_snapshots()`.
+- [Diagnostic Mapping & Doc Anchors](diagnostics_and_actions.md): Provides `span_to_range` for UTF-16 outline and workspace location ranges.
+- [LSP Index](README.md): Lists `hierarchy.rs` among the JSON-RPC capabilities provided by `solix-lsp`.
+- [LSP Server Protocol & Lifecycle](protocol_and_workspace.md): Dispatches all six call and type hierarchy JSON-RPC requests.
+- [Workspace & Manifest Resolution](protocol_and_workspace.md): Supplies `get_snapshot` and `all_snapshots()` for cross-file traversal.
+- [Go-To Definition & References](navigation_and_symbols.md): Companion symbol navigation module operating on `AnalysisSnapshot`.
+- [LSP Index](README.md): Lists `code_lens.rs` among the JSON-RPC capabilities provided by `solix-lsp`.
+- [LSP Server Protocol & Lifecycle](protocol_and_workspace.md): Configures `CodeLensOptions` with `resolve_provider: Some(false)` and dispatches `textDocument/codeLens`.
+- [Workspace & Manifest Resolution](protocol_and_workspace.md): Supplies `project_manifest_for_uri` and `all_snapshots()` for entry-point configuration and reference counting.
+- [LSP Index](README.md): Lists `rename.rs` among the JSON-RPC capabilities provided by `solix-lsp`.
+- [LSP Server Protocol & Lifecycle](protocol_and_workspace.md): Registers `prepare_provider: Some(true)` and maps `rename_symbol_checked` errors to JSON-RPC `invalid_params`.
+- [Go-To Definition & References](navigation_and_symbols.md): Provides `find_references(..., true)` for multi-file declaration and reference span collection.
+- [Workspace & Manifest Resolution](protocol_and_workspace.md): Supplies `AnalysisSnapshot` and `WorkspaceManager` state.
 
 ### Used By / Referenced From
-- [Toolchain Services Index](../README.md) — Navigates consolidated LSP and DAP specifications.
+- [Toolchain Services Index](../README.md): Navigates consolidated LSP and DAP specifications.

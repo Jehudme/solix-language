@@ -16,9 +16,9 @@ Consolidated behavioral specification covering: breakpoints, state, evaluator.
 
 `DapController` in [`controller.rs`](../../../../../crates/solix-dap/src/controller.rs) implements the runtime's [`VmDebugHook`](../../../runtime/embedding/virtual_machine.md) trait to bridge source-level debugging requests with instruction-by-instruction VM execution. It maintains active line breakpoints (`BreakpointEntry`), function entry breakpoints (`FunctionBreakpointEntry`), exception filters, an atomic asynchronous pause flag, and the active `SteppingState` defined in [`state.rs`](../../../../../crates/solix-dap/src/state.rs).
 
-Because a single source line can compile to multiple bytecode instructions—and non-executable lines such as comments or blank lines emit no instructions—`solix-dap` resolves every requested breakpoint against the `SourceMapEntry` table of each compiled function. `resolve_breakpoint_location` snaps the user's requested line to the earliest executable `SourceMapEntry` at or after that line, recording the exact `function_id`, `verified_line`, and `instruction_pc` so `before_instruction` can match breakpoints with an integer comparison.
+Because a single source line can compile to multiple bytecode instructions, and non-executable lines such as comments or blank lines emit no instructions, `solix-dap` resolves every requested breakpoint against the `SourceMapEntry` table of each compiled function. `resolve_breakpoint_location` snaps the user's requested line to the earliest executable `SourceMapEntry` at or after that line, recording the exact `function_id`, `verified_line`, and `instruction_pc` so `before_instruction` can match breakpoints with an integer comparison.
 
-When execution resumes via `Continue`, `Next`, `StepIn`, or `StepOut`, `run_until_stop` clears transient variable references and calls `virtual_machine.run_debug(controller)`. On every instruction—and on thrown or uncaught exceptions—`DapController` returns `DebugSignal::Pause` or `DebugSignal::Continue`, which `run_until_stop` translates into DAP `Stopped`, `Terminated`, or `Exited` events.
+When execution resumes via `Continue`, `Next`, `StepIn`, or `StepOut`, `run_until_stop` clears transient variable references and calls `virtual_machine.run_debug(controller)`. On every instruction, and on thrown or uncaught exceptions, `DapController` returns `DebugSignal::Pause` or `DebugSignal::Continue`, which `run_until_stop` translates into DAP `Stopped`, `Terminated`, or `Exited` events.
 
 > [!IMPORTANT]
 > If a client registers line breakpoints before `Command::Launch` completes, `process_set_breakpoints` records them with `function_id: None` (`verified: false`). Once the VM is constructed during launch, `server.rs` re-runs `resolve_breakpoint_location` and emits `Event::Breakpoint` (`BreakpointEventReason::Changed`) to verify them.
@@ -45,7 +45,7 @@ After breakpoint checks pass, `before_instruction` evaluates `controller.steppin
 
 `SteppingState::None` is active during `Continue` and allows free execution until a breakpoint, exception, or `Pause` request interrupts it. `SteppingState::StepOver` is armed by `Command::Next` with `(start_call_depth, start_file_path, start_line_number)`; it pauses only when `current_frame_depth <= start_call_depth`, `current_line_number > 0`, and either the source line or file path has changed, ensuring called functions run to completion without stopping. `SteppingState::StepIn` is armed by `Command::StepIn` with `(start_file_path, start_line_number)` and pauses on any line or file change where `current_line_number > 0`, entering callees that carry source maps. `SteppingState::StepOut` is armed by `Command::StepOut` with `target_call_depth` and pauses as soon as `current_frame_depth < target_call_depth`. Whenever any stepping mode triggers, `stepping_state` resets to `SteppingState::None` and `last_pause_reason` is set to `"step"`.
 
-When `virtual_machine.run_debug(controller)` returns to `run_until_stop`, buffered stdout is flushed and `DebugSignal::Pause` emits `Event::Stopped` with a `StoppedEventReason` mapped from `last_pause_reason` (`"breakpoint"`, `"step"`, `"pause"`, `"exception"`, defaulting to `Step`). `DebugSignal::Continue` with a halted VM or empty `call_frames`—or `DebugSignal::Terminate`—emits `Event::Terminated(None)` and `Event::Exited` with the VM's exit code.
+When `virtual_machine.run_debug(controller)` returns to `run_until_stop`, buffered stdout is flushed and `DebugSignal::Pause` emits `Event::Stopped` with a `StoppedEventReason` mapped from `last_pause_reason` (`"breakpoint"`, `"step"`, `"pause"`, `"exception"`, defaulting to `Step`). `DebugSignal::Continue` with a halted VM or empty `call_frames`, or `DebugSignal::Terminate`, emits `Event::Terminated(None)` and `Event::Exited` with the VM's exit code.
 
 ---
 
@@ -102,13 +102,13 @@ Alongside `evaluate_expression_in_frame`, `evaluator.rs` exports two helper func
 `evaluate_expression_in_frame` first strips matching balanced outer parentheses via `strip_enclosing_parentheses` and trims whitespace, returning `"Empty expression"` if nothing remains. It then checks literals (`true`, `false`, `null`, `i32`, `i64`, `L`/`l`-suffixed `i64`, and `f64`) before scanning for operators at parenthesis depth zero using `find_operator_at_zero_depth`.
 
 Operators are resolved from lowest to highest precedence:
-1. **Logical Disjunction (`||`)** — Scanned left-to-right at depth zero with short-circuiting; requires `Value::Bool` operands.
-2. **Logical Conjunction (`&&`)** — Scanned left-to-right at depth zero with short-circuiting; requires `Value::Bool` operands.
-3. **Binary Comparisons (`==`, `!=`, `<=`, `>=`, `<`, `>`)** — Evaluated before unary `!` and `-` so expressions such as `!flag == false` or `count > -1` parse cleanly. Supports widening between `I32`, `I64`, and `F64`, `Bool` equality, `Ref` address equality, and `Null` vs `Ref(0)` checks.
-4. **Additive & Multiplicative Arithmetic (`+`, `-`, then `*`, `/`, `%`)** — Scanned right-to-left for left-associativity (skipping leading unary `-`). Integer operations use `wrapping_add`, `wrapping_sub`, `wrapping_mul`, `wrapping_div`, and `wrapping_rem`, returning explicit errors on division or modulo by zero and widening `I32 -> I64 -> F64` across mixed numeric types.
-5. **Unary Operators (`!`, `-`)** — Prefix `!` negates `Value::Bool`, while prefix `-` negates `Value::I32`, `Value::I64`, or `Value::F64`.
-6. **Member Access (`.`) & Array Indexing (`[...]`)** — Dot access scans right-to-left at depth zero for chaining (such as `player.position.coord`), evaluating the receiver to `Value::Ref(heap_address)` and searching `virtual_machine.inspect_object_fields(heap_address)`. Bracket indexing uses `find_matching_open_bracket`, requires a non-negative `I32` or `I64` index, and bounds-checks against `virtual_machine.inspect_array_elements(array_heap_address)`.
-7. **Symbol Lookup** — Resolves `r<number>` against `target_frame.register_base + register_number` in `register_stack`, then searches `virtual_machine.inspect_frame_locals(frame_index)`, and finally checks `static_<index>` in `virtual_machine.static_slots`.
+1. **Logical Disjunction (`||`)** - Scanned left-to-right at depth zero with short-circuiting; requires `Value::Bool` operands.
+2. **Logical Conjunction (`&&`)** - Scanned left-to-right at depth zero with short-circuiting; requires `Value::Bool` operands.
+3. **Binary Comparisons (`==`, `!=`, `<=`, `>=`, `<`, `>`)** - Evaluated before unary `!` and `-` so expressions such as `!flag == false` or `count > -1` parse cleanly. Supports widening between `I32`, `I64`, and `F64`, `Bool` equality, `Ref` address equality, and `Null` vs `Ref(0)` checks.
+4. **Additive & Multiplicative Arithmetic (`+`, `-`, then `*`, `/`, `%`)** - Scanned right-to-left for left-associativity (skipping leading unary `-`). Integer operations use `wrapping_add`, `wrapping_sub`, `wrapping_mul`, `wrapping_div`, and `wrapping_rem`, returning explicit errors on division or modulo by zero and widening `I32 -> I64 -> F64` across mixed numeric types.
+5. **Unary Operators (`!`, `-`)** - Prefix `!` negates `Value::Bool`, while prefix `-` negates `Value::I32`, `Value::I64`, or `Value::F64`.
+6. **Member Access (`.`) & Array Indexing (`[...]`)** - Dot access scans right-to-left at depth zero for chaining (such as `player.position.coord`), evaluating the receiver to `Value::Ref(heap_address)` and searching `virtual_machine.inspect_object_fields(heap_address)`. Bracket indexing uses `find_matching_open_bracket`, requires a non-negative `I32` or `I64` index, and bounds-checks against `virtual_machine.inspect_array_elements(array_heap_address)`.
+7. **Symbol Lookup** - Resolves `r<number>` against `target_frame.register_base + register_number` in `register_stack`, then searches `virtual_machine.inspect_frame_locals(frame_index)`, and finally checks `static_<index>` in `virtual_machine.static_slots`.
 
 #### Hit-Count Conditions & Logpoint Interpolation
 
@@ -127,18 +127,18 @@ When `Command::Evaluate` arrives in [`server.rs`](../../../../../crates/solix-da
 ## References
 
 ### Uses / Redirects To
-- [DAP Index](README.md) — Parent category overview of the `solix-dap` subsystem.
-- [DAP Server & Message Transport](session_and_launch.md) — Dispatches `SetBreakpoints`, `SetFunctionBreakpoints`, `SetExceptionBreakpoints`, `Continue`, `Next`, `StepIn`, `StepOut`, and `Pause`.
-- [Debuggee Compilation & Launch Pipeline](session_and_launch.md) — Compiles debuggees with `SourceMapEntry` tables and re-resolves pre-launch breakpoints.
-- [Interactive Debug Expression Evaluator](execution_and_inspection.md) — Evaluates conditional breakpoint guards, hit-count expressions, and logpoint templates.
-- [Virtual Machine](../../../runtime/embedding/virtual_machine.md) — Defines `VmDebugHook`, `DebugSignal`, and `VirtualMachine::run_debug`.
-- [DAP Server & Message Transport](session_and_launch.md) — Dispatches `Threads`, `StackTrace`, `Scopes`, `Variables`, and `SetVariable` requests.
-- [Debuggee Compilation & Launch Pipeline](session_and_launch.md) — Provides `launch_project_root` used to canonicalize relative stack frame paths.
-- [Source Breakpoint Resolution & Execution Control](execution_and_inspection.md) — Calls `reset_transient_references()` on resume and `resolve_source_location` for stack frames.
-- [Interactive Debug Expression Evaluator](execution_and_inspection.md) — Shares `VariableReferenceManager` child allocation and `format_runtime_value_with_vm` for `Evaluate` results.
-- [Virtual Machine](../../../runtime/embedding/virtual_machine.md) — Exposes `inspect_frame_locals`, `inspect_object_fields`, `inspect_array_elements`, `mutate_register`, `call_frames`, `register_stack`, `static_slots`, and `heap`.
-- [Threads, Stack Frames, Scopes & Variables](execution_and_inspection.md) — Provides `VariableReferenceManager` child handles and `format_runtime_value_with_vm` for `Evaluate` responses.
-- [Virtual Machine](../../../runtime/embedding/virtual_machine.md) — Exposes `inspect_frame_locals`, `inspect_object_fields`, `inspect_array_elements`, `register_stack`, and `static_slots`.
+- [DAP Index](README.md): Parent category overview of the `solix-dap` subsystem.
+- [DAP Server & Message Transport](session_and_launch.md): Dispatches `SetBreakpoints`, `SetFunctionBreakpoints`, `SetExceptionBreakpoints`, `Continue`, `Next`, `StepIn`, `StepOut`, and `Pause`.
+- [Debuggee Compilation & Launch Pipeline](session_and_launch.md): Compiles debuggees with `SourceMapEntry` tables and re-resolves pre-launch breakpoints.
+- [Interactive Debug Expression Evaluator](execution_and_inspection.md): Evaluates conditional breakpoint guards, hit-count expressions, and logpoint templates.
+- [Virtual Machine](../../../runtime/embedding/virtual_machine.md): Defines `VmDebugHook`, `DebugSignal`, and `VirtualMachine::run_debug`.
+- [DAP Server & Message Transport](session_and_launch.md): Dispatches `Threads`, `StackTrace`, `Scopes`, `Variables`, and `SetVariable` requests.
+- [Debuggee Compilation & Launch Pipeline](session_and_launch.md): Provides `launch_project_root` used to canonicalize relative stack frame paths.
+- [Source Breakpoint Resolution & Execution Control](execution_and_inspection.md): Calls `reset_transient_references()` on resume and `resolve_source_location` for stack frames.
+- [Interactive Debug Expression Evaluator](execution_and_inspection.md): Shares `VariableReferenceManager` child allocation and `format_runtime_value_with_vm` for `Evaluate` results.
+- [Virtual Machine](../../../runtime/embedding/virtual_machine.md): Exposes `inspect_frame_locals`, `inspect_object_fields`, `inspect_array_elements`, `mutate_register`, `call_frames`, `register_stack`, `static_slots`, and `heap`.
+- [Threads, Stack Frames, Scopes & Variables](execution_and_inspection.md): Provides `VariableReferenceManager` child handles and `format_runtime_value_with_vm` for `Evaluate` responses.
+- [Virtual Machine](../../../runtime/embedding/virtual_machine.md): Exposes `inspect_frame_locals`, `inspect_object_fields`, `inspect_array_elements`, `register_stack`, and `static_slots`.
 
 ### Used By / Referenced From
-- [Toolchain Services Index](../README.md) — Navigates consolidated LSP and DAP specifications.
+- [Toolchain Services Index](../README.md): Navigates consolidated LSP and DAP specifications.

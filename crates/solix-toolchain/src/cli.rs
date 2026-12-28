@@ -167,8 +167,8 @@ pub struct WikiArgs {
     #[arg(long)]
     pub no_open: bool,
 
-    /// Export a copy of the offline HTML documentation portal to a target directory
-    #[arg(short, long, value_name = "DIR")]
+    /// Export a copy of the offline documentation portal to a target directory or `.zip` archive
+    #[arg(short, long, value_name = "PATH")]
     pub output: Option<PathBuf>,
 
     /// Print only the resolved `index.html` filesystem path
@@ -178,6 +178,10 @@ pub struct WikiArgs {
     /// Render offline HTML docs for a package target (project directory, `.slxp` archive, or installed `<name>[@<version>]`)
     #[arg(long, value_name = "TARGET")]
     pub pkg: Option<String>,
+
+    /// Export raw Markdown package docs instead of rendered HTML (use with `--pkg`)
+    #[arg(long)]
+    pub raw: bool,
 
     /// Optional package store root directory override when resolving `--pkg` and dependencies
     #[arg(long, value_name = "DIR")]
@@ -258,6 +262,14 @@ pub struct BuildArgs {
     /// Disable pre-emission AST dead-code pruning
     #[arg(long, conflicts_with = "strip_dead_code")]
     pub no_strip_dead_code: bool,
+
+    /// Bundle package documentation (`docs/`) into the built `.slxp` archive
+    #[arg(long, conflicts_with = "no_docs")]
+    pub docs: bool,
+
+    /// Disable bundling package documentation (`docs/`) into the built `.slxp` archive
+    #[arg(long, conflicts_with = "docs")]
+    pub no_docs: bool,
 
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
@@ -436,6 +448,14 @@ pub struct CompileSourceArgs {
     #[arg(long, conflicts_with = "strip_dead_code")]
     pub no_strip_dead_code: bool,
 
+    /// Bundle package documentation (`docs/`) into the output metadata/options
+    #[arg(long, conflicts_with = "no_docs")]
+    pub docs: bool,
+
+    /// Disable bundling package documentation (`docs/`)
+    #[arg(long, conflicts_with = "docs")]
+    pub no_docs: bool,
+
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
     pub disasm: bool,
@@ -531,6 +551,14 @@ pub struct CompilePackageArgs {
     /// Disable pre-emission AST dead-code pruning
     #[arg(long, conflicts_with = "strip_dead_code")]
     pub no_strip_dead_code: bool,
+
+    /// Bundle package documentation (`docs/`) into the output metadata/options
+    #[arg(long, conflicts_with = "no_docs")]
+    pub docs: bool,
+
+    /// Disable bundling package documentation (`docs/`)
+    #[arg(long, conflicts_with = "docs")]
+    pub no_docs: bool,
 
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
@@ -684,6 +712,14 @@ pub struct CompileArgs {
     /// Disable pre-emission AST dead-code pruning
     #[arg(long, conflicts_with = "strip_dead_code")]
     pub no_strip_dead_code: bool,
+
+    /// Bundle package documentation (`docs/`) into the output metadata/options
+    #[arg(long, conflicts_with = "no_docs")]
+    pub docs: bool,
+
+    /// Disable bundling package documentation (`docs/`)
+    #[arg(long, conflicts_with = "docs")]
+    pub no_docs: bool,
 
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]

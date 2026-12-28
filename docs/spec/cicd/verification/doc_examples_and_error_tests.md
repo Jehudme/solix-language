@@ -25,9 +25,9 @@ Cross-checks registered diagnostic error codes (`E00xx`–`E04xx`, `E9xxx`) agai
 ## References
 
 ### Uses / Redirects To
-- [Comprehensive Documentation Verifier](doc_verification.md) — Complementary structural and parity auditor.
-- [Continuous Integration Workflow](../workflows/ci.md) — Runs both scripts inside `lint-and-docs`.
+- [Comprehensive Documentation Verifier](doc_verification.md): Complementary structural and parity auditor.
+- [Continuous Integration Workflow](../workflows/ci.md): Runs both scripts inside `lint-and-docs`.
 
 ### Used By / Referenced From
-- [Verification Index](README.md) — Indexes all CI verification scripts.
-- [CICD Architecture](../../../architecture/cicd.md) — Summarizes the `lint-and-docs` verification gates.
+- [Verification Index](README.md): Indexes all CI verification scripts.
+- [CICD Architecture](../../../architecture/cicd.md): Summarizes the `lint-and-docs` verification gates.

@@ -25,4 +25,4 @@ Meta-attribute specifying the allowed multiplicity range `[min, max]` for an att
 - [Built-in Attributes Index](../builtins.md) · [Attributes Overview](../README.md)
 
 ### Used By / Referenced From
-- [Built-in Attributes Index](../builtins.md) — Indexes this built-in attribute.
+- [Built-in Attributes Index](../builtins.md): Indexes this built-in attribute.

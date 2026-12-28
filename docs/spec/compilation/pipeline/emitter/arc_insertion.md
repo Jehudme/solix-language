@@ -19,7 +19,7 @@ The emitter distinguishes between **owned** expression results (newly allocated 
 
 ## Ownership Classification and Reference Tracking
 
-The emitter tracks which virtual registers hold reference-counted values inside `CompiledFunction::reference_registers` via `Emitter::track_reference_register`. Whenever a local variable or compiler-managed temporary (such as a `catch` variable or pending-exception slot) holds a type for which `Type::is_reference_type()` is `true`—or an unspecialized `Type::GenericParameter` or `Type::Unresolved` that may instantiate to a reference type—its register index is recorded in `reference_registers` and associated with the active lexical scope in [`RegisterAllocator`](register_allocator.md).
+The emitter tracks which virtual registers hold reference-counted values inside `CompiledFunction::reference_registers` via `Emitter::track_reference_register`. Whenever a local variable or compiler-managed temporary (such as a `catch` variable or pending-exception slot) holds a type for which `Type::is_reference_type()` is `true`, or an unspecialized `Type::GenericParameter` or `Type::Unresolved` that may instantiate to a reference type, its register index is recorded in `reference_registers` and associated with the active lexical scope in [`RegisterAllocator`](register_allocator.md).
 
 To avoid redundant retain/release pairs, `Emitter::is_reference_expr` identifies expressions that yield reference-typed values, while `Emitter::is_borrowed_reference` determines whether evaluating an expression produces an unowned alias or a fresh `+1` owned reference. Identifiers (excluding direct function symbols), member accesses (excluding static function symbols), array element accesses, and casts wrapping a borrowed expression return `true` from `is_borrowed_reference`. Conversely, `NewInstance`, `ArrayCreation`, `ArrayLiteral`, `TupleCreation`, `Lambda`, and call expressions return `false` because the callee or allocator already transfers an owned `+1` reference to the destination register.
 
@@ -27,7 +27,7 @@ To avoid redundant retain/release pairs, `Emitter::is_reference_expr` identifies
 
 When initializing a reference-typed local variable in `emit_variable_declaration_statement`, the emitter evaluates the initializer expression and checks `is_borrowed_reference(init)`. If the initializer is borrowed, the emitter emits `OpCode::IncRef` on the target local register so the new binding holds its own strong reference; if the initializer is already owned (for example, `new User()`), no `IncRef` is emitted because ownership transfers directly into `local_reg`.
 
-Reassigning an existing reference-typed local variable requires careful ordering to preserve soundness under self-assignment and aliasing. In `emit_expression` for `Expression::Assignment`, the emitter first evaluates the right-hand side into `r_val`, emits `OpCode::IncRef` on `r_val` when `is_borrowed_reference(value)` holds, and only *then* emits `OpCode::DecRef` on `local_reg` before moving `r_val` into `local_reg`. Incrementing the new value before decrementing the old value guarantees that assigning a variable to itself—or to another alias of the sole remaining reference—never drops the reference count to zero prematurely.
+Reassigning an existing reference-typed local variable requires careful ordering to preserve soundness under self-assignment and aliasing. In `emit_expression` for `Expression::Assignment`, the emitter first evaluates the right-hand side into `r_val`, emits `OpCode::IncRef` on `r_val` when `is_borrowed_reference(value)` holds, and only *then* emits `OpCode::DecRef` on `local_reg` before moving `r_val` into `local_reg`. Incrementing the new value before decrementing the old value guarantees that assigning a variable to itself, or to another alias of the sole remaining reference, never drops the reference count to zero prematurely.
 
 > [!IMPORTANT]
 > Direct evaluation into `local_reg` (`is_direct_eval_safe`) is explicitly disabled whenever `is_ref` is `true`. Evaluating an expression directly into an occupied reference register would overwrite the previous handle before `DecRef` could release it, leaking the prior heap object.
@@ -44,7 +44,7 @@ Early control-flow transfers (`break`, `continue`, and `return`) unwind active s
 
 Returning a value from a function in `emit_return_statement` applies a move optimization when the returned expression is an owned local variable (`aliases_local` is `true`, meaning the expression is a simple `Expression::Identifier` whose local slot equals `evaluated_return_register`, and `is_returning_owned_local` is `true`). When `finally_stack` is empty, the emitter avoids an unnecessary `IncRef`/`DecRef` pair on that local variable: it calls `emit_return_arc_cleanup(Some(active_return_register))`, which emits `OpCode::DecRef` for every active reference register across all enclosing scopes *except* `active_return_register`, and then emits `OpCode::ReturnValue` to transfer the local's `+1` reference directly to the caller.
 
-If the returned expression is a borrowed reference that does not alias a local variable (such as a field read `this.name` or array element `items[0]`), and `finally_stack` is empty, the emitter emits `OpCode::IncRef` on `evaluated_return_register` before calling `emit_return_arc_cleanup(Some(active_return_register))`. This ensures the caller receives an independent `+1` reference even as all local frame registers—including the aggregate container holding the borrowed field—are released.
+If the returned expression is a borrowed reference that does not alias a local variable (such as a field read `this.name` or array element `items[0]`), and `finally_stack` is empty, the emitter emits `OpCode::IncRef` on `evaluated_return_register` before calling `emit_return_arc_cleanup(Some(active_return_register))`. This ensures the caller receives an independent `+1` reference even as all local frame registers, including the aggregate container holding the borrowed field, are released.
 
 > [!WARNING]
 > When `finally_stack` is non-empty and `aliases_local` is `true`, move optimization is bypassed. Because inline `finally` blocks execute *before* `ReturnValue` and may mutate or reassign the local variable, `emit_return_statement` copies `evaluated_return_register` into a fresh temporary `saved_reg`, emits `OpCode::IncRef` on `saved_reg` for reference types, executes `emit_active_finally_blocks_up_to(0)`, and then calls `emit_return_arc_cleanup(Some(saved_reg))` so the snapshotted return value cannot be corrupted or prematurely freed by `finally` cleanup.
@@ -78,14 +78,14 @@ Consider a function taking a borrowed object parameter `a` (`r0`), allocating an
 ## References
 
 ### Uses / Redirects To
-- [Register Allocator](register_allocator.md) — Defines lexical `ScopeLevel` tracking, `current_scope_allocated()`, and `all_allocated_registers()` consumed by ARC cleanup helpers.
-- [Control Flow Lowering](control_flow.md) — Coordinates `LoopContext`, `return` statement lowering, and block-exit `DecRef` emission across branches and loops.
-- [Exception Tables](exception_tables.md) — Records `try_ref_regs` inside `ExceptionHandlerEntry` and reserves live registers across `catch` clauses for exceptional unwinding.
-- [Runtime ARC Memory Management](../../../runtime/memory/arc.md) — Specifies runtime `IncRef`/`DecRef` execution, `BlockHeader` reference counts, and destructor dispatch.
-- [Runtime VM ISA](../../../runtime/execution/isa.md) — Documents the 8-byte binary encoding of `IncRef`, `DecRef`, `ReturnValue`, and `Return`.
+- [Register Allocator](register_allocator.md): Defines lexical `ScopeLevel` tracking, `current_scope_allocated()`, and `all_allocated_registers()` consumed by ARC cleanup helpers.
+- [Control Flow Lowering](control_flow.md): Coordinates `LoopContext`, `return` statement lowering, and block-exit `DecRef` emission across branches and loops.
+- [Exception Tables](exception_tables.md): Records `try_ref_regs` inside `ExceptionHandlerEntry` and reserves live registers across `catch` clauses for exceptional unwinding.
+- [Runtime ARC Memory Management](../../../runtime/memory/arc.md): Specifies runtime `IncRef`/`DecRef` execution, `BlockHeader` reference counts, and destructor dispatch.
+- [Runtime VM ISA](../../../runtime/execution/isa.md): Documents the 8-byte binary encoding of `IncRef`, `DecRef`, `ReturnValue`, and `Return`.
 
 ### Used By / Referenced From
-- [Bytecode Emitter Index](README.md) — Lists deterministic ARC insertion as a core responsibility of the register bytecode emitter.
-- [Compilation Architecture](../../../../architecture/compilation.md) — Integrates ARC insertion into the end-to-end compilation pipeline.
-- [Return Statement](../../../language/statements/control_flow/return.md) — Delegates return-value ownership transfer, move optimization, and `finally` snapshotting to this specification.
-- [Block Statement](../../../language/statements/control_flow/block.md) — References lexical scope-exit `DecRef` emission for deterministic local destruction.
+- [Bytecode Emitter Index](README.md): Lists deterministic ARC insertion as a core responsibility of the register bytecode emitter.
+- [Compilation Architecture](../../../../architecture/compilation.md): Integrates ARC insertion into the end-to-end compilation pipeline.
+- [Return Statement](../../../language/statements/control_flow/return.md): Delegates return-value ownership transfer, move optimization, and `finally` snapshotting to this specification.
+- [Block Statement](../../../language/statements/control_flow/block.md): References lexical scope-exit `DecRef` emission for deterministic local destruction.

@@ -10,7 +10,7 @@
 
 ## Summary
 
-All reference-counted heap entities manipulated by Solix bytecode—class instances (`ObjectInstance`), dynamic arrays (`ArrayInstance`), heterogeneous tuples (`TupleInstance`), and captured function environments (`Closure`)—share a uniform 8-byte payload header immediately following the 8-byte ARC `BlockHeader` in `VirtualHeap`. Separating the 8-byte memory-management header from the 8-byte type-specific payload header lets the [Memory Subsystem](../memory/object_layout.md) manage reference counts and cycle collection uniformly while execution instructions index fields, elements, and dispatch tables at fixed offsets.
+All reference-counted heap entities manipulated by Solix bytecode, class instances (`ObjectInstance`), dynamic arrays (`ArrayInstance`), heterogeneous tuples (`TupleInstance`), and captured function environments (`Closure`), share a uniform 8-byte payload header immediately following the 8-byte ARC `BlockHeader` in `VirtualHeap`. Separating the 8-byte memory-management header from the 8-byte type-specific payload header lets the [Memory Subsystem](../memory/object_layout.md) manage reference counts and cycle collection uniformly while execution instructions index fields, elements, and dispatch tables at fixed offsets.
 
 Virtual and interface method dispatch avoids runtime symbol hashing by indexing pre-relocated flat tables in `RuntimeContext`: `flat_vtables[vtable_id][slot]` for single-inheritance virtual calls (`CallVirtual`) and `flat_itables[vtable_id][iface_id][slot]` for interface dispatch (`CallInterface`). When a `CallVirtual` site consistently observes a single receiver `vtable_id`, [Inline Quickening](quickening.md) rewrites it to `CallVirtualDirect` backed by a `MonomorphicCallSite` cache entry.
 
@@ -60,14 +60,14 @@ String  | byte_len (u32) | tag_and_ref    | UTF-8 bytes directly at +0 .. +byte_
 ## References
 
 ### Uses / Redirects To
-- [Execution Index](README.md) — Parent execution subsystem overview.
-- [VM ISA](isa.md) — Object, array, tuple, closure, and dispatch opcodes (`0x61`–`0x91`, `0xA0`–`0xA4`).
-- [Call Frames](call_frames.md) — Stores `active_closure` for `Closure` invocations.
-- [Inline Quickening](quickening.md) — Monomorphic inline caching for `CallVirtual` -> `CallVirtualDirect`.
-- [Object Layout](../memory/object_layout.md) — ARC `BlockHeader` preceding every payload header.
-- [Runtime Traps](../errors/runtime_traps.md) — `R0004`, `R0005`, `R0006`, `R0007`, `R0017`, and `R0027` traps.
+- [Execution Index](README.md): Parent execution subsystem overview.
+- [VM ISA](isa.md): Object, array, tuple, closure, and dispatch opcodes (`0x61`–`0x91`, `0xA0`–`0xA4`).
+- [Call Frames](call_frames.md): Stores `active_closure` for `Closure` invocations.
+- [Inline Quickening](quickening.md): Monomorphic inline caching for `CallVirtual` -> `CallVirtualDirect`.
+- [Object Layout](../memory/object_layout.md): ARC `BlockHeader` preceding every payload header.
+- [Runtime Traps](../errors/runtime_traps.md): `R0004`, `R0005`, `R0006`, `R0007`, `R0017`, and `R0027` traps.
 
 ### Used By / Referenced From
-- [Execution Index](README.md) — Parent execution group.
-- [Value Model](value_model.md) — `Value::Ref(addr)` pointers targeting heap payloads.
-- [Interface Declaration](../../language/statements/declarations/interface.md) — Language-level interface contracts dispatched via `itable`.
+- [Execution Index](README.md): Parent execution group.
+- [Value Model](value_model.md): `Value::Ref(addr)` pointers targeting heap payloads.
+- [Interface Declaration](../../language/statements/declarations/interface.md): Language-level interface contracts dispatched via `itable`.

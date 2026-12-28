@@ -29,7 +29,7 @@ logical_and     ::= logical_or_expr { "&&" logical_or_expr } ;
 logical_or      ::= bitwise_or_expr { "||" bitwise_or_expr } ;
 ```
 
-In `tokens.rs`, `bool` is registered unconditionally in the keyword table as `TokenKind::PrimitiveBool`, meaning user identifiers cannot be named `bool`. By contrast, `true` and `false` are lexed by `handle_identifier` as `TokenKind::Identifier` and recognized contextually inside `parse_primary()` in `parser.rs`, where they construct `Expression::Literal { value: LiteralValue::Bool(true | false) }`. When an expression fails during recursive descent—such as a missing operand after `!`, `&&`, or `||`—the parser emits `E0103` (`ExpectedExpression`) and synchronizes at statement boundaries as described in [Parser Errors](../../compilation/diagnostics/parser_errors.md).
+In `tokens.rs`, `bool` is registered unconditionally in the keyword table as `TokenKind::PrimitiveBool`, meaning user identifiers cannot be named `bool`. By contrast, `true` and `false` are lexed by `handle_identifier` as `TokenKind::Identifier` and recognized contextually inside `parse_primary()` in `parser.rs`, where they construct `Expression::Literal { value: LiteralValue::Bool(true | false) }`. When an expression fails during recursive descent, such as a missing operand after `!`, `&&`, or `||`, the parser emits `E0103` (`ExpectedExpression`) and synchronizes at statement boundaries as described in [Parser Errors](../../compilation/diagnostics/parser_errors.md).
 
 Because `bool` is a primitive type keyword rather than a nominal path, it parses directly inside `parse_type_annotation()` without namespace resolution and may participate in composite annotations such as `bool[]`, `(bool, string)`, `tuple<bool, int32>`, and function pointer signatures like `bool(*)(int32)`. In `sizeof(bool)` and `default(bool)`, the parser accepts `"bool"` as the target `TypeAnnotation`, enabling compile-time byte-size queries and zero-initialized defaults (`false`).
 
@@ -119,17 +119,17 @@ In the anti-pattern above, `invalid_weak_flag` is rejected during Pass 2 class l
 ## References
 
 ### Uses / Redirects To
-- [Primitives Index](README.md) — Lists all 16 built-in Solix primitive value and reference types.
-- [Static Type System](../types.md) — Defines how `bool` integrates into type annotations, subtyping, and non-numeric rules.
-- [Lexical Grammar](../lexical.md) — Specifies the `bool` reserved keyword and contextual `true`/`false` identifier tokens.
-- [Binary Expressions](../expressions/binary.md) — Documents short-circuit `&&`/`||`, equality (`==`/`!=`), and relational operators returning `bool`.
-- [If Statement](../statements/control_flow/if.md) — Requires a strict `bool` condition expression enforced during Pass 3 type checking.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Verifies boolean predicate constraints and operator type compatibility.
-- [Runtime Value Model](../../runtime/execution/value_model.md) — Specifies `Value::Bool(bool)` and `TAG_BOOL` NaN-boxed representation.
+- [Primitives Index](README.md): Lists all 16 built-in Solix primitive value and reference types.
+- [Static Type System](../types.md): Defines how `bool` integrates into type annotations, subtyping, and non-numeric rules.
+- [Lexical Grammar](../lexical.md): Specifies the `bool` reserved keyword and contextual `true`/`false` identifier tokens.
+- [Binary Expressions](../expressions/binary.md): Documents short-circuit `&&`/`||`, equality (`==`/`!=`), and relational operators returning `bool`.
+- [If Statement](../statements/control_flow/if.md): Requires a strict `bool` condition expression enforced during Pass 3 type checking.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Verifies boolean predicate constraints and operator type compatibility.
+- [Runtime Value Model](../../runtime/execution/value_model.md): Specifies `Value::Bool(bool)` and `TAG_BOOL` NaN-boxed representation.
 
 ### Used By / Referenced From
-- [Primitives Index](README.md) — Categorizes `bool` among the 12 unboxed stack/register scalar primitives.
-- [Static Type System](../types.md) — References `bool` as the canonical predicate and logical scalar type.
-- [Literal Expression](../expressions/literal.md) — Describes `true` and `false` literal parsing and type inference.
-- [Conditional Statements](../statements/control_flow/README.md) — Depends on `bool` for `if`, `while`, `do..while`, `for`, and `assert` predicates.
-- [Weak Modifier](../modifiers/weak.md) — Excludes `bool` and all other value scalars via `E0229`.
+- [Primitives Index](README.md): Categorizes `bool` among the 12 unboxed stack/register scalar primitives.
+- [Static Type System](../types.md): References `bool` as the canonical predicate and logical scalar type.
+- [Literal Expression](../expressions/literal.md): Describes `true` and `false` literal parsing and type inference.
+- [Conditional Statements](../statements/control_flow/README.md): Depends on `bool` for `if`, `while`, `do..while`, `for`, and `assert` predicates.
+- [Weak Modifier](../modifiers/weak.md): Excludes `bool` and all other value scalars via `E0229`.

@@ -139,18 +139,18 @@ For code lines, `format_line_content` preserves string literals, character liter
 ## References
 
 ### Uses / Redirects To
-- [LSP Index](README.md) — Parent category index for `solix-lsp`.
-- [Workspace & Manifest Resolution](protocol_and_workspace.md) — Provides `get_live_snapshot`, `snapshot.tokens`, and `BoundSemanticSnapshot::resolved_symbols`.
-- [Diagnostic Mapping & Doc Anchors](diagnostics_and_actions.md) — Provides `byte_offset_to_position` for UTF-16 token start coordinates.
-- [LSP Index](README.md) — Lists `folding.rs` among the JSON-RPC capabilities provided by `solix-lsp`.
-- [LSP Server Protocol & Lifecycle](protocol_and_workspace.md) — Advertises `folding_range_provider` and dispatches `textDocument/foldingRange`.
-- [Workspace & Manifest Resolution](protocol_and_workspace.md) — Provides the `AnalysisSnapshot` containing `ast`, `tokens`, and `source_text`.
-- [LSP Index](README.md) — Lists `selection_range.rs` among the JSON-RPC capabilities provided by `solix-lsp`.
-- [LSP Server Protocol & Lifecycle](protocol_and_workspace.md) — Advertises `selection_range_provider` and dispatches `textDocument/selectionRange`.
-- [LSP Index](README.md) — Lists `formatter.rs` among the JSON-RPC capabilities provided by `solix-lsp`.
-- [LSP Server Protocol & Lifecycle](protocol_and_workspace.md) — Advertises document, range, and on-type formatting providers and routes requests to `formatter.rs`.
-- [Formatter Tool](../../tools/formatter.md) — Documents the standalone formatter engine shared across the toolchain.
-- [`solix fmt` Command](../../commands/fmt.md) — CLI subcommand invoking `solix_lsp::format_source` for directory formatting and `--check` CI gates.
+- [LSP Index](README.md): Parent category index for `solix-lsp`.
+- [Workspace & Manifest Resolution](protocol_and_workspace.md): Provides `get_live_snapshot`, `snapshot.tokens`, and `BoundSemanticSnapshot::resolved_symbols`.
+- [Diagnostic Mapping & Doc Anchors](diagnostics_and_actions.md): Provides `byte_offset_to_position` for UTF-16 token start coordinates.
+- [LSP Index](README.md): Lists `folding.rs` among the JSON-RPC capabilities provided by `solix-lsp`.
+- [LSP Server Protocol & Lifecycle](protocol_and_workspace.md): Advertises `folding_range_provider` and dispatches `textDocument/foldingRange`.
+- [Workspace & Manifest Resolution](protocol_and_workspace.md): Provides the `AnalysisSnapshot` containing `ast`, `tokens`, and `source_text`.
+- [LSP Index](README.md): Lists `selection_range.rs` among the JSON-RPC capabilities provided by `solix-lsp`.
+- [LSP Server Protocol & Lifecycle](protocol_and_workspace.md): Advertises `selection_range_provider` and dispatches `textDocument/selectionRange`.
+- [LSP Index](README.md): Lists `formatter.rs` among the JSON-RPC capabilities provided by `solix-lsp`.
+- [LSP Server Protocol & Lifecycle](protocol_and_workspace.md): Advertises document, range, and on-type formatting providers and routes requests to `formatter.rs`.
+- [Formatter Tool](../../tools/formatter.md): Documents the standalone formatter engine shared across the toolchain.
+- [`solix fmt` Command](../../commands/fmt.md): CLI subcommand invoking `solix_lsp::format_source` for directory formatting and `--check` CI gates.
 
 ### Used By / Referenced From
-- [Toolchain Services Index](../README.md) — Navigates consolidated LSP and DAP specifications.
+- [Toolchain Services Index](../README.md): Navigates consolidated LSP and DAP specifications.

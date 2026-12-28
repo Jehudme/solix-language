@@ -55,6 +55,211 @@ struct TocEntry {
     label: String,
 }
 
+/// Returns `true` when `path` ends with a `.zip` extension (case-insensitive).
+#[must_use]
+pub fn is_zip_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+}
+
+/// Exports package docs as an HTML portal directory, raw Markdown directory, or `.zip` archive.
+///
+/// # Errors
+/// Returns an error if the target cannot be resolved, contains unsafe archive entries, or fails to write output.
+pub fn export_package_docs(
+    target: &str,
+    pkg_dir_override: Option<&Path>,
+    output_path: Option<&Path>,
+    raw: bool,
+) -> Result<PathBuf> {
+    let want_zip = output_path.is_some_and(is_zip_path);
+    if raw {
+        return export_raw_package_docs(target, pkg_dir_override, output_path, want_zip);
+    }
+    if want_zip {
+        let Some(zip_dest) = output_path else {
+            bail!("Missing output path for .zip export");
+        };
+        let store_dir = resolve_wiki_store_dir(pkg_dir_override);
+        let temp_root = resolve_docs_cache_root(&store_dir).join("zip_staging");
+        let temp_portal = temp_root.join(format!("html-{}", std::process::id()));
+        if temp_portal.exists() {
+            let _ = fs::remove_dir_all(&temp_portal);
+        }
+        build_package_wiki_portal(target, pkg_dir_override, Some(&temp_portal))?;
+        let zip_result = zip_directory_to_file(&temp_portal, zip_dest);
+        let _ = fs::remove_dir_all(&temp_portal);
+        zip_result?;
+        return Ok(zip_dest.to_path_buf());
+    }
+    build_package_wiki_portal(target, pkg_dir_override, output_path)
+}
+
+fn export_raw_package_docs(
+    target: &str,
+    pkg_dir_override: Option<&Path>,
+    output_path: Option<&Path>,
+    want_zip: bool,
+) -> Result<PathBuf> {
+    let store_dir = resolve_wiki_store_dir(pkg_dir_override);
+    let docs_cache_root = resolve_docs_cache_root(&store_dir);
+    let staging_root = docs_cache_root.join("staging");
+    fs::create_dir_all(&staging_root)?;
+
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut packages: Vec<ResolvedDocPackage> = Vec::new();
+    collect_target_and_deps(
+        target,
+        &store_dir,
+        &staging_root,
+        true,
+        &mut visited,
+        &mut packages,
+    )?;
+    if packages.is_empty() {
+        bail!("No package could be resolved for '--pkg {target}'.");
+    }
+
+    let root_pkg = &packages[0];
+    let graph_hash16 = compute_graph_hash16(&packages);
+    let out_dir = match output_path {
+        Some(explicit) if !want_zip => explicit.to_path_buf(),
+        _ => docs_cache_root.join("raw").join(format!(
+            "{}-{}-{}",
+            sanitize_segment(&root_pkg.name),
+            sanitize_segment(&root_pkg.version),
+            graph_hash16
+        )),
+    };
+    if out_dir.exists() && want_zip {
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+    fs::create_dir_all(&out_dir)?;
+
+    let mut dep_name_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for package in &packages {
+        if !package.is_root {
+            *dep_name_counts.entry(package.name.clone()).or_insert(0) += 1;
+        }
+    }
+
+    for package in &packages {
+        if !package.docs_dir.is_dir() {
+            continue;
+        }
+        let target_dir = if package.is_root {
+            out_dir.clone()
+        } else {
+            let multi_version = dep_name_counts.get(&package.name).copied().unwrap_or(0) > 1;
+            let folder = if multi_version {
+                format!(
+                    "{}@{}",
+                    sanitize_segment(&package.name),
+                    sanitize_segment(&package.version)
+                )
+            } else {
+                sanitize_segment(&package.name)
+            };
+            out_dir.join("dependencies").join(folder)
+        };
+        copy_raw_docs_dir(&package.docs_dir, &target_dir, 0)?;
+    }
+
+    if want_zip {
+        let Some(zip_dest) = output_path else {
+            bail!("Missing output path for .zip export");
+        };
+        let zip_result = zip_directory_to_file(&out_dir, zip_dest);
+        let _ = fs::remove_dir_all(&out_dir);
+        zip_result?;
+        return Ok(zip_dest.to_path_buf());
+    }
+    Ok(out_dir)
+}
+
+fn copy_raw_docs_dir(src_dir: &Path, dst_dir: &Path, depth: usize) -> Result<()> {
+    if depth > MAX_WIKI_COPY_DEPTH {
+        bail!(
+            "Raw docs/ exceeds maximum directory nesting depth ({MAX_WIKI_COPY_DEPTH}) at '{}'",
+            src_dir.display()
+        );
+    }
+    fs::create_dir_all(dst_dir)?;
+    for entry in fs::read_dir(src_dir)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let meta = fs::symlink_metadata(&src_path)?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let dst_path = dst_dir.join(entry.file_name());
+        if meta.is_dir() {
+            copy_raw_docs_dir(&src_path, &dst_path, depth + 1)?;
+        } else if meta.is_file() && is_allowed_doc_asset(&src_path) {
+            fs::copy(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn zip_directory_to_file(src_dir: &Path, zip_path: &Path) -> Result<()> {
+    use zip::write::SimpleFileOptions;
+
+    if let Some(parent) = zip_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let out_file = fs::File::create(zip_path)
+        .with_context(|| format!("Failed to create zip archive '{}'", zip_path.display()))?;
+    let mut writer = zip::ZipWriter::new(out_file);
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    append_dir_to_zip(&mut writer, src_dir, src_dir, options, 0)?;
+    writer.finish()?;
+    Ok(())
+}
+
+fn append_dir_to_zip(
+    writer: &mut zip::ZipWriter<fs::File>,
+    root_dir: &Path,
+    current_dir: &Path,
+    options: zip::write::SimpleFileOptions,
+    depth: usize,
+) -> Result<()> {
+    use std::io::Write as _;
+
+    if depth > MAX_WIKI_COPY_DEPTH {
+        bail!(
+            "Zip export exceeds maximum directory nesting depth ({MAX_WIKI_COPY_DEPTH}) at '{}'",
+            current_dir.display()
+        );
+    }
+    let mut entries: Vec<PathBuf> = fs::read_dir(current_dir)?
+        .filter_map(|entry| entry.ok().map(|item| item.path()))
+        .collect();
+    entries.sort();
+    for path in entries {
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            append_dir_to_zip(writer, root_dir, &path, options, depth + 1)?;
+        } else if meta.is_file() {
+            let rel = path
+                .strip_prefix(root_dir)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            writer.start_file(&rel, options)?;
+            let data = fs::read(&path)?;
+            writer.write_all(&data)?;
+        }
+    }
+    Ok(())
+}
+
 /// Builds (or reuses from cache) a unified offline HTML portal for `--pkg <TARGET>`,
 /// including all direct dependencies of the root package and transitive `visibility: public`
 /// dependencies under `dependencies/<name>/`, using the exact same UI theme as `solix wiki`.
@@ -182,7 +387,7 @@ fn merge_solix_language_wiki(portal_dir: &Path, out_entries: &mut Vec<String>) -
         let src_dir = wiki_dir.join(section_name);
         if src_dir.is_dir() {
             let dst_dir = lang_root.join(section_name);
-            copied_pages += copy_wiki_section_rewritten(&src_dir, &dst_dir)?;
+            copied_pages += copy_wiki_section_rewritten(&src_dir, &dst_dir, 0)?;
         }
     }
 
@@ -228,7 +433,13 @@ fn merge_solix_language_wiki(portal_dir: &Path, out_entries: &mut Vec<String>) -
     Ok(copied_pages)
 }
 
-fn copy_wiki_section_rewritten(src_dir: &Path, dst_dir: &Path) -> Result<usize> {
+fn copy_wiki_section_rewritten(src_dir: &Path, dst_dir: &Path, depth: usize) -> Result<usize> {
+    if depth > MAX_WIKI_COPY_DEPTH {
+        bail!(
+            "Bundled wiki exceeds maximum directory nesting depth ({MAX_WIKI_COPY_DEPTH}) at '{}'",
+            src_dir.display()
+        );
+    }
     fs::create_dir_all(dst_dir)?;
     let mut html_count: usize = 0;
     for entry in fs::read_dir(src_dir)? {
@@ -236,7 +447,7 @@ fn copy_wiki_section_rewritten(src_dir: &Path, dst_dir: &Path) -> Result<usize> 
         let src_path = entry.path();
         let dst_path = dst_dir.join(entry.file_name());
         if src_path.is_dir() {
-            html_count += copy_wiki_section_rewritten(&src_path, &dst_path)?;
+            html_count += copy_wiki_section_rewritten(&src_path, &dst_path, depth + 1)?;
         } else if src_path.is_file() {
             if src_path.extension().and_then(|ext| ext.to_str()) == Some("html") {
                 if copy_and_rewrite_wiki_html(&src_path, &dst_path)? {
@@ -640,12 +851,16 @@ fn resolve_installed_package_archive(spec: &str, store_dir: &Path) -> Result<Pat
         })
 }
 
+const MAX_PACKAGED_DOCS_EXTRACT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_WIKI_COPY_DEPTH: usize = 32;
+
 fn extract_docs_from_zip(
     zip_reader: &mut ZipArchive<fs::File>,
     dest_docs_dir: &Path,
 ) -> Result<()> {
+    let mut total_bytes: u64 = 0;
     for index in 0..zip_reader.len() {
-        let mut entry = zip_reader.by_index(index)?;
+        let entry = zip_reader.by_index(index)?;
         if entry.is_dir() {
             continue;
         }
@@ -665,12 +880,29 @@ fn extract_docs_from_zip(
         {
             continue;
         }
+        let remaining = MAX_PACKAGED_DOCS_EXTRACT_BYTES.saturating_sub(total_bytes);
+        if remaining == 0 {
+            bail!(
+                "Extracted package docs/ exceed the {} MiB limit",
+                MAX_PACKAGED_DOCS_EXTRACT_BYTES / (1024 * 1024)
+            );
+        }
+        let mut buffer = Vec::new();
+        entry
+            .take(remaining.saturating_add(1))
+            .read_to_end(&mut buffer)?;
+        let read_len = buffer.len() as u64;
+        if read_len > remaining {
+            bail!(
+                "Extracted package docs/ exceed the {} MiB limit at '{normalized}'",
+                MAX_PACKAGED_DOCS_EXTRACT_BYTES / (1024 * 1024)
+            );
+        }
+        total_bytes = total_bytes.saturating_add(read_len);
         let out_path = dest_docs_dir.join(rel_path);
         if let Some(parent) = out_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut buffer = Vec::new();
-        entry.read_to_end(&mut buffer)?;
         fs::write(&out_path, buffer)?;
     }
     Ok(())
@@ -680,7 +912,17 @@ fn resolve_project_docs_dir(project_root: &Path, manifest: &ProjectManifest) -> 
     match &manifest.configuration.docs {
         Some(DocsConfig::Enabled(false)) => project_root.join(".solix_docs_disabled"),
         Some(DocsConfig::Path(custom)) if !custom.trim().is_empty() => {
-            project_root.join(custom.trim())
+            let trimmed = custom.trim();
+            let rel_path = Path::new(trimmed);
+            if rel_path.is_absolute()
+                || rel_path
+                    .components()
+                    .any(|part| matches!(part, Component::ParentDir))
+            {
+                project_root.join(".solix_docs_disabled")
+            } else {
+                project_root.join(rel_path)
+            }
         }
         _ => project_root.join("docs"),
     }
@@ -1654,15 +1896,20 @@ fn render_inline(text: &str) -> String {
 }
 
 fn rewrite_doc_href(href: &str) -> String {
-    if href.starts_with("http://") || href.starts_with("https://") || href.starts_with('#') {
-        return href.to_string();
+    let trimmed = href.trim();
+    if is_unsafe_url_scheme(trimmed) {
+        return "#".to_string();
     }
-    let (path_part, frag) = match href.split_once('#') {
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") || trimmed.starts_with('#')
+    {
+        return trimmed.to_string();
+    }
+    let (path_part, frag) = match trimmed.split_once('#') {
         Some((left, right)) => (left, Some(right)),
-        None => (href, None),
+        None => (trimmed, None),
     };
-    let mapped = if path_part.ends_with("README.md") {
-        path_part.replacen("README.md", "index.html", 1)
+    let mapped = if let Some(prefix) = path_part.strip_suffix("README.md") {
+        format!("{prefix}index.html")
     } else if let Some(stem) = path_part.strip_suffix(".md") {
         format!("{stem}.html")
     } else {
@@ -1672,6 +1919,18 @@ fn rewrite_doc_href(href: &str) -> String {
         Some(anchor) => format!("{mapped}#{anchor}"),
         None => mapped,
     }
+}
+
+fn is_unsafe_url_scheme(href: &str) -> bool {
+    let compact: String = href
+        .chars()
+        .filter(|ch| !ch.is_control() && !ch.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    compact.starts_with("javascript:")
+        || compact.starts_with("vbscript:")
+        || compact.starts_with("data:")
+        || compact.starts_with("file:")
 }
 
 fn escape_html(raw: &str) -> String {
@@ -1753,7 +2012,11 @@ mod tests {
         fs::write(root.join("docs/ignore.rs"), "fn main() {}").expect("write ignore");
 
         let stage = root.join("stage");
-        stage_project_docs(root, &sample_config("demo", None), &stage).expect("stage docs");
+        stage_project_docs(root, &sample_config("demo", None), false, &stage)
+            .expect("skip docs when profile disables");
+        assert!(!stage.join("docs").exists());
+
+        stage_project_docs(root, &sample_config("demo", None), true, &stage).expect("stage docs");
         assert!(stage.join("docs/guide.md").is_file());
         assert!(stage.join("docs/README.md").is_file());
         assert!(!stage.join("docs/.hidden.md").exists());
@@ -1763,6 +2026,7 @@ mod tests {
         stage_project_docs(
             root,
             &sample_config("demo", Some(DocsConfig::Enabled(false))),
+            true,
             &disabled_stage,
         )
         .expect("stage disabled");
@@ -1773,6 +2037,7 @@ mod tests {
             stage_project_docs(
                 root,
                 &sample_config("demo", Some(DocsConfig::Path("../escape".to_string()))),
+                true,
                 &bad_stage,
             )
             .is_err()
@@ -1842,5 +2107,97 @@ mod tests {
         assert!(out_dir.join("dependencies/pkg_b/index.html").is_file());
         assert!(out_dir.join("dependencies/pkg_c/index.html").is_file());
         assert!(!out_dir.join("dependencies/pkg_d/index.html").exists());
+    }
+
+    #[test]
+    fn rewrite_doc_href_blocks_unsafe_schemes_and_rewrites_trailing_readme() {
+        assert_eq!(rewrite_doc_href("javascript:alert(1)"), "#");
+        assert_eq!(rewrite_doc_href("  JaVa\tScRiPt:alert(1)"), "#");
+        assert_eq!(rewrite_doc_href("data:text/html,<script>"), "#");
+        assert_eq!(rewrite_doc_href("vbscript:msgbox(1)"), "#");
+        assert_eq!(rewrite_doc_href("file:///etc/passwd"), "#");
+        assert_eq!(
+            rewrite_doc_href("README.md/sub/README.md#top"),
+            "README.md/sub/index.html#top"
+        );
+        assert_eq!(rewrite_doc_href("guide/intro.md#s1"), "guide/intro.html#s1");
+    }
+
+    #[test]
+    fn resolve_project_docs_dir_rejects_traversal_and_absolute_paths() {
+        let tmp = TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        let make_manifest = |docs_yaml: &str| {
+            let yaml = format!(
+                "configuration:\n  name: demo\n  version: \"0.1.0\"\n  {docs_yaml}\nprofiles:\n  release:\n    optimization_level: 3\n"
+            );
+            ProjectManifest::from_yaml_str(&yaml).expect("parse manifest")
+        };
+        assert_eq!(
+            resolve_project_docs_dir(root, &make_manifest("docs: \"../etc\"")),
+            root.join(".solix_docs_disabled")
+        );
+        assert_eq!(
+            resolve_project_docs_dir(root, &make_manifest("docs: \"/etc/passwd\"")),
+            root.join(".solix_docs_disabled")
+        );
+        assert_eq!(
+            resolve_project_docs_dir(root, &make_manifest("docs: \"handbook\"")),
+            root.join("handbook")
+        );
+    }
+
+    #[test]
+    fn export_package_docs_supports_raw_and_html_zip() {
+        let tmp = TempDir::new().expect("tempdir");
+        let root = tmp.path().join("demo");
+        fs::create_dir_all(root.join("docs/guide")).expect("mkdir docs");
+        fs::write(root.join("docs/README.md"), "# Demo\nHello.\n").expect("write readme");
+        fs::write(root.join("docs/guide/intro.md"), "# Intro\n").expect("write intro");
+        fs::write(
+            root.join("manifest.yaml"),
+            "configuration:\n  name: demo\n  version: \"1.0.0\"\nprofiles:\n  release:\n    optimization_level: 3\n    docs: true\n",
+        )
+        .expect("write manifest");
+
+        let raw_zip = tmp.path().join("demo-md.zip");
+        let out_raw = export_package_docs(
+            root.to_str().expect("utf8 path"),
+            Some(&tmp.path().join("store")),
+            Some(&raw_zip),
+            true,
+        )
+        .expect("export raw zip");
+        assert_eq!(out_raw, raw_zip);
+        assert!(raw_zip.is_file());
+        let raw_file = fs::File::open(&raw_zip).expect("open raw zip");
+        let mut raw_archive = ZipArchive::new(raw_file).expect("read raw zip");
+        let mut raw_names = Vec::new();
+        for idx in 0..raw_archive.len() {
+            let entry = raw_archive.by_index(idx).expect("raw entry");
+            raw_names.push(entry.name().expect("entry name").to_string());
+        }
+        assert!(raw_names.contains(&"README.md".to_string()));
+        assert!(raw_names.contains(&"guide/intro.md".to_string()));
+
+        let html_zip = tmp.path().join("demo-html.zip");
+        let out_html = export_package_docs(
+            root.to_str().expect("utf8 path"),
+            Some(&tmp.path().join("store")),
+            Some(&html_zip),
+            false,
+        )
+        .expect("export html zip");
+        assert_eq!(out_html, html_zip);
+        assert!(html_zip.is_file());
+        let html_file = fs::File::open(&html_zip).expect("open html zip");
+        let mut html_archive = ZipArchive::new(html_file).expect("read html zip");
+        let mut html_names = Vec::new();
+        for idx in 0..html_archive.len() {
+            let entry = html_archive.by_index(idx).expect("html entry");
+            html_names.push(entry.name().expect("entry name").to_string());
+        }
+        assert!(html_names.contains(&"index.html".to_string()));
+        assert!(html_names.contains(&"guide/intro.html".to_string()));
     }
 }

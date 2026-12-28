@@ -15,7 +15,7 @@ The Relative Link Integrity Auditor ([`scripts/ci/verify_doc_links.py`](../../..
 The script discovers all `*.md` files recursively under `docs/`, ignores fenced code blocks and inline backtick spans so generic type syntax or example snippets are never misparsed as links, and resolves every remaining `[text](target)` reference relative to the containing file's parent directory. If `docs/` is missing or any broken link is detected, the auditor prints each offending file, line number, and resolved target path before exiting `1`; otherwise, it reports the total verified file count and exits `0`.
 
 > [!NOTE]
-> For full codebase-to-documentation parity checks—including CLI subcommands, `--long` flags, diagnostic codes, and `GL-0010` header markers—run [verify_docs.py](doc_verification.md) alongside this auditor.
+> For full codebase-to-documentation parity checks, including CLI subcommands, `--long` flags, diagnostic codes, and `GL-0010` header markers, run [verify_docs.py](doc_verification.md) alongside this auditor.
 
 ## Scanning Scope, Exclusion Rules, and Exit Semantics
 
@@ -54,10 +54,10 @@ Each extracted `target_url` is evaluated by `check_link` according to its scheme
 ## References
 
 ### Uses / Redirects To
-- [Verification Index](README.md) — Parent verification category overview indexing all CI gates.
-- [Comprehensive Documentation Verifier](doc_verification.md) — Runs link validation as Stage 3 alongside CLI, manifest, diagnostic, FFI, and `GL-0010` parity audits.
-- [Docs Site Builder](../publishing/docs_site_builder.md) — Offline HTML portal generator that relies on valid relative links across `docs/guide/`, `docs/architecture/`, and `docs/spec/`.
+- [Verification Index](README.md): Parent verification category overview indexing all CI gates.
+- [Comprehensive Documentation Verifier](doc_verification.md): Runs link validation as Stage 3 alongside CLI, manifest, diagnostic, FFI, and `GL-0010` parity audits.
+- [Docs Site Builder](../publishing/docs_site_builder.md): Offline HTML portal generator that relies on valid relative links across `docs/guide/`, `docs/architecture/`, and `docs/spec/`.
 
 ### Used By / Referenced From
-- [Verification Index](README.md) — Lists `verify_doc_links.py` as the dedicated Markdown link integrity gate.
-- [CI Workflow](../workflows/ci.md) — Executes documentation link checks on pull requests and pushes to `dev`.
+- [Verification Index](README.md): Lists `verify_doc_links.py` as the dedicated Markdown link integrity gate.
+- [CI Workflow](../workflows/ci.md): Executes documentation link checks on pull requests and pushes to `dev`.

@@ -48,11 +48,11 @@ In [`pipeline.rs`](../../../../../crates/solix-compilation/src/phases/emitter/pi
 ## References
 
 ### Uses / Redirects To
-- [SLXB Format](../../outputs/slxb_format.md) — Defines the binary layout of Section 6 (`ExportManifest`) and Section 7 (`SLXAST01` / `ProgramAst`) in `.slxb` files.
-- [SLXAST Metadata](../../outputs/slxast_metadata.md) — Documents the `SLXAST01` indexed AST container format and lazy dependency loading contract.
-- [Static Linker](static_linker.md) — Explains why `ExportManifest::dependencies` is cleared when `LinkMode::Static` bundles dependencies into a single binary.
-- [Emission Errors](../../diagnostics/emission_errors.md) — Documents `MalformedExportManifest` (`E0313`) emitted when `ExportManifest` deserialization fails.
+- [SLXB Format](../../outputs/slxb_format.md): Defines the binary layout of Section 6 (`ExportManifest`) and Section 7 (`SLXAST01` / `ProgramAst`) in `.slxb` files.
+- [SLXAST Metadata](../../outputs/slxast_metadata.md): Documents the `SLXAST01` indexed AST container format and lazy dependency loading contract.
+- [Static Linker](static_linker.md): Explains why `ExportManifest::dependencies` is cleared when `LinkMode::Static` bundles dependencies into a single binary.
+- [Emission Errors](../../diagnostics/emission_errors.md): Documents `MalformedExportManifest` (`E0313`) emitted when `ExportManifest` deserialization fails.
 
 ### Used By / Referenced From
-- [Bytecode Emitter Index](README.md) — Indexes library API metadata serialization within the emitter subsystem.
-- [Compilation Architecture](../../../../architecture/compilation.md) — Integrates `ExportManifest` and `SLXAST01` generation into the library compilation output stage.
+- [Bytecode Emitter Index](README.md): Indexes library API metadata serialization within the emitter subsystem.
+- [Compilation Architecture](../../../../architecture/compilation.md): Integrates `ExportManifest` and `SLXAST01` generation into the library compilation output stage.

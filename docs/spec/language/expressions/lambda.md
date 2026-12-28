@@ -10,7 +10,7 @@
 
 ## Summary
 
-Lambda and closure expressions allow functions to be authored inline as first-class values—either as stateless callbacks without captured state or as stateful closures capturing variables from enclosing scopes—represented in the AST as `Expression::Lambda { span, captures, parameters, body }`. Every lambda evaluates semantically to a structural [Function Pointer](function_pointer.md) type `RetType(*)(ParamTypes)`, allowing anonymous lambdas and named static/free function references to pass interchangeably through identical callback parameters, fields, and arrays.
+Lambda and closure expressions allow functions to be authored inline as first-class values, either as stateless callbacks without captured state or as stateful closures capturing variables from enclosing scopes, represented in the AST as `Expression::Lambda { span, captures, parameters, body }`. Every lambda evaluates semantically to a structural [Function Pointer](function_pointer.md) type `RetType(*)(ParamTypes)`, allowing anonymous lambdas and named static/free function references to pass interchangeably through identical callback parameters, fields, and arrays.
 
 At the syntactic layer, `parse_primary` supports empty or explicit capture lists (`[]`, `[factor, this]`), parenthesized zero-, single-, or multi-parameter lists with optional parameter type annotations and optional `: ReturnType` suffixes, and either fat-arrow expression bodies (`=> expr`) or braced block bodies (`=> { ... }` or `{ ... }`). During semantic analysis, `pass3_type_checking.rs` validates explicit captures (`E0201`), propagates expected `FunctionPointer` parameter and return types into untyped lambda signatures (`evaluate_lambda_with_expected`), and infers block return types across `return` statements (`lambda_stack`).
 
@@ -38,7 +38,7 @@ When `(` (`PunctuationOpenParen`) begins a primary expression, `()` followed by 
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
-Pass 3 validates capture lists and computes lambda signatures inside `validate_lambda_captures()` and `evaluate_lambda_with_expected()` in `pass3_type_checking.rs`. Each identifier listed inside `[captures]` is checked against the enclosing scope: capturing `this` inside a [`static`](../modifiers/static.md) method or outside any class triggers `E0201` (`UndefinedSymbol` — `"Cannot capture 'this' outside of an instance method"`), and any capture name absent from `SymbolTable::resolve_symbol` triggers `E0201` (`UndefinedSymbol` — `"Undefined capture variable: ..."`).
+Pass 3 validates capture lists and computes lambda signatures inside `validate_lambda_captures()` and `evaluate_lambda_with_expected()` in `pass3_type_checking.rs`. Each identifier listed inside `[captures]` is checked against the enclosing scope: capturing `this` inside a [`static`](../modifiers/static.md) method or outside any class triggers `E0201` (`UndefinedSymbol` - `"Cannot capture 'this' outside of an instance method"`), and any capture name absent from `SymbolTable::resolve_symbol` triggers `E0201` (`UndefinedSymbol` - `"Undefined capture variable: ..."`).
 
 > [!NOTE]
 > Contextual type propagation applies automatically whenever a lambda appears as the initializer of a typed local variable (`int32(*)(int32) scale = ...`), the right-hand side of an assignment (`handler = ...`), or a typed return value. Under contextual typing, untyped parameters inherit the expected `Type::FunctionPointer` parameter type at the matching position rather than defaulting to `int32`.
@@ -56,7 +56,7 @@ During bytecode generation, `closures.rs` computes the complete set of captured 
 
 Each lambda is synthesized by `synthesize_lambda_function_with_context()` into a standalone `CompiledFunction` named `@lambda_<id>` (qualified with the enclosing `package` prefix when present) and appended to `synthesized_functions`. At the lambda's allocation site in `emitter.rs`, if `captured_vars` is empty, the emitter emits `OpCode::PackClosure(dst, lambda_id, 0, 0)`. If `captured_vars` is non-empty, it allocates a contiguous temporary register window `cap_base`, copies each captured outer local into `cap_base + index` via `OpCode::Mov`, emits `OpCode::PackClosure(dst, lambda_id, cap_base, capture_count)`, and frees the window. Because `is_reference_expr()` returns `true` and `is_borrowed_reference()` returns `false` for `Expression::Lambda`, owning variables track the closure under [ARC Insertion](../../compilation/pipeline/emitter/arc_insertion.md).
 
-At runtime in `fast.rs`, `OpCode::PackClosure` produces `Value::FnPtr(target_lambda_id)` when `cap_count == 0`, allocating zero heap memory. When `cap_count > 0`, `execute_pack_closure_heap` allocates `8 + cap_count * 16` bytes on the [Virtual Heap](../../runtime/memory/virtual_heap.md) tagged `BlockTag::Closure` (`CLOSURE_HEADER_PAYLOAD_SIZE = 8` in `closure.rs`), writes `target_lambda_id` (`u32` at `+0`) and `cap_count` (`u32` at `+4`), writes each capture as a 16-byte `(tag_raw, payload_raw)` slot (`to_tagged_parts()`), and calls `inc_ref` on every captured `Value::Ref`. Note that captures store value snapshots of the outer registers at closure creation time—mutating a primitive local inside the closure updates the unpacked register inside that invocation rather than mutating the outer stack slot, while captured reference objects share the underlying heap instance via ARC.
+At runtime in `fast.rs`, `OpCode::PackClosure` produces `Value::FnPtr(target_lambda_id)` when `cap_count == 0`, allocating zero heap memory. When `cap_count > 0`, `execute_pack_closure_heap` allocates `8 + cap_count * 16` bytes on the [Virtual Heap](../../runtime/memory/virtual_heap.md) tagged `BlockTag::Closure` (`CLOSURE_HEADER_PAYLOAD_SIZE = 8` in `closure.rs`), writes `target_lambda_id` (`u32` at `+0`) and `cap_count` (`u32` at `+4`), writes each capture as a 16-byte `(tag_raw, payload_raw)` slot (`to_tagged_parts()`), and calls `inc_ref` on every captured `Value::Ref`. Note that captures store value snapshots of the outer registers at closure creation time, mutating a primitive local inside the closure updates the unpacked register inside that invocation rather than mutating the outer stack slot, while captured reference objects share the underlying heap instance via ARC.
 
 Inside the synthesized `@lambda_<id>` function, if `!captured_vars.is_empty()`, the prologue emits `OpCode::UnpackCaptures(0, 0, capture_base, capture_count)` reading from `CallFrame::active_closure` (populated by `OpCode::CallCallable`), and for any reference capture that is reassigned inside a block body (`unsafe_non_null_locals` + `capture_may_be_reference`), `closures.rs` emits `OpCode::IncRef` and tracks the register for scope-exit `DecRef` so overwriting the local parameter (`captured_obj = null;`) never drops the closure environment's own capture reference prematurely. When the closure's reference count drops to zero, the deallocator releases every captured `Value::Ref` stored in its 16-byte capture cells, and the [Cycle Collector](../../runtime/memory/cycle_collector.md) traces `BlockTag::Closure` blocks (`can_contain_references(BlockTag::Closure) == true`) to reclaim self-referential closures safely.
 
@@ -116,15 +116,15 @@ All five errors are detected statically during parsing or Pass 3 type checking b
 ## References
 
 ### Uses / Redirects To
-- [Function Pointer Expression (`RetType(*)(ParamTypes)`)](function_pointer.md) — Defines the structural callable type shared by lambdas and named function references.
-- [Function & Method Call Expression](call.md) — Documents invocation lowering via `OpCode::CallCallable`.
-- [Array Literal Expression (`[first_item, second_item]`)](array_literal.md) — Explains `[captures](params)` vs `[elements]` parser lookahead disambiguation.
-- [Closure & Lambda Lowering](../../compilation/pipeline/emitter/closures.md) — Details `find_free_variables()` capture analysis and `@lambda_<id>` synthesis.
-- [ARC Insertion](../../compilation/pipeline/emitter/arc_insertion.md) — Documents closure environment ownership and reassigned reference capture protection.
-- [Cycle Collector](../../runtime/memory/cycle_collector.md) — Explains `BlockTag::Closure` cycle tracing for self-referential closures.
-- [Call Frames](../../runtime/execution/call_frames.md) — Documents `CallFrame::active_closure` propagation on `OpCode::CallCallable`.
+- [Function Pointer Expression (`RetType(*)(ParamTypes)`)](function_pointer.md): Defines the structural callable type shared by lambdas and named function references.
+- [Function & Method Call Expression](call.md): Documents invocation lowering via `OpCode::CallCallable`.
+- [Array Literal Expression (`[first_item, second_item]`)](array_literal.md) - Explains `[captures](params)` vs `[elements]` parser lookahead disambiguation.
+- [Closure & Lambda Lowering](../../compilation/pipeline/emitter/closures.md): Details `find_free_variables()` capture analysis and `@lambda_<id>` synthesis.
+- [ARC Insertion](../../compilation/pipeline/emitter/arc_insertion.md): Documents closure environment ownership and reassigned reference capture protection.
+- [Cycle Collector](../../runtime/memory/cycle_collector.md): Explains `BlockTag::Closure` cycle tracing for self-referential closures.
+- [Call Frames](../../runtime/execution/call_frames.md): Documents `CallFrame::active_closure` propagation on `OpCode::CallCallable`.
 
 ### Used By / Referenced From
-- [Expressions Index](README.md) — Parent catalog of all Solix expression forms.
-- [Expression Statement](../statements/expression_statement.md) — Explains why bare lambda expressions fail with `E0324`.
-- [Runtime ISA](../../runtime/execution/isa.md) — Specifies `OpCode::PackClosure`, `OpCode::UnpackCaptures`, and `OpCode::CallCallable`.
+- [Expressions Index](README.md): Parent catalog of all Solix expression forms.
+- [Expression Statement](../statements/expression_statement.md): Explains why bare lambda expressions fail with `E0324`.
+- [Runtime ISA](../../runtime/execution/isa.md): Specifies `OpCode::PackClosure`, `OpCode::UnpackCaptures`, and `OpCode::CallCallable`.

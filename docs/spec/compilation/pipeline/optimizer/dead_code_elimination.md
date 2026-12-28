@@ -37,11 +37,11 @@ Once discovery finishes, `StaticLinker::rewrite_external_instructions` lowers `O
 ## References
 
 ### Uses / Redirects To
-- [Optimizer Index](README.md) — Indexes dead-code elimination alongside the AST and bytecode optimization passes.
-- [Target Kinds](../../project_config/target_kinds.md) — Defines `TargetKind::Executable` vs `TargetKind::Library` defaults for `strip_dead_code`.
-- [Optimization Presets](../../project_config/optimization_presets.md) — Specifies how optimization levels affect `strip_dead_code`.
-- [Emission Errors](../../diagnostics/emission_errors.md) — Documents `E0310` (`MissingEntryPoint`) and static-linker emission errors.
+- [Optimizer Index](README.md): Indexes dead-code elimination alongside the AST and bytecode optimization passes.
+- [Target Kinds](../../project_config/target_kinds.md): Defines `TargetKind::Executable` vs `TargetKind::Library` defaults for `strip_dead_code`.
+- [Optimization Presets](../../project_config/optimization_presets.md): Specifies how optimization levels affect `strip_dead_code`.
+- [Emission Errors](../../diagnostics/emission_errors.md): Documents `E0310` (`MissingEntryPoint`) and static-linker emission errors.
 
 ### Used By / Referenced From
-- [Optimizer Index](README.md) — Links to `dead_code_elimination.md` from the optimization passes catalog.
-- [Emitter Index](../emitter/README.md) — Documents `ast_dce.rs` and `reachability.rs` as integral stages of `EmitterPhase`.
+- [Optimizer Index](README.md): Links to `dead_code_elimination.md` from the optimization passes catalog.
+- [Emitter Index](../emitter/README.md): Documents `ast_dce.rs` and `reachability.rs` as integral stages of `EmitterPhase`.

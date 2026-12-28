@@ -38,7 +38,7 @@ During Pass 3 semantic analysis in `crates/solix-compilation/src/phases/binder/p
 
 When `emit_statement` encounters `Statement::Break` in `crates/solix-compilation/src/phases/emitter/control_flow.rs`, it performs a three-step lowering sequence before control leaves the enclosing block stack. First, it reads `target_finally_depth` from `loop_stack.last()` (the `finally_stack` depth recorded when the innermost loop or switch was entered) and calls `emit_active_finally_blocks_up_to(target_finally_depth)`. This emits inline bytecode for every `finally` block nested inside the loop or switch in LIFO order while preserving any outer `finally` blocks that surround the loop itself.
 
-Second, it queries `self.allocator.scopes_allocated_from(active_loop.scope_depth)` and emits `OpCode::DecRef` for every register present in `self.function.reference_registers`, ensuring strings, class instances, arrays, tuples, and closures allocated inside intervening blocks are deterministically released—invoking class destructors if their reference count reaches zero—before leaving the scope. Third, it emits an unpatched `OpCode::Jump` instruction (`Format C`) and appends its program counter to `active_loop.break_patches`. When the enclosing loop or switch finishes emitting its body, it patches every entry in `break_patches` to `exit_pc`. At runtime in the [Bytecode Interpreter](../../../runtime/execution/interpreter.md) or [Cranelift JIT](../../../runtime/execution/jit/codegen.md), `break;` executes as zero or more `DecRef` operations, any inlined `finally` instructions, and a single direct jump. See [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md) and [ARC Insertion](../../../compilation/pipeline/emitter/arc_insertion.md) for allocator and reference-register details.
+Second, it queries `self.allocator.scopes_allocated_from(active_loop.scope_depth)` and emits `OpCode::DecRef` for every register present in `self.function.reference_registers`, ensuring strings, class instances, arrays, tuples, and closures allocated inside intervening blocks are deterministically released, invoking class destructors if their reference count reaches zero, before leaving the scope. Third, it emits an unpatched `OpCode::Jump` instruction (`Format C`) and appends its program counter to `active_loop.break_patches`. When the enclosing loop or switch finishes emitting its body, it patches every entry in `break_patches` to `exit_pc`. At runtime in the [Bytecode Interpreter](../../../runtime/execution/interpreter.md) or [Cranelift JIT](../../../runtime/execution/jit/codegen.md), `break;` executes as zero or more `DecRef` operations, any inlined `finally` instructions, and a single direct jump. See [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md) and [ARC Insertion](../../../compilation/pipeline/emitter/arc_insertion.md) for allocator and reference-register details.
 
 ## Verified Examples and Anti-Patterns
 
@@ -102,15 +102,15 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Control Flow Index](README.md) — Indexes all imperative control-flow statements in Solix.
-- [Continue Statement](continue.md) — Advances to the next loop iteration rather than exiting the loop or switch.
-- [Switch Statement](switch.md) — Uses `break;` to terminate individual `case` and `default` arms.
-- [Finally Clause](finally.md) — Runs deterministically in LIFO order when `break;` exits a nested `try` block.
-- [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md) — Explains `LoopContext::break_patches` backpatching and `scopes_allocated_from` drops.
-- [ARC Memory Model](../../../runtime/memory/arc.md) — Specifies `DecRef` reference-count decrements and destructor invocation on scope exit.
+- [Control Flow Index](README.md): Indexes all imperative control-flow statements in Solix.
+- [Continue Statement](continue.md): Advances to the next loop iteration rather than exiting the loop or switch.
+- [Switch Statement](switch.md): Uses `break;` to terminate individual `case` and `default` arms.
+- [Finally Clause](finally.md): Runs deterministically in LIFO order when `break;` exits a nested `try` block.
+- [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md): Explains `LoopContext::break_patches` backpatching and `scopes_allocated_from` drops.
+- [ARC Memory Model](../../../runtime/memory/arc.md): Specifies `DecRef` reference-count decrements and destructor invocation on scope exit.
 
 ### Used By / Referenced From
-- [Control Flow Index](README.md) — Lists `break` among Solix's non-local jump statements.
-- [Statements Index](../README.md) — Top-level statement specification hierarchy.
-- [While Loop Statement](while.md) — Links to `break;` for early pre-condition loop termination.
-- [For Loop Statement](for.md) — Links to `break;` for early counted-loop exit.
+- [Control Flow Index](README.md): Lists `break` among Solix's non-local jump statements.
+- [Statements Index](../README.md): Top-level statement specification hierarchy.
+- [While Loop Statement](while.md): Links to `break;` for early pre-condition loop termination.
+- [For Loop Statement](for.md): Links to `break;` for early counted-loop exit.

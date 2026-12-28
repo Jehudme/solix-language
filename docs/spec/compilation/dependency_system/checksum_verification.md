@@ -52,12 +52,12 @@ Passing `--no-verify` sets `verify_checksums = false` across both compilation (`
 ## References
 
 ### Uses / Redirects To
-- [Dependency System Index](README.md) — Parent category overview connecting requirement syntax, solver resolution, and checksum verification.
-- [Package Solver](solver.md) — Uses `FilesystemPackageCache` and `verify_checksums` when loading `.slxp`, `.slxarc`, `.slxb`, and native library artifacts.
-- [SLXB Symbols](../outputs/slxb_symbols.md) — Documents the 16-character hexadecimal SHA-256 prefix embedded in external symbol names.
-- [Runtime Dependency Verification](../../runtime/loader/dependency_verification.md) — Specifies load-time verification of `.slxb` and `native_library_checksums` digests (`R0023`, `R0025`).
+- [Dependency System Index](README.md): Parent category overview connecting requirement syntax, solver resolution, and checksum verification.
+- [Package Solver](solver.md): Uses `FilesystemPackageCache` and `verify_checksums` when loading `.slxp`, `.slxarc`, `.slxb`, and native library artifacts.
+- [SLXB Symbols](../outputs/slxb_symbols.md): Documents the 16-character hexadecimal SHA-256 prefix embedded in external symbol names.
+- [Runtime Dependency Verification](../../runtime/loader/dependency_verification.md): Specifies load-time verification of `.slxb` and `native_library_checksums` digests (`R0023`, `R0025`).
 
 ### Used By / Referenced From
-- [Dependency System Index](README.md) — Indexes this specification as the cryptographic verification contract for dependencies.
-- [Runtime Dependency Verification](../../runtime/loader/dependency_verification.md) — Consumes the compile-time SHA-256 digests and symbol prefixes produced by this subsystem.
-- [Toolchain Install Command](../../toolchain/commands/install.md) — Validates package archive and native library checksums during installation into the package store.
+- [Dependency System Index](README.md): Indexes this specification as the cryptographic verification contract for dependencies.
+- [Runtime Dependency Verification](../../runtime/loader/dependency_verification.md): Consumes the compile-time SHA-256 digests and symbol prefixes produced by this subsystem.
+- [Toolchain Install Command](../../toolchain/commands/install.md): Validates package archive and native library checksums during installation into the package store.

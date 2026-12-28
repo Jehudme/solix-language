@@ -133,17 +133,17 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Declarations Index](README.md) — Lists operator overloads among Solix's class-member declaration forms.
-- [Static Type System](../../types.md) — Specifies operand types, return annotations, and `Type::Class` resolution rules.
-- [Class Declaration](class.md) — Defines the enclosing class layout and `ClassMember::Operator` ownership.
-- [Binary Expression](../../expressions/binary.md) — Dispatches infix arithmetic, equality, and relational expressions on class receivers to `@op_<token>`.
-- [Unary Expression](../../expressions/unary.md) — Contrasts built-in unary semantics against class operator declarations.
-- [Binder Call Normalization](../../../compilation/pipeline/binder/call_normalization.md) — Traverses operator bodies and resolves call-site metadata during binding.
-- [Binder Errors](../../../compilation/diagnostics/binder_errors.md) — Documents `E0220`, `E0292`, and `E0328`.
-- [Parser Errors](../../../compilation/diagnostics/parser_errors.md) — Documents `E0118`, `E0135`, and `E0200`.
+- [Declarations Index](README.md): Lists operator overloads among Solix's class-member declaration forms.
+- [Static Type System](../../types.md): Specifies operand types, return annotations, and `Type::Class` resolution rules.
+- [Class Declaration](class.md): Defines the enclosing class layout and `ClassMember::Operator` ownership.
+- [Binary Expression](../../expressions/binary.md): Dispatches infix arithmetic, equality, and relational expressions on class receivers to `@op_<token>`.
+- [Unary Expression](../../expressions/unary.md): Contrasts built-in unary semantics against class operator declarations.
+- [Binder Call Normalization](../../../compilation/pipeline/binder/call_normalization.md): Traverses operator bodies and resolves call-site metadata during binding.
+- [Binder Errors](../../../compilation/diagnostics/binder_errors.md): Documents `E0220`, `E0292`, and `E0328`.
+- [Parser Errors](../../../compilation/diagnostics/parser_errors.md): Documents `E0118`, `E0135`, and `E0200`.
 
 ### Used By / Referenced From
-- [Declarations Index](README.md) — Indexes operator overload declarations within the language declaration taxonomy.
-- [Statements Index](../README.md) — Places declarations in Solix's top-level statement hierarchy.
-- [Binary Expression](../../expressions/binary.md) — Delegates custom class infix operations to `@op_<token>` members.
-- [Switch Statement](../control_flow/switch.md) — Requires `operator ==` or `operator !=` (`E0292`) when switching on class instances.
+- [Declarations Index](README.md): Indexes operator overload declarations within the language declaration taxonomy.
+- [Statements Index](../README.md): Places declarations in Solix's top-level statement hierarchy.
+- [Binary Expression](../../expressions/binary.md): Delegates custom class infix operations to `@op_<token>` members.
+- [Switch Statement](../control_flow/switch.md): Requires `operator ==` or `operator !=` (`E0292`) when switching on class instances.

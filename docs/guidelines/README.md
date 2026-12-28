@@ -23,11 +23,11 @@ All contributors **MUST** comply with these standards before submitting commits 
 | :--- | :--- | :--- | :--- |
 | **GL-0001** | [Conventional Commits & Release Specification](authoring-commits.md) | Commit Grammar & SemVer | `FINAL` |
 | **GL-0002** | [Trunk-Based & Milestone Branching Topology Specification](branching-conventions.md) | Git Topology & Branching | `FINAL` |
-| **GL-0003** | *(Retired — Consolidated into active guidelines; ID permanently reserved per [GL-0004](authoring-guidelines.md))* | — | `RETIRED` |
+| **GL-0003** | *(Retired - Consolidated into active guidelines; ID permanently reserved per [GL-0004](authoring-guidelines.md))* | - | `RETIRED` |
 | **GL-0004** | [Meta-Guideline: Authoring Engineering Guidelines](authoring-guidelines.md) | Guideline Schema Standard | `FINAL` |
 | **GL-0005** | [Architecture & Specification Schemas & Per-Architecture Rulesets](authoring-specs.md) | Common + 6-Architecture Spec Contracts | `FINAL` |
-| **GL-0006** | *(Retired — Consolidated into active guidelines; ID permanently reserved per [GL-0004](authoring-guidelines.md))* | — | `RETIRED` |
-| **GL-0007** | *(Retired — Consolidated into active guidelines; ID permanently reserved per [GL-0004](authoring-guidelines.md))* | — | `RETIRED` |
+| **GL-0006** | *(Retired - Consolidated into active guidelines; ID permanently reserved per [GL-0004](authoring-guidelines.md))* | - | `RETIRED` |
+| **GL-0007** | *(Retired - Consolidated into active guidelines; ID permanently reserved per [GL-0004](authoring-guidelines.md))* | - | `RETIRED` |
 | **GL-0008** | [Milestone Planning & Delivery Specification](authoring-milestones.md) | Milestones & Definition of Done | `FINAL` |
 | **GL-0009** | [Test Engineering & Verification Matrices Specification](authoring-test.md) | Test Placement & Verification | `FINAL` |
 | **GL-0010** | [Common Documentation Standard & Zero-Drift Invariants](authoring-docs.md) | Cohesive Subjects, Current-State, Headers, Links | `FINAL` |

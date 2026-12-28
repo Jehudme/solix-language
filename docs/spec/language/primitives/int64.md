@@ -91,9 +91,9 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Primitives Index](README.md) — Shared integer literal grammar, lexical error codes, and universal scalar modifier/ARC rules.
-- [Static Type System](../types.md) — Widening rules into `int64` and IEEE-754 significand rationale.
-- [Cast Expression](../expressions/cast.md) — Explicit `cast(int64_expr, float64)` and narrowing conversions.
-- [Constant Pool](../../compilation/pipeline/emitter/constant_pool.md) — Storage of 64-bit integer constants.
-- [Runtime Value Model](../../runtime/execution/value_model.md) — 64-bit register value storage.
-- [Runtime Traps](../../runtime/errors/runtime_traps.md) — `R0003` (`DivideByZero`), `R0006` (`InvalidCast`), and `R0026` (`InvalidOperand`).
+- [Primitives Index](README.md): Shared integer literal grammar, lexical error codes, and universal scalar modifier/ARC rules.
+- [Static Type System](../types.md): Widening rules into `int64` and IEEE-754 significand rationale.
+- [Cast Expression](../expressions/cast.md): Explicit `cast(int64_expr, float64)` and narrowing conversions.
+- [Constant Pool](../../compilation/pipeline/emitter/constant_pool.md): Storage of 64-bit integer constants.
+- [Runtime Value Model](../../runtime/execution/value_model.md): 64-bit register value storage.
+- [Runtime Traps](../../runtime/errors/runtime_traps.md): `R0003` (`DivideByZero`), `R0006` (`InvalidCast`), and `R0026` (`InvalidOperand`).

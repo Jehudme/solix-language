@@ -123,16 +123,16 @@ Every invalid `native` declaration is caught during parsing or binder type hiera
 ## References
 
 ### Uses / Redirects To
-- [Modifiers Index](README.md) — Parent overview of all 14 declaration and member modifiers in Solix.
-- [Extern Modifier](extern.md) — External Solix bytecode linkage modifier (contrasted with host FFI `native`).
-- [FFI Index](../../runtime/ffi/README.md) — Host ABI contract, dynamic library loading, and C/Rust SDK specifications.
-- [Native Registry](../../runtime/execution/native_registry.md) — Runtime symbol lookup table backing `OpCode::CallSymbol` and `OpCode::CallNativeDirect`.
-- [Parser Errors](../../compilation/diagnostics/parser_errors.md) — Diagnostic reference for `E0117`, `E0130`, `E0138`, `E0156`, `E0172`, `E0173`, `E0185`, and `E0196`–`E0200`.
-- [Binder Errors](../../compilation/diagnostics/binder_errors.md) — Diagnostic reference for `E0274`, `E0275`, and `E0278`.
-- [Runtime Traps](../../runtime/errors/runtime_traps.md) — Documents runtime trap `R0007` (`FunctionNotFound`) when a native symbol is unresolved.
+- [Modifiers Index](README.md): Parent overview of all 14 declaration and member modifiers in Solix.
+- [Extern Modifier](extern.md): External Solix bytecode linkage modifier (contrasted with host FFI `native`).
+- [FFI Index](../../runtime/ffi/README.md): Host ABI contract, dynamic library loading, and C/Rust SDK specifications.
+- [Native Registry](../../runtime/execution/native_registry.md): Runtime symbol lookup table backing `OpCode::CallSymbol` and `OpCode::CallNativeDirect`.
+- [Parser Errors](../../compilation/diagnostics/parser_errors.md): Diagnostic reference for `E0117`, `E0130`, `E0138`, `E0156`, `E0172`, `E0173`, `E0185`, and `E0196`–`E0200`.
+- [Binder Errors](../../compilation/diagnostics/binder_errors.md): Diagnostic reference for `E0274`, `E0275`, and `E0278`.
+- [Runtime Traps](../../runtime/errors/runtime_traps.md): Documents runtime trap `R0007` (`FunctionNotFound`) when a native symbol is unresolved.
 
 ### Used By / Referenced From
-- [Modifiers Index](README.md) — Indexes `native` under FFI Bridge for free functions and bodyless class methods.
-- [Method Declaration](../statements/declarations/method.md) — Documents `native` method declarations for host FFI calls.
-- [Native Rust Guide](../../../guide/17_native_rust.md) — Tutorial demonstrating `native` bindings backed by Rust `cdylib` crates.
-- [Native C Guide](../../../guide/18_native_c.md) — Tutorial demonstrating `native` bindings backed by C shared libraries.
+- [Modifiers Index](README.md): Indexes `native` under FFI Bridge for free functions and bodyless class methods.
+- [Method Declaration](../statements/declarations/method.md): Documents `native` method declarations for host FFI calls.
+- [Native Rust Guide](../../../guide/17_native_rust.md): Tutorial demonstrating `native` bindings backed by Rust `cdylib` crates.
+- [Native C Guide](../../../guide/18_native_c.md): Tutorial demonstrating `native` bindings backed by C shared libraries.

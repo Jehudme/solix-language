@@ -90,7 +90,7 @@ Authors creating milestone tasks in GitHub Issues **SHOULD** supply:
 ### Anti-Pattern 3: Closing Milestone Issues with Incomplete DoD or Unsynced Documentation
 * **Flawed Practice:** Closing a milestone issue after `cargo test` passes locally while skipping Clippy zero-unwrap/zero-panic gates, `docs/spec/` updates, or `scripts/ci/verify_docs.py`.
 * **Failure Mode:** Leaves silent CLI flag drift, undocumented diagnostic codes, or broken offline `solix wiki` links that block downstream PRs and release preparation.
-* **Corrected Approach:** Verify all five Rust Definition of Done pillars — including synchronized documentation and `verify_docs.py` / `build_docs_site.py` checks — before closing any milestone issue.
+* **Corrected Approach:** Verify all five Rust Definition of Done pillars - including synchronized documentation and `verify_docs.py` / `build_docs_site.py` checks - before closing any milestone issue.
 
 ---
 

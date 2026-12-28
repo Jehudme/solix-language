@@ -361,9 +361,19 @@ fn execute_declarative_build(
 
     copy_project_tree_filtered(&project_root.join("bin"), &stage_bin_dir, true)?;
     copy_project_tree_filtered(&project_root.join("resources"), &stage_resources_dir, false)?;
-    stage_project_docs(project_root, &manifest_data.configuration, &stage_dir)?;
 
     let mut resolved_profile = resolved_profile.clone();
+    if args.docs {
+        resolved_profile.docs = true;
+    } else if args.no_docs {
+        resolved_profile.docs = false;
+    }
+    stage_project_docs(
+        project_root,
+        &manifest_data.configuration,
+        resolved_profile.docs,
+        &stage_dir,
+    )?;
     for flag in &args.flags {
         let trimmed = flag.trim();
         if !trimmed.is_empty() {
@@ -2131,13 +2141,20 @@ pub fn is_allowed_doc_asset(path: &Path) -> bool {
         })
 }
 
+const MAX_DOCS_RECURSION_DEPTH: usize = 32;
+
 /// Stages raw Markdown documentation and safe image assets into `<stage_dir>/docs/`.
 pub fn stage_project_docs(
     project_root: &Path,
     configuration: &solix_common::project::ProjectConfiguration,
+    profile_docs_enabled: bool,
     stage_dir: &Path,
 ) -> Result<()> {
     use solix_common::project::DocsConfig;
+
+    if !profile_docs_enabled {
+        return Ok(());
+    }
 
     let docs_rel = match &configuration.docs {
         Some(DocsConfig::Enabled(false)) => return Ok(()),
@@ -2173,7 +2190,7 @@ pub fn stage_project_docs(
     let stage_docs_dir = stage_dir.join("docs");
     let mut total_bytes: u64 = 0;
     if has_docs_dir {
-        copy_docs_tree_safe(&docs_src, &stage_docs_dir, &mut total_bytes)?;
+        copy_docs_tree_safe(&docs_src, &stage_docs_dir, &mut total_bytes, 0)?;
     }
 
     let staged_readme = stage_docs_dir.join("README.md");
@@ -2187,7 +2204,18 @@ pub fn stage_project_docs(
     Ok(())
 }
 
-fn copy_docs_tree_safe(source_dir: &Path, dest_dir: &Path, total_bytes: &mut u64) -> Result<()> {
+fn copy_docs_tree_safe(
+    source_dir: &Path,
+    dest_dir: &Path,
+    total_bytes: &mut u64,
+    depth: usize,
+) -> Result<()> {
+    if depth > MAX_DOCS_RECURSION_DEPTH {
+        bail!(
+            "Bundled docs/ exceeds maximum directory nesting depth ({MAX_DOCS_RECURSION_DEPTH}) at '{}'",
+            source_dir.display()
+        );
+    }
     let entries = fs::read_dir(source_dir)?;
     for entry_result in entries {
         let entry = entry_result?;
@@ -2204,7 +2232,7 @@ fn copy_docs_tree_safe(source_dir: &Path, dest_dir: &Path, total_bytes: &mut u64
         }
         let dst_path = dest_dir.join(name_str);
         if metadata.is_dir() {
-            copy_docs_tree_safe(&src_path, &dst_path, total_bytes)?;
+            copy_docs_tree_safe(&src_path, &dst_path, total_bytes, depth + 1)?;
         } else if metadata.is_file() && is_allowed_doc_asset(&src_path) {
             let file_size = metadata.len();
             if total_bytes.saturating_add(file_size) > MAX_PACKAGED_DOCS_BYTES {
@@ -2335,6 +2363,8 @@ fn resolve_and_lock_project_dependencies(
                 no_embed_ast: false,
                 strip_dead_code: false,
                 no_strip_dead_code: false,
+                docs: false,
+                no_docs: false,
                 disasm: false,
                 log_level: None,
                 log_file: None,
@@ -2819,6 +2849,8 @@ fn compile_solix_project_sources(
             no_embed_ast: false,
             strip_dead_code: false,
             no_strip_dead_code: false,
+            docs: false,
+            no_docs: false,
             disasm: resolved_profile.emit_disassembly,
             log_level: None,
             log_file: None,

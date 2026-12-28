@@ -12,7 +12,7 @@
 
 The Source Formatter Engine (`crates/solix-lsp/src/formatter.rs`, `#![forbid(unsafe_code)]`) enforces Solix's canonical code style across individual files, editor selections, and entire workspaces. By hosting the formatting logic inside `solix_lsp` and calling `solix_lsp::format_source` directly from [`solix fmt`](../commands/fmt.md), the toolchain guarantees that CLI formatting, CI `--check` gates, and IDE formatting requests produce byte-for-byte identical output.
 
-Rather than parsing into an AST and pretty-printing from scratch—which would strip comments or fail on incomplete code during active editing—the formatter uses a comment-preserving, lexically aware line scanner. It tracks multi-line block comment boundaries, counts brace nesting while ignoring string literals, character literals, and comments, normalizes indentation to 4 spaces (`INDENT_SPACES`), and standardizes punctuation and operator spacing per line.
+Rather than parsing into an AST and pretty-printing from scratch, which would strip comments or fail on incomplete code during active editing, the formatter uses a comment-preserving, lexically aware line scanner. It tracks multi-line block comment boundaries, counts brace nesting while ignoring string literals, character literals, and comments, normalizes indentation to 4 spaces (`INDENT_SPACES`), and standardizes punctuation and operator spacing per line.
 
 > [!NOTE]
 > CLI argument handling (`[FILES...]`, `--check`) and process exit codes are specified in [`solix fmt`](../commands/fmt.md). Editor-side LSP capability registration and request dispatch are documented in [LSP Formatting Integration](../services/lsp/editing_and_highlighting.md).
@@ -21,9 +21,9 @@ Because `format_source` always normalizes trailing newlines and returns an unmod
 
 ## Comment-Preserving Lexical Scanner & Block Indentation
 
-Formatting entrypoints delegate to `format_source_with_base_indent(source, initial_indent_level)`, which processes input line by line while maintaining `indent_level` and an `in_block_comment` flag. Blank lines (after trimming whitespace) are emitted as empty lines without trailing indentation spaces. When `in_block_comment` is active—or when a trimmed line starts with `/*` and does not close with `*/` on the same line—the scanner emits the line prefixed by `INDENT_SPACES.repeat(indent_level)` without modifying the comment's inner text, resetting `in_block_comment` once `*/` is encountered.
+Formatting entrypoints delegate to `format_source_with_base_indent(source, initial_indent_level)`, which processes input line by line while maintaining `indent_level` and an `in_block_comment` flag. Blank lines (after trimming whitespace) are emitted as empty lines without trailing indentation spaces. When `in_block_comment` is active, or when a trimmed line starts with `/*` and does not close with `*/` on the same line, the scanner emits the line prefixed by `INDENT_SPACES.repeat(indent_level)` without modifying the comment's inner text, resetting `in_block_comment` once `*/` is encountered.
 
-For code lines, the formatter adjusts `indent_level` before and after emitting each line using lexical brace tracking. If a trimmed line begins with `}` or `]`, `indent_level` is decremented (saturating at zero) before the line is emitted so closing delimiters align with their opening block. After formatting the line content, `count_code_braces` scans the line character-by-character to count `{` and `}` tokens outside strings (`"..."`), character literals (`'...'`), backslash escapes (`\`), `//` line comments, and `/* ... */` block comments. If the line began with a closing brace, one closing brace is already accounted for, and the remaining open-versus-close brace delta updates `indent_level` for subsequent lines—allowing constructs such as `} else {` to outdent the closing line and immediately re-indent the following block.
+For code lines, the formatter adjusts `indent_level` before and after emitting each line using lexical brace tracking. If a trimmed line begins with `}` or `]`, `indent_level` is decremented (saturating at zero) before the line is emitted so closing delimiters align with their opening block. After formatting the line content, `count_code_braces` scans the line character-by-character to count `{` and `}` tokens outside strings (`"..."`), character literals (`'...'`), backslash escapes (`\`), `//` line comments, and `/* ... */` block comments. If the line began with a closing brace, one closing brace is already accounted for, and the remaining open-versus-close brace delta updates `indent_level` for subsequent lines, allowing constructs such as `} else {` to outdent the closing line and immediately re-indent the following block.
 
 When formatting a sub-range of a document, `compute_indent_level_at_line(source_text, target_line_index)` runs the same lexical brace and block-comment state machine from line `0` up to `target_line_index` so range formatting inherits the exact enclosing block depth.
 
@@ -55,11 +55,11 @@ During directory traversal, `collect_slx_files` collects regular files with the 
 ## References
 
 ### Uses / Redirects To
-- [Tools Index](README.md) — Parent Developer Tools specification group indexing the formatter alongside documentation generators.
-- [`solix fmt`](../commands/fmt.md) — Documents CLI flags (`[FILES...]`, `--check`), console output, and exit codes for `execute_fmt`.
-- [LSP Formatting Integration](../services/lsp/editing_and_highlighting.md) — Documents how the Language Server exposes `format_document` and `format_range` to editors.
-- [Lexical Structure](../../language/lexical.md) — Defines the Solix string, character, comment, and operator tokens respected by the formatter scanner.
+- [Tools Index](README.md): Parent Developer Tools specification group indexing the formatter alongside documentation generators.
+- [`solix fmt`](../commands/fmt.md): Documents CLI flags (`[FILES...]`, `--check`), console output, and exit codes for `execute_fmt`.
+- [LSP Formatting Integration](../services/lsp/editing_and_highlighting.md): Documents how the Language Server exposes `format_document` and `format_range` to editors.
+- [Lexical Structure](../../language/lexical.md): Defines the Solix string, character, comment, and operator tokens respected by the formatter scanner.
 
 ### Used By / Referenced From
-- [Tools Index](README.md) — Indexes the Source Formatter Engine as the canonical `.slx` formatting specification.
-- [`solix fmt`](../commands/fmt.md) — Delegates all token, indentation, and comment-preservation rules to this specification.
+- [Tools Index](README.md): Indexes the Source Formatter Engine as the canonical `.slx` formatting specification.
+- [`solix fmt`](../commands/fmt.md): Delegates all token, indentation, and comment-preservation rules to this specification.

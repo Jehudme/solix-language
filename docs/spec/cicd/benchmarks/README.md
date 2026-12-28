@@ -17,7 +17,7 @@ Rather than mixing harness mechanics, workload algorithms, and report generation
 Across CI/CD automation, the benchmark suite serves three distinct operational roles. During standard pull requests and pushes, the `test-matrix` job in [CI Workflow](../workflows/ci.md) invokes `solix_bench.py verify` on both Linux and Windows to guarantee that compiler or VM changes never alter workload output checksums. When a pull request targeting `dev` modifies compiler, runtime, or FFI crates (`benchmarks_needed == 'true'`), the `pr-benchmark` job executes a same-host A/B comparison against `origin/dev`. On `dev` merges and production releases, [Dev Release Workflow](../workflows/dev_release.md) and [Production Release Workflow](../workflows/production_release.md) run cross-language and release-to-release benchmarks to embed verified performance tables directly into release notes.
 
 > [!NOTE]
-> For the end-to-end CI/CD architecture—including path-based subsystem gating, runner security boundaries, and release orchestration—see the [CICD Architecture](../../../architecture/cicd.md) monograph.
+> For the end-to-end CI/CD architecture, including path-based subsystem gating, runner security boundaries, and release orchestration, see the [CICD Architecture](../../../architecture/cicd.md) monograph.
 
 ## Benchmark Pipeline Overview
 
@@ -45,17 +45,17 @@ flowchart LR
 ## References
 
 ### Uses / Redirects To
-- [Benchmark Runner Harness (`solix_bench.py`)](harness.md) — Specifies engine discovery, child-process timing, 1 ms RSS memory sampling, hardware telemetry, and CLI options.
-- [Benchmark Workloads & Scenarios](workloads.md) — Documents all sixteen micro- and macro-workloads and their cross-language `RESULT:<value>` verification contract.
-- [Cross-Language & PR Baseline Reporting](comparison.md) — Defines regression thresholds, geometric mean calculations, cross-language tables, and sticky PR comment integration.
-- [Compilation Architecture](../../../architecture/compilation.md) — Describes the `solix compile` pipeline and `.slxb` emission stages whose latency is measured by the harness.
-- [Runtime Architecture](../../../architecture/runtime.md) — Details the register VM, quickening, Cranelift JIT, and ARC memory subsystem exercised by the benchmark workloads.
-- [Telemetry Reporter (`--metrics` & `--time`)](../../toolchain/cli/telemetry.md) — Specifies in-process compiler and VM telemetry flags complementary to external harness measurements.
+- [Benchmark Runner Harness (`solix_bench.py`)](harness.md): Specifies engine discovery, child-process timing, 1 ms RSS memory sampling, hardware telemetry, and CLI options.
+- [Benchmark Workloads & Scenarios](workloads.md): Documents all sixteen micro- and macro-workloads and their cross-language `RESULT:<value>` verification contract.
+- [Cross-Language & PR Baseline Reporting](comparison.md): Defines regression thresholds, geometric mean calculations, cross-language tables, and sticky PR comment integration.
+- [Compilation Architecture](../../../architecture/compilation.md): Describes the `solix compile` pipeline and `.slxb` emission stages whose latency is measured by the harness.
+- [Runtime Architecture](../../../architecture/runtime.md): Details the register VM, quickening, Cranelift JIT, and ARC memory subsystem exercised by the benchmark workloads.
+- [Telemetry Reporter (`--metrics` & `--time`)](../../toolchain/cli/telemetry.md): Specifies in-process compiler and VM telemetry flags complementary to external harness measurements.
 
 ### Used By / Referenced From
-- [CICD Specifications Index](../README.md) — Parent CICD specification tree indexing workflows, verification, benchmarks, and publishing.
-- [CICD Architecture](../../../architecture/cicd.md) — Domain architecture monograph routing readers to these benchmark specifications.
-- [Workflows Index](../workflows/README.md) — Summarizes the CI and release workflows that invoke `solix_bench.py`.
-- [CI Workflow](../workflows/ci.md) — Runs `solix_bench.py verify` in `test-matrix` and same-host A/B comparisons in `pr-benchmark`.
-- [Dev Release Workflow](../workflows/dev_release.md) — Executes rolling `dev` benchmarks and attaches comparison tables to pre-release notes.
-- [Production Release Workflow](../workflows/production_release.md) — Runs same-host `benchmark-release` A/B comparisons against the previous release binary.
+- [CICD Specifications Index](../README.md): Parent CICD specification tree indexing workflows, verification, benchmarks, and publishing.
+- [CICD Architecture](../../../architecture/cicd.md): Domain architecture monograph routing readers to these benchmark specifications.
+- [Workflows Index](../workflows/README.md): Summarizes the CI and release workflows that invoke `solix_bench.py`.
+- [CI Workflow](../workflows/ci.md): Runs `solix_bench.py verify` in `test-matrix` and same-host A/B comparisons in `pr-benchmark`.
+- [Dev Release Workflow](../workflows/dev_release.md): Executes rolling `dev` benchmarks and attaches comparison tables to pre-release notes.
+- [Production Release Workflow](../workflows/production_release.md): Runs same-host `benchmark-release` A/B comparisons against the previous release binary.

@@ -25,4 +25,4 @@ Emits warning **`W0501`** (`unused_must_use_result`) when the return value of a 
 - [Built-in Attributes Index](../builtins.md) · [Warning Codes](../../../compilation/diagnostics/warning_codes.md)
 
 ### Used By / Referenced From
-- [Built-in Attributes Index](../builtins.md) — Indexes this built-in attribute.
+- [Built-in Attributes Index](../builtins.md): Indexes this built-in attribute.

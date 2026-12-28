@@ -1,4 +1,4 @@
-# `solix check` — Semantic & Dependency Verification
+# `solix check` - Semantic & Dependency Verification
 
 | Field | Value |
 | :--- | :--- |
@@ -68,12 +68,12 @@ Check passed (0 errors)
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Parent CLI subcommand registry indexing all 19 `solix` commands.
-- [CLI Dispatcher](../cli/dispatcher.md) — Documents top-level `clap` parsing and command routing.
-- [Pipeline Index](../../compilation/pipeline/README.md) — Specifies the full `CompilationPipeline::check()` phase sequence.
-- [Binder Index](../../compilation/pipeline/binder/README.md) — Details the six semantic analysis passes executed during `solix check`.
-- [Checksum Verification](../../compilation/dependency_system/checksum_verification.md) — Explains the SHA-256 integrity checks bypassed by `--no-verify`.
+- [Commands Index](README.md): Parent CLI subcommand registry indexing all 19 `solix` commands.
+- [CLI Dispatcher](../cli/dispatcher.md): Documents top-level `clap` parsing and command routing.
+- [Pipeline Index](../../compilation/pipeline/README.md): Specifies the full `CompilationPipeline::check()` phase sequence.
+- [Binder Index](../../compilation/pipeline/binder/README.md): Details the six semantic analysis passes executed during `solix check`.
+- [Checksum Verification](../../compilation/dependency_system/checksum_verification.md): Explains the SHA-256 integrity checks bypassed by `--no-verify`.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Lists `solix check` as the project semantic verification command.
-- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Demonstrates `solix check` in the everyday edit-check-build loop.
+- [Commands Index](README.md): Lists `solix check` as the project semantic verification command.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md): Demonstrates `solix check` in the everyday edit-check-build loop.

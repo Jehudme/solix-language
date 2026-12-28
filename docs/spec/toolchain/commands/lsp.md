@@ -1,4 +1,4 @@
-# `solix lsp` — Language Server Protocol Daemon
+# `solix lsp` - Language Server Protocol Daemon
 
 | Field | Value |
 | :--- | :--- |
@@ -64,10 +64,10 @@ solix lsp /path/to/workspace --stdio --pkg-dir /opt/solix-store
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Lists `solix lsp` alongside peer CLI subcommands in the toolchain command catalog.
-- [CLI Dispatcher](../cli/dispatcher.md) — Defines global CLI routing and clap argument parsing for `LspArgs`.
-- [LSP Protocol Index](../services/lsp/README.md) — Specifies LSP 3.17 capabilities, incremental sync, and resilient AST analysis in `solix-lsp`.
-- [Package Store](../store/package_store.md) — Defines the `~/.solix/packages/` layout queried by `ClientModuleSolver` when `--pkg-dir` is default or overridden.
+- [Commands Index](README.md): Lists `solix lsp` alongside peer CLI subcommands in the toolchain command catalog.
+- [CLI Dispatcher](../cli/dispatcher.md): Defines global CLI routing and clap argument parsing for `LspArgs`.
+- [LSP Protocol Index](../services/lsp/README.md): Specifies LSP 3.17 capabilities, incremental sync, and resilient AST analysis in `solix-lsp`.
+- [Package Store](../store/package_store.md): Defines the `~/.solix/packages/` layout queried by `ClientModuleSolver` when `--pkg-dir` is default or overridden.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Indexes `solix lsp` as the Language Server Protocol daemon command.
+- [Commands Index](README.md): Indexes `solix lsp` as the Language Server Protocol daemon command.

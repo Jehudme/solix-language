@@ -35,15 +35,15 @@ When cyclic object graphs prevent strong reference counts from reaching zero nat
 ## References
 
 ### Uses / Redirects To
-- [Virtual Heap (`VirtualHeap`)](virtual_heap.md) — Specifies the fixed-capacity static and dynamic byte buffer, thread-local allocation buffers, quick-lists, and `OutOfMemory` (`R0001`) enforcement.
-- [8-Byte `BlockHeader` & Object Memory Layout](object_layout.md) — Specifies the 8-byte aligned payload layout, 64-bit `BlockHeader` bitfields, `BlockTag` variants, `GcColor` states, and `MAX_REF_COUNT` immortal sentinel.
-- [Deterministic Automatic Reference Counting (ARC)](arc.md) — Specifies `inc_ref`, `dec_ref`, `release_reference` worklist traversal, immediate `~ClassName()` destructor invocation, and `WeakTracker` generation validation.
-- [Segregated Free-List Deallocator & Leak Audit](deallocator.md) — Specifies `FreeListManager` O(1) bitmask bin lookup, block splitting, bidirectional neighbor coalescing, and `verify_clean_memory` (`R0019`) shutdown checks.
-- [Synchronous Bacon-Rajan Cycle Collector](cycle_collector.md) — Specifies `MarkGray`, `Scan`, and `CollectWhite` trial deletion, destructor shielding in `collect_cycles`, and `cycle_budget_us` time slicing.
-- [Table-Driven Zero-Cost Exception Unwinding](unwinding.md) — Specifies `find_matching_handler`, innermost-scope `ExceptionHandlerEntry` resolution, `try_ref_regs` RAII cleanup, and `R0014` uncaught exception traps.
+- [Virtual Heap (`VirtualHeap`)](virtual_heap.md): Specifies the fixed-capacity static and dynamic byte buffer, thread-local allocation buffers, quick-lists, and `OutOfMemory` (`R0001`) enforcement.
+- [8-Byte `BlockHeader` & Object Memory Layout](object_layout.md): Specifies the 8-byte aligned payload layout, 64-bit `BlockHeader` bitfields, `BlockTag` variants, `GcColor` states, and `MAX_REF_COUNT` immortal sentinel.
+- [Deterministic Automatic Reference Counting (ARC)](arc.md): Specifies `inc_ref`, `dec_ref`, `release_reference` worklist traversal, immediate `~ClassName()` destructor invocation, and `WeakTracker` generation validation.
+- [Segregated Free-List Deallocator & Leak Audit](deallocator.md): Specifies `FreeListManager` O(1) bitmask bin lookup, block splitting, bidirectional neighbor coalescing, and `verify_clean_memory` (`R0019`) shutdown checks.
+- [Synchronous Bacon-Rajan Cycle Collector](cycle_collector.md): Specifies `MarkGray`, `Scan`, and `CollectWhite` trial deletion, destructor shielding in `collect_cycles`, and `cycle_budget_us` time slicing.
+- [Table-Driven Zero-Cost Exception Unwinding](unwinding.md): Specifies `find_matching_handler`, innermost-scope `ExceptionHandlerEntry` resolution, `try_ref_regs` RAII cleanup, and `R0014` uncaught exception traps.
 
 ### Used By / Referenced From
-- [Runtime Index](../README.md) — Indexes the memory subsystem alongside loader, execution, FFI, embedding, and error specifications.
-- [Runtime VM Architecture](../../../architecture/runtime.md) — Integrates `VirtualHeap`, ARC, cycle collection, and unwinding into the overall virtual machine execution model.
-- [Memory & ARC Guide](../../../guide/11_memory_and_arc.md) — Introduces user-facing Solix ownership, `weak` fields, and deterministic destructors backed by these runtime contracts.
-- [Error Handling Guide](../../../guide/10_error_handling.md) — Demonstrates `try`, `catch`, and `finally` control flow powered by the table-driven unwinder.
+- [Runtime Index](../README.md): Indexes the memory subsystem alongside loader, execution, FFI, embedding, and error specifications.
+- [Runtime VM Architecture](../../../architecture/runtime.md): Integrates `VirtualHeap`, ARC, cycle collection, and unwinding into the overall virtual machine execution model.
+- [Memory & ARC Guide](../../../guide/11_memory_and_arc.md): Introduces user-facing Solix ownership, `weak` fields, and deterministic destructors backed by these runtime contracts.
+- [Error Handling Guide](../../../guide/10_error_handling.md): Demonstrates `try`, `catch`, and `finally` control flow powered by the table-driven unwinder.

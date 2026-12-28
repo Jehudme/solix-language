@@ -12,7 +12,7 @@
 
 Semantic binder diagnostics (`E0201`–`E0299` and `E0315`–`E0329`, `E0340`–`E0353`) are emitted by `BindingError` in `crates/solix-compilation/src/diagnostics/binding.rs` during `BinderPhase` and `DependencyResolutionPhase`. After syntax parsing produces a `ProgramAst`, the semantic binder executes multi-pass resolution across symbol tables, type aliases, class and interface inheritance hierarchies, generic instantiations, method overrides, control-flow reachability, definite initialization, and cross-package dependency boundaries. Any violation of Solix's static type system, visibility model, ARC ownership rules, or package dependency isolation produces a structured `BindingError` bound to the offending `SourceSpan`.
 
-Unlike syntax errors, semantic errors frequently span relationships between two or more declarations—such as an overridden method narrowing visibility (`E0268`), a public library API exposing a type from a `private` dependency (`E0328`), or a static field initializer cycle (`E0319`). Each `BindingError` variant implements `miette::Diagnostic` with a `solix::binder::*` identifier, contextual string parameters naming the exact symbols or types involved, and an actionable `#[help(...)]` hint. For the unified wrapper contract, see [Diagnostic Format](diagnostic_format.md); for upstream syntax diagnostics, see [Parser Errors](parser_errors.md).
+Unlike syntax errors, semantic errors frequently span relationships between two or more declarations, such as an overridden method narrowing visibility (`E0268`), a public library API exposing a type from a `private` dependency (`E0328`), or a static field initializer cycle (`E0319`). Each `BindingError` variant implements `miette::Diagnostic` with a `solix::binder::*` identifier, contextual string parameters naming the exact symbols or types involved, and an actionable `#[help(...)]` hint. For the unified wrapper contract, see [Diagnostic Format](diagnostic_format.md); for upstream syntax diagnostics, see [Parser Errors](parser_errors.md).
 
 > [!IMPORTANT]
 > Dependency verification diagnostics (`E0289`–`E0291`, `E0325`–`E0328`) enforce Solix's supply-chain and package-isolation guarantees at compile time, preventing tampered artifacts, version conflicts, and private dependency type leaks from reaching [Emission Errors](emission_errors.md).
@@ -158,7 +158,7 @@ All 113 binder diagnostics (`E0201`–`E0299`, `E0315`–`E0329`, `E0340`–`E03
 
 The subsections below provide minimal failing `.slx` snippets and fixes for subtle semantic errors.
 
-### `E0204` — `CyclicInheritance`
+### `E0204` - `CyclicInheritance`
 
 Pass 2 topologically sorts class hierarchies before calculating `ClassLayout` field offsets and `vtable` slots. Any cycle in `extends` makes instance size unbounded and fails immediately.
 
@@ -169,7 +169,7 @@ class B extends A {}
 
 **Fix:** Break the cycle using composition or a shared `interface`.
 
-### `E0214` — `OverloadAmbiguity`
+### `E0214` - `OverloadAmbiguity`
 
 When two overloads are equally specific for a call's argument types (such as a `null` literal matching two unrelated reference overloads), the binder refuses to guess.
 
@@ -185,7 +185,7 @@ void demo(Printer printer) {
 }
 ```
 
-### `E0226` & `E0227` — Strict `::` vs `.` Dispatch Separation
+### `E0226` & `E0227` - Strict `::` vs `.` Dispatch Separation
 
 Solix strictly separates static lookup (`::`) from instance member access (`.`) so readers can distinguish class-level storage/dispatch from heap-instance dereferences without inspecting declarations.
 
@@ -201,7 +201,7 @@ void demo(Counter counter) {
 }
 ```
 
-### `E0272` — `UninitializedVariableUsed`
+### `E0272` - `UninitializedVariableUsed`
 
 Pass 3 tracks `tracked_locals` and `initialized_locals` across control-flow branches. Reading a local that is only assigned along one branch of an `if` without an `else` triggers `E0272`.
 
@@ -217,7 +217,7 @@ int32 compute(bool flag) {
 
 **Fix:** Initialize `int32 result = 0;` at declaration or assign `result` in every branch (including `else`).
 
-### `E0292` — `SwitchClassMissingEqualityOperator`
+### `E0292` - `SwitchClassMissingEqualityOperator`
 
 Value-matching `case` arms in a `switch` over a class instance lower to `operator ==` comparisons. Classes that do not define `operator ==` (or `operator !=`) cannot be matched by value in `switch`.
 
@@ -234,7 +234,7 @@ void classify(Point point, Point origin) {
 
 **Fix:** Implement `public bool operator ==(Point other)` on `Point`, or use type-pattern cases (`case instanceof SubPoint:`).
 
-### `E0319` — `CyclicStaticFieldDependency`
+### `E0319` - `CyclicStaticFieldDependency`
 
 After Pass 3, `validate_static_field_dependencies` builds a dependency graph of `Class::field` references inside static field initializers so runtime `@init` order is well-defined.
 
@@ -245,7 +245,7 @@ class Beta { public static int32 seed_b = Alpha::seed_a + 1; }
 
 **Fix:** Initialize at least one static field with a constant or defer initialization into an explicit init method.
 
-### `E0322` — `InexhaustiveEnumSwitch`
+### `E0322` - `InexhaustiveEnumSwitch`
 
 Switching on an `enum` value requires either an explicit `case` for every variant declared by the `enum` or a `default:` branch.
 
@@ -261,13 +261,13 @@ int32 code(Color c) {
 }
 ```
 
-### `E0327` — `VisiblePackageConflict`
+### `E0327` - `VisiblePackageConflict`
 
 During Phase 1 dependency expansion, if two `public` dependency chains expose incompatible major versions or differing SHA-256 builds of the same package name in `CompilationContext::visible_packages`, the compiler emits `E0327`. See the diamond-graph diagram in [Package Version Solver](../dependency_system/solver.md).
 
 **Fix:** Keep internal transitive dependencies `visibility: private` (the default) in `manifest.yaml`, or align both upstream libraries onto a single compatible version of the shared dependency.
 
-### `E0328` — `PrivateDependencyTypeLeak`
+### `E0328` - `PrivateDependencyTypeLeak`
 
 When compiling a `TargetKind::Library` package, every type appearing in a `public` class's `extends`/`implements` clauses, `public` fields, or `public` method signatures is audited by `validate_library_public_api_visibility`.
 
@@ -284,7 +284,7 @@ public class ApiClient {
 
 **Fix:** Either promote `internal-codec` to `visibility: public` in `manifest.yaml` (via `solix add internal-codec --visibility public`), or restrict `parse` / wrap `Token` behind a `private` helper so the public library API only exposes owned or `public`-dependency types.
 
-### `E0329` — `UncatchableExceptionType`
+### `E0329` - `UncatchableExceptionType`
 
 Stage 2 thread cancellation (`solix.core.ThreadAbortError`) is uncatchable by design so runaway `catch` / `finally` blocks cannot suppress forced VM shutdown. Any `catch (ThreadAbortError ...)` clause is rejected at compile time during Pass 3.
 
@@ -324,13 +324,13 @@ See [Attribute Annotations](../../language/attributes/README.md) and [Built-in A
 ## References
 
 ### Uses / Redirects To
-- [Diagnostics Index](README.md) — Lists all compiler diagnostic categories and code ranges.
-- [Diagnostic Format](diagnostic_format.md) — Specifies `CompilationDiagnostic::Bind`, `SourceSpan` mapping, and `Display` hygiene rules.
-- [Parser Errors](parser_errors.md) — Documents upstream syntax and literal validation errors (`E0101`–`E0200`).
-- [Emission Errors](emission_errors.md) — Documents downstream bytecode emission and container errors (`E0301`–`E0314`, `E9001`).
-- [Binder Index](../pipeline/binder/README.md) — Maps Pass 1, Pass 2, Pass 3, and post-pass checks to the diagnostics in this catalog.
+- [Diagnostics Index](README.md): Lists all compiler diagnostic categories and code ranges.
+- [Diagnostic Format](diagnostic_format.md): Specifies `CompilationDiagnostic::Bind`, `SourceSpan` mapping, and `Display` hygiene rules.
+- [Parser Errors](parser_errors.md): Documents upstream syntax and literal validation errors (`E0101`–`E0200`).
+- [Emission Errors](emission_errors.md): Documents downstream bytecode emission and container errors (`E0301`–`E0314`, `E9001`).
+- [Binder Index](../pipeline/binder/README.md): Maps Pass 1, Pass 2, Pass 3, and post-pass checks to the diagnostics in this catalog.
 
 ### Used By / Referenced From
-- [Diagnostics Index](README.md) — Indexes `E0201`–`E0299` and `E0315`–`E0329`, `E0340`–`E0353` under the semantic binder subsystem.
-- [Visibility Rules](../project_config/visibility_rules.md) — References `E0327` and `E0328` for transitive package visibility enforcement.
-- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) — Maps `E0201`–`E0328` codes to IDE diagnostic entries and documentation links.
+- [Diagnostics Index](README.md): Indexes `E0201`–`E0299` and `E0315`–`E0329`, `E0340`–`E0353` under the semantic binder subsystem.
+- [Visibility Rules](../project_config/visibility_rules.md): References `E0327` and `E0328` for transitive package visibility enforcement.
+- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md): Maps `E0201`–`E0328` codes to IDE diagnostic entries and documentation links.

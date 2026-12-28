@@ -10,9 +10,9 @@
 
 ## Summary
 
-The `alias` declaration defines a transparent compile-time synonym—optionally parameterized over generic type arguments—for an existing primitive, composite, callable, or nominal type. Modeled as `AliasStatement` in `modules.rs` and stored in `ProgramAst::aliases`, it allows developers to assign domain-meaningful names to complex parameterized instantiations (such as nested collections or function pointer signatures) without introducing a wrapper class, heap allocation, or distinct runtime identity.
+The `alias` declaration defines a transparent compile-time synonym, optionally parameterized over generic type arguments, for an existing primitive, composite, callable, or nominal type. Modeled as `AliasStatement` in `modules.rs` and stored in `ProgramAst::aliases`, it allows developers to assign domain-meaningful names to complex parameterized instantiations (such as nested collections or function pointer signatures) without introducing a wrapper class, heap allocation, or distinct runtime identity.
 
-Solix treats type aliases strictly as transparent type substitutions rather than distinct nominal types (`newtype` wrappers). Inside `solix_common::Type`, `Type::Alias { alias_name, target_type }` forwards every semantic classification query—including reference vs value storage, numeric signedness, GC/ARC eligibility, and `unwrap_alias()`—directly to `target_type`. Because aliases carry zero runtime representation, values typed with an alias are freely interchangeable with values of the underlying target type, while Pass 1 still enforces full static integrity by rejecting missing target types (`E0231`), cyclic alias chains (`E0230`), duplicate global names (`E0202`), and private dependency type leaks (`E0328`).
+Solix treats type aliases strictly as transparent type substitutions rather than distinct nominal types (`newtype` wrappers). Inside `solix_common::Type`, `Type::Alias { alias_name, target_type }` forwards every semantic classification query, including reference vs value storage, numeric signedness, GC/ARC eligibility, and `unwrap_alias()`, directly to `target_type`. Because aliases carry zero runtime representation, values typed with an alias are freely interchangeable with values of the underlying target type, while Pass 1 still enforces full static integrity by rejecting missing target types (`E0231`), cyclic alias chains (`E0230`), duplicate global names (`E0202`), and private dependency type leaks (`E0328`).
 
 > [!NOTE]
 > Unlike `import ... as LocalAlias` (which renames an imported symbol solely inside the importing file's lexical scope), `alias` declares a named symbol inside the file's package namespace and exports it in library `.slxast` metadata via [API Export](../../../compilation/pipeline/emitter/api_export.md).
@@ -108,18 +108,18 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Declarations Index](README.md) — Lists `alias` among Solix's four compilation-unit module declarations.
-- [Static Type System](../../types.md) — Specifies the `type_annotation` grammar, `::`-qualified path rules (`E0157`), and value/reference categories accepted by `alias`.
-- [Generic Declaration](generic.md) — Explains generic type parameterization and monomorphization blueprints used by generic aliases.
-- [Binder Symbol Discovery](../../../compilation/pipeline/binder/symbol_discovery.md) — Details Pass 1 two-stage alias validation (`E0230`, `E0231`) and generic blueprint registration.
-- [Binder Type Resolver](../../../compilation/pipeline/binder/type_resolver.md) — Explains conversion from `TypeAnnotation` to `Type::Alias` and transparent unwrapping.
-- [API Export](../../../compilation/pipeline/emitter/api_export.md) — Specifies preservation of top-level `alias` declarations in `.slxast` library headers.
-- [Binder Errors](../../../compilation/diagnostics/binder_errors.md) — Catalogs `E0202`, `E0230`, `E0231`, and `E0328`.
-- [Parser Errors](../../../compilation/diagnostics/parser_errors.md) — Catalogs `E0146`, `E0157`, `E0165`, and `E0185`.
+- [Declarations Index](README.md): Lists `alias` among Solix's four compilation-unit module declarations.
+- [Static Type System](../../types.md): Specifies the `type_annotation` grammar, `::`-qualified path rules (`E0157`), and value/reference categories accepted by `alias`.
+- [Generic Declaration](generic.md): Explains generic type parameterization and monomorphization blueprints used by generic aliases.
+- [Binder Symbol Discovery](../../../compilation/pipeline/binder/symbol_discovery.md): Details Pass 1 two-stage alias validation (`E0230`, `E0231`) and generic blueprint registration.
+- [Binder Type Resolver](../../../compilation/pipeline/binder/type_resolver.md): Explains conversion from `TypeAnnotation` to `Type::Alias` and transparent unwrapping.
+- [API Export](../../../compilation/pipeline/emitter/api_export.md): Specifies preservation of top-level `alias` declarations in `.slxast` library headers.
+- [Binder Errors](../../../compilation/diagnostics/binder_errors.md): Catalogs `E0202`, `E0230`, `E0231`, and `E0328`.
+- [Parser Errors](../../../compilation/diagnostics/parser_errors.md): Catalogs `E0146`, `E0157`, `E0165`, and `E0185`.
 
 ### Used By / Referenced From
-- [Declarations Index](README.md) — Indexes `alias` as a top-level declaration construct.
-- [Statements Index](../README.md) — References module declarations within the statement hierarchy.
-- [Static Type System](../../types.md) — Links `alias` for named concrete and parameterized type synonyms.
-- [API Export](../../../compilation/pipeline/emitter/api_export.md) — Serializes `ProgramAst::aliases` into Section 7 `.slxast` metadata.
-- [Language Architecture](../../../../architecture/language.md) — Summarizes `alias` placement, cycle checks (`E0230`), and unresolved-target diagnostics (`E0231`).
+- [Declarations Index](README.md): Indexes `alias` as a top-level declaration construct.
+- [Statements Index](../README.md): References module declarations within the statement hierarchy.
+- [Static Type System](../../types.md): Links `alias` for named concrete and parameterized type synonyms.
+- [API Export](../../../compilation/pipeline/emitter/api_export.md): Serializes `ProgramAst::aliases` into Section 7 `.slxast` metadata.
+- [Language Architecture](../../../../architecture/language.md): Summarizes `alias` placement, cycle checks (`E0230`), and unresolved-target diagnostics (`E0231`).

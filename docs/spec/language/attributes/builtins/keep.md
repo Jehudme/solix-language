@@ -25,4 +25,4 @@ Protects a declaration from dead-code elimination in both `ast_dce.rs` and `byte
 - [Built-in Attributes Index](../builtins.md) · [Warning Codes](../../../compilation/diagnostics/warning_codes.md)
 
 ### Used By / Referenced From
-- [Built-in Attributes Index](../builtins.md) — Indexes this built-in attribute.
+- [Built-in Attributes Index](../builtins.md): Indexes this built-in attribute.

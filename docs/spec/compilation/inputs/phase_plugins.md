@@ -10,7 +10,7 @@
 
 ## Summary
 
-`CompilationPhase` is the modular trait boundary in `solix-compilation` that decouples individual compiler stages—both built-in and user-defined—from the `CompilationPipeline` executor. Every phase operates against a shared `&mut CompilationContext` and returns either `Ok(())` or a vector of `CompilationDiagnostic` values, allowing custom static analyzers, linters, and instrumentation hooks to participate in the same execution loop as lexing, parsing, binding, and emission.
+`CompilationPhase` is the modular trait boundary in `solix-compilation` that decouples individual compiler stages, both built-in and user-defined, from the `CompilationPipeline` executor. Every phase operates against a shared `&mut CompilationContext` and returns either `Ok(())` or a vector of `CompilationDiagnostic` values, allowing custom static analyzers, linters, and instrumentation hooks to participate in the same execution loop as lexing, parsing, binding, and emission.
 
 Mechanically, `CompilationPipeline::execute` iterates over its ordered `Vec<Box<dyn CompilationPhase>>`, times each phase for [Compiler Phase Telemetry](telemetry.md), invokes `phase.run(context)`, and branches on `PhaseDecision` returned by `on_success` or `on_failure`. Returning `PhaseDecision::Continue` advances to the next phase (even after recording non-fatal diagnostics in `on_failure`), whereas returning `PhaseDecision::Halt` stops the pipeline immediately and returns all accumulated diagnostics if any were emitted.
 
@@ -61,20 +61,20 @@ Because keys are Rust `TypeId`s rather than string names, plugin authors should 
 
 ## Custom Diagnostics and Abort Semantics (`E9001`)
 
-Custom phases report compiler-compatible errors by constructing `CompilationDiagnostic::custom(code, message, span)`—canonically using `"E9001"` for fatal custom phase failures documented in [Emission & Custom Phase Diagnostics](../diagnostics/emission_errors.md). Because `CompilationPhase::on_failure` defaults to `PhaseDecision::Halt`, returning `Err(vec![CompilationDiagnostic::custom("E9001", ...)])` immediately stops the pipeline before bytecode emission, populates `context.telemetry` for all phases that ran, and surfaces the `E9001` diagnostic from `CompilationPipeline::execute`.
+Custom phases report compiler-compatible errors by constructing `CompilationDiagnostic::custom(code, message, span)`, canonically using `"E9001"` for fatal custom phase failures documented in [Emission & Custom Phase Diagnostics](../diagnostics/emission_errors.md). Because `CompilationPhase::on_failure` defaults to `PhaseDecision::Halt`, returning `Err(vec![CompilationDiagnostic::custom("E9001", ...)])` immediately stops the pipeline before bytecode emission, populates `context.telemetry` for all phases that ran, and surfaces the `E9001` diagnostic from `CompilationPipeline::execute`.
 
 ---
 
 ## References
 
 ### Uses / Redirects To
-- [Inputs Index](README.md) — Parent category overview indexing all compiler input and context contracts.
-- [Compilation Options (`CompilationOptions`)](compilation_options.md) — Documents `with_pipeline` and `with_phase` used to register custom `CompilationPhase` implementations.
-- [Compiler Phase Telemetry (`CompilerTelemetry`)](telemetry.md) — Explains how `CompilationPipeline::execute` records `PhaseMetric` durations for every phase, including custom plugins.
-- [Pipeline Index](../pipeline/README.md) — Details the built-in phases (`DependencyResolutionPhase` through `BytecodeOptimizerPhase`) that custom phases compose with.
-- [Emission & Custom Phase Diagnostics](../diagnostics/emission_errors.md) — Catalogs `E9001` (`CustomPhaseError`) and bytecode emission diagnostics.
+- [Inputs Index](README.md): Parent category overview indexing all compiler input and context contracts.
+- [Compilation Options (`CompilationOptions`)](compilation_options.md): Documents `with_pipeline` and `with_phase` used to register custom `CompilationPhase` implementations.
+- [Compiler Phase Telemetry (`CompilerTelemetry`)](telemetry.md): Explains how `CompilationPipeline::execute` records `PhaseMetric` durations for every phase, including custom plugins.
+- [Pipeline Index](../pipeline/README.md): Details the built-in phases (`DependencyResolutionPhase` through `BytecodeOptimizerPhase`) that custom phases compose with.
+- [Emission & Custom Phase Diagnostics](../diagnostics/emission_errors.md): Catalogs `E9001` (`CustomPhaseError`) and bytecode emission diagnostics.
 
 ### Used By / Referenced From
-- [Inputs Index](README.md) — Indexes this specification as the normative reference for `CompilationPhase`, `PhaseDecision`, and `extensions`.
-- [Toolchain Check Command](../../toolchain/commands/check.md) — Executes the non-emitting `check()` phase pipeline.
-- [Toolchain Compile Command](../../toolchain/commands/compile.md) — Executes profile-selected compilation phases through `CompilationPipeline`.
+- [Inputs Index](README.md): Indexes this specification as the normative reference for `CompilationPhase`, `PhaseDecision`, and `extensions`.
+- [Toolchain Check Command](../../toolchain/commands/check.md): Executes the non-emitting `check()` phase pipeline.
+- [Toolchain Compile Command](../../toolchain/commands/compile.md): Executes profile-selected compilation phases through `CompilationPipeline`.

@@ -72,10 +72,10 @@ If `secrets.RELEASE_TOKEN` is missing or revoked, automated approvals and auto-m
 ## References
 
 ### Uses / Redirects To
-- [Workflows Index](README.md) — Parent category index for all GitHub Actions workflows.
-- [Continuous Integration Workflow (`ci.yml`)](ci.md) — Emits the `Solix Continuous Integration` `workflow_run` completion events that trigger Dependabot evaluation.
-- [Dependabot Configuration](../verification/dependabot_config.md) — Defines the Cargo, npm, and GitHub Actions update schedules that open Dependabot PRs.
-- [PR & Release Governance](../../../guidelines/pr-and-release-governance.md) — Normative `GL-0014` policy covering `strict_required_status_checks_policy` and `RELEASE_TOKEN`.
+- [Workflows Index](README.md): Parent category index for all GitHub Actions workflows.
+- [Continuous Integration Workflow (`ci.yml`)](ci.md): Emits the `Solix Continuous Integration` `workflow_run` completion events that trigger Dependabot evaluation.
+- [Dependabot Configuration](../verification/dependabot_config.md): Defines the Cargo, npm, and GitHub Actions update schedules that open Dependabot PRs.
+- [PR & Release Governance](../../../guidelines/pr-and-release-governance.md): Normative `GL-0014` policy covering `strict_required_status_checks_policy` and `RELEASE_TOKEN`.
 
 ### Used By / Referenced From
-- [Workflows Index](README.md) — Lists `dependabot-auto-merge.yml` as the automated dependency maintenance workflow.
+- [Workflows Index](README.md): Lists `dependabot-auto-merge.yml` as the automated dependency maintenance workflow.

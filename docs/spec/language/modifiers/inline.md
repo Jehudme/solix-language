@@ -12,7 +12,7 @@
 
 The `inline` modifier marks a free function, non-virtual class method, constructor, or operator overload as an explicit call-site expansion candidate for the compiler optimizer. When a callable declaration carries `inline`, the [AST Function & Method Inliner](../../compilation/pipeline/optimizer/ast_inliner.md) prioritizes substituting the callee's body directly into eligible call sites prior to bytecode emission, even when the body exceeds the active `inline_threshold` statement budget or when `inline_threshold` is configured to `0`.
 
-Solix treats `inline` as an optimizer hint bounded by strict semantic safety invariants rather than a blind macro preprocessor. Every argument expression is evaluated once in strict left-to-right order into hygiene-renamed local bindings before the inlined body executes, preventing duplicate side effects and variable capture. At the same time, declarations whose runtime target cannot be known statically—such as `virtual`, `override`, `abstract`, `native`, `extern`, generic, or overloaded methods—are excluded from AST inlining so dynamic dispatch and FFI boundaries remain exact.
+Solix treats `inline` as an optimizer hint bounded by strict semantic safety invariants rather than a blind macro preprocessor. Every argument expression is evaluated once in strict left-to-right order into hygiene-renamed local bindings before the inlined body executes, preventing duplicate side effects and variable capture. At the same time, declarations whose runtime target cannot be known statically, such as `virtual`, `override`, `abstract`, `native`, `extern`, generic, or overloaded methods, are excluded from AST inlining so dynamic dispatch and FFI boundaries remain exact.
 
 End-to-end processing of `inline` spans parsing, semantic export, AST transformation, and bytecode emission. The parser validates placement on callable declarations, `export_api.rs` preserves full AST bodies of exported `inline` declarations for cross-package callers, `ast_inliner.rs` rewrites eligible call expressions into scoped `Expression::Block` nodes up to `MAX_INLINE_DEPTH = 4`, and the downstream [ARC Insertion](../../compilation/pipeline/emitter/arc_insertion.md) and register-allocation passes treat the expanded block identically to inline caller statements without call-frame push/pop overhead.
 
@@ -150,15 +150,15 @@ Each invalid `inline` placement is rejected during parsing or type hierarchy val
 ## References
 
 ### Uses / Redirects To
-- [Modifiers Index](README.md) — Parent overview of all 14 declaration and member modifiers in Solix.
-- [AST Inliner Optimizer](../../compilation/pipeline/optimizer/ast_inliner.md) — Heuristic thresholds, `MAX_INLINE_DEPTH`, guard-return flattening, and synthetic variable renaming.
-- [Optimization Presets](../../compilation/project_config/optimization_presets.md) — Mapping from optimization levels `0..=3` to default `inline_threshold` values.
-- [Parser Errors](../../compilation/diagnostics/parser_errors.md) — Diagnostic reference for `E0117`, `E0130`, `E0156`, `E0172`, `E0173`, `E0185`, and `E0196`–`E0198`.
-- [Binder Errors](../../compilation/diagnostics/binder_errors.md) — Diagnostic reference for `E0274` and `E0275`.
-- [ARC Insertion](../../compilation/pipeline/emitter/arc_insertion.md) — Explains how `__inl_` block temporaries receive retain/release instrumentation after inlining.
+- [Modifiers Index](README.md): Parent overview of all 14 declaration and member modifiers in Solix.
+- [AST Inliner Optimizer](../../compilation/pipeline/optimizer/ast_inliner.md): Heuristic thresholds, `MAX_INLINE_DEPTH`, guard-return flattening, and synthetic variable renaming.
+- [Optimization Presets](../../compilation/project_config/optimization_presets.md): Mapping from optimization levels `0..=3` to default `inline_threshold` values.
+- [Parser Errors](../../compilation/diagnostics/parser_errors.md): Diagnostic reference for `E0117`, `E0130`, `E0156`, `E0172`, `E0173`, `E0185`, and `E0196`–`E0198`.
+- [Binder Errors](../../compilation/diagnostics/binder_errors.md): Diagnostic reference for `E0274` and `E0275`.
+- [ARC Insertion](../../compilation/pipeline/emitter/arc_insertion.md): Explains how `__inl_` block temporaries receive retain/release instrumentation after inlining.
 
 ### Used By / Referenced From
-- [Modifiers Index](README.md) — Indexes `inline` as the Optimizer Hint modifier for callable declarations.
-- [Method Declaration](../statements/declarations/method.md) — Documents `inline` on free functions and class methods.
-- [Constructor Declaration](../statements/declarations/constructor.md) — Lists `inline` among permitted constructor modifiers.
-- [Operator Declaration](../statements/declarations/operator.md) — Lists `inline` as a permitted modifier on operator overloads.
+- [Modifiers Index](README.md): Indexes `inline` as the Optimizer Hint modifier for callable declarations.
+- [Method Declaration](../statements/declarations/method.md): Documents `inline` on free functions and class methods.
+- [Constructor Declaration](../statements/declarations/constructor.md): Lists `inline` among permitted constructor modifiers.
+- [Operator Declaration](../statements/declarations/operator.md): Lists `inline` as a permitted modifier on operator overloads.

@@ -16,7 +16,7 @@ Consolidated behavioral specification covering: protocol, launch.
 
 The `solix-dap` server implements the Debug Adapter Protocol (DAP) transport and request-dispatch loop in [`server.rs`](../../../../../crates/solix-dap/src/server.rs), enabling IDE clients and terminal debuggers to control Solix program execution over standard input/output or a local TCP socket. Entry occurs through `run_dap_server_blocking`, which is invoked by the [DAP Command](../../commands/dap.md) and wraps the underlying byte streams in `dap::server::Server` for JSON-RPC `Content-Length` header framing.
 
-Once a client connects, `handle_client_session` initializes session-scoped state—including an `Arc<AtomicBool>` pause flag, a `DapController` ([breakpoints.md](execution_and_inspection.md)), a `VariableReferenceManager` ([state.md](execution_and_inspection.md)), and a synchronized console output buffer—and enters a blocking `server.poll_request()` loop. Each incoming DAP command is matched and answered with a structured `ResponseBody` or an error response, while asynchronous `Event` notifications (`Initialized`, `Stopped`, `Breakpoint`, `Output`, `Terminated`, and `Exited`) are emitted back to the client at lifecycle transitions.
+Once a client connects, `handle_client_session` initializes session-scoped state, including an `Arc<AtomicBool>` pause flag, a `DapController` ([breakpoints.md](execution_and_inspection.md)), a `VariableReferenceManager` ([state.md](execution_and_inspection.md)), and a synchronized console output buffer, and enters a blocking `server.poll_request()` loop. Each incoming DAP command is matched and answered with a structured `ResponseBody` or an error response, while asynchronous `Event` notifications (`Initialized`, `Stopped`, `Breakpoint`, `Output`, `Terminated`, and `Exited`) are emitted back to the client at lifecycle transitions.
 
 Transport selection directly governs how debuggee standard output is routed. When running over `--stdio`, the adapter intercepts `println` and `print` calls through a custom `OutputSink` so program output does not corrupt the `Content-Length` JSON stream on `stdout`, flushing buffered lines as DAP `Output` events. When running over a TCP `--port`, `is_tcp_terminal_mode` is `true`, leaving program `stdout` attached directly to the host terminal while DAP protocol traffic travels exclusively over the TCP socket.
 
@@ -33,7 +33,7 @@ In stdio mode (`!is_tcp_terminal_mode`), `setup_runtime_for_target` registers an
 
 A DAP session begins when the client sends `Command::Initialize`. The adapter responds with a `Capabilities` payload advertising support for `configurationDone`, function breakpoints, conditional breakpoints, hit-conditional breakpoints, logpoints, hover evaluation, `setVariable`, `modules`, `disassemble`, and `terminate`, and immediately follows the response with `Event::Initialized`. Clients then configure breakpoints and issue `Command::Launch` ([launch.md](session_and_launch.md)), followed by `Command::ConfigurationDone` to begin execution.
 
-During active debugging, `handle_client_session` dispatches `Threads`, `StackTrace`, `Scopes`, `Variables`, `SetVariable`, `Evaluate`, `Continue`, `Next`, `StepIn`, `StepOut`, `Pause`, `Modules`, and `Disassemble`. Any unrecognized DAP command receives `request.error("Unsupported DAP command")`. A session ends cleanly either on `Command::Disconnect`—which replies with `ResponseBody::Disconnect` and exits the loop—or on `Command::Terminate`, which replies with `ResponseBody::Terminate`, emits `Event::Terminated(None)` and `Event::Exited` with `exit_code: 0`, and breaks out of the session loop.
+During active debugging, `handle_client_session` dispatches `Threads`, `StackTrace`, `Scopes`, `Variables`, `SetVariable`, `Evaluate`, `Continue`, `Next`, `StepIn`, `StepOut`, `Pause`, `Modules`, and `Disassemble`. Any unrecognized DAP command receives `request.error("Unsupported DAP command")`. A session ends cleanly either on `Command::Disconnect`, which replies with `ResponseBody::Disconnect` and exits the loop, or on `Command::Terminate`, which replies with `ResponseBody::Terminate`, emits `Event::Terminated(None)` and `Event::Exited` with `exit_code: 0`, and breaks out of the session loop.
 
 #### Auxiliary Inspection (`Modules` & `Disassemble`)
 
@@ -49,7 +49,7 @@ When `Command::Disassemble` arrives, the server inspects the topmost active fram
 
 ## Debuggee Compilation & Launch Pipeline
 
-The `solix-dap` launch pipeline transforms a user-specified debug target—a `.slx` source file, a `.slxb` compiled bytecode binary, or a `.slxp`/`.slxarc` package archive—into an initialized `VirtualMachine` ready for interactive debugging. Driven by `Command::Launch` and `setup_runtime_for_target` in [`server.rs`](../../../../../crates/solix-dap/src/server.rs), the pipeline ensures that source maps, local variable tables, and package dependencies are available before any user code executes.
+The `solix-dap` launch pipeline transforms a user-specified debug target, a `.slx` source file, a `.slxb` compiled bytecode binary, or a `.slxp`/`.slxarc` package archive, into an initialized `VirtualMachine` ready for interactive debugging. Driven by `Command::Launch` and `setup_runtime_for_target` in [`server.rs`](../../../../../crates/solix-dap/src/server.rs), the pipeline ensures that source maps, local variable tables, and package dependencies are available before any user code executes.
 
 Because the Solix JIT compiler executes native machine code outside the interpreter's instruction-dispatch loop, `setup_runtime_for_target` unconditionally configures `RuntimeOptions` with `JitMode::Off` ([JIT Eligibility](../../../runtime/execution/jit/eligibility.md)). It also provisions a 32 MiB heap (`32 * 1024 * 1024`), a maximum call stack depth of `1024`, a `ClientModuleSolver` backed by `resolve_package_store_dir(None)`, and built-in console native bindings (`println`, `print`, `Console::println`, `Console::print`).
 
@@ -85,18 +85,18 @@ Before acknowledging `Launch`, the adapter iterates over all pre-registered `con
 ## References
 
 ### Uses / Redirects To
-- [DAP Index](README.md) — Parent category overview of the `solix-dap` subsystem.
-- [Debuggee Compilation & Launch Pipeline](session_and_launch.md) — Details `Command::Launch`, `Command::ConfigurationDone`, and `setup_runtime_for_target` execution.
-- [Source Breakpoint Resolution & Execution Control](execution_and_inspection.md) — Details `SetBreakpoints`, `SetFunctionBreakpoints`, `SetExceptionBreakpoints`, stepping, and `run_until_stop`.
-- [Threads, Stack Frames, Scopes & Variables](execution_and_inspection.md) — Details `Threads`, `StackTrace`, `Scopes`, `Variables`, and `SetVariable` handling.
-- [Interactive Debug Expression Evaluator](execution_and_inspection.md) — Details `Command::Evaluate` expression resolution.
-- [Virtual Machine](../../../runtime/embedding/virtual_machine.md) — Underlying `VirtualMachine` instance and `OutputSink` runtime hook.
-- [DAP Server & Message Transport](session_and_launch.md) — Specifies how `Launch` and `ConfigurationDone` fit into the session loop and `OutputSink` setup.
-- [Source Breakpoint Resolution & Execution Control](execution_and_inspection.md) — Specifies `resolve_breakpoint_location` used to snap pre-launch breakpoints.
-- [Compilation Pipeline](../../../compilation/pipeline/README.md) — Invoked with `BuildProfile::Debug` when launching `.slx` source targets.
-- [Binary Loader](../../../runtime/loader/binary_loader.md) — Deserializes `.slxb` and `.slxp` binaries loaded during launch.
-- [JIT Eligibility](../../../runtime/execution/jit/eligibility.md) — Explains why `JitMode::Off` is required for `VmDebugHook` execution.
-- [Virtual Machine](../../../runtime/embedding/virtual_machine.md) — Defines `RuntimeContext`, `VirtualMachine::try_new`, `initialize_statics`, and `push_frame`.
+- [DAP Index](README.md): Parent category overview of the `solix-dap` subsystem.
+- [Debuggee Compilation & Launch Pipeline](session_and_launch.md): Details `Command::Launch`, `Command::ConfigurationDone`, and `setup_runtime_for_target` execution.
+- [Source Breakpoint Resolution & Execution Control](execution_and_inspection.md): Details `SetBreakpoints`, `SetFunctionBreakpoints`, `SetExceptionBreakpoints`, stepping, and `run_until_stop`.
+- [Threads, Stack Frames, Scopes & Variables](execution_and_inspection.md): Details `Threads`, `StackTrace`, `Scopes`, `Variables`, and `SetVariable` handling.
+- [Interactive Debug Expression Evaluator](execution_and_inspection.md): Details `Command::Evaluate` expression resolution.
+- [Virtual Machine](../../../runtime/embedding/virtual_machine.md): Underlying `VirtualMachine` instance and `OutputSink` runtime hook.
+- [DAP Server & Message Transport](session_and_launch.md): Specifies how `Launch` and `ConfigurationDone` fit into the session loop and `OutputSink` setup.
+- [Source Breakpoint Resolution & Execution Control](execution_and_inspection.md): Specifies `resolve_breakpoint_location` used to snap pre-launch breakpoints.
+- [Compilation Pipeline](../../../compilation/pipeline/README.md): Invoked with `BuildProfile::Debug` when launching `.slx` source targets.
+- [Binary Loader](../../../runtime/loader/binary_loader.md): Deserializes `.slxb` and `.slxp` binaries loaded during launch.
+- [JIT Eligibility](../../../runtime/execution/jit/eligibility.md): Explains why `JitMode::Off` is required for `VmDebugHook` execution.
+- [Virtual Machine](../../../runtime/embedding/virtual_machine.md): Defines `RuntimeContext`, `VirtualMachine::try_new`, `initialize_statics`, and `push_frame`.
 
 ### Used By / Referenced From
-- [Toolchain Services Index](../README.md) — Navigates consolidated LSP and DAP specifications.
+- [Toolchain Services Index](../README.md): Navigates consolidated LSP and DAP specifications.

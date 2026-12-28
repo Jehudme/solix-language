@@ -36,7 +36,7 @@ On 64-bit targets, `CallFrame` packs eight fields into 32 bytes with zero wasted
 
 ## 2. Sliding Register Windows & Argument Overlap
 
-`VirtualMachine::register_stack` is a single flat `Vec<Value>` shared across all frames. When a caller invokes a callee with `call_arg_count` arguments starting at `caller_arg_base`, the VM computes `caller_arg_start = caller_reg_base + call_arg_base` and `caller_frame_end = caller_reg_base + caller_frame.register_count`. If `call_arg_count > 0` and `caller_arg_start + call_arg_count >= caller_frame_end` (meaning the arguments sit at the top edge of the caller's register window), the callee's `new_reg_base` is placed directly at `caller_arg_start` with `needs_arg_copy = false`—passing arguments in place with zero copies.
+`VirtualMachine::register_stack` is a single flat `Vec<Value>` shared across all frames. When a caller invokes a callee with `call_arg_count` arguments starting at `caller_arg_base`, the VM computes `caller_arg_start = caller_reg_base + call_arg_base` and `caller_frame_end = caller_reg_base + caller_frame.register_count`. If `call_arg_count > 0` and `caller_arg_start + call_arg_count >= caller_frame_end` (meaning the arguments sit at the top edge of the caller's register window), the callee's `new_reg_base` is placed directly at `caller_arg_start` with `needs_arg_copy = false`, passing arguments in place with zero copies.
 
 Otherwise, `new_reg_base` is placed at `caller_frame_end` and the `call_arg_count` argument `Value`s are copied into `register_stack[new_reg_base .. new_reg_base + call_arg_count]`. The callee's total window size is `num_regs = span.num_registers.max(call_arg_count)`, and remaining slots are initialized to `Value::Null` when required (notably when `span.has_references` is true so ARC cleanup never observes stale references).
 
@@ -56,13 +56,13 @@ For `TailCallDirect`, the VM reuses the current `CallFrame` in place rather than
 ## References
 
 ### Uses / Redirects To
-- [Execution Index](README.md) — Parent execution subsystem overview.
-- [VM ISA](isa.md) — `Format Call`, `Return`, `ReturnValue`, and `TailCallDirect` encodings.
-- [Value Model](value_model.md) — `Value` elements stored inside `register_stack` windows.
-- [Interpreter Dispatch](interpreter.md) — Frame caching, `reload_frame!`, and `pop_and_return_value!`.
-- [Runtime Traps](../errors/runtime_traps.md) — `R0002` (`StackOverflow`) trap semantics.
+- [Execution Index](README.md): Parent execution subsystem overview.
+- [VM ISA](isa.md): `Format Call`, `Return`, `ReturnValue`, and `TailCallDirect` encodings.
+- [Value Model](value_model.md): `Value` elements stored inside `register_stack` windows.
+- [Interpreter Dispatch](interpreter.md): Frame caching, `reload_frame!`, and `pop_and_return_value!`.
+- [Runtime Traps](../errors/runtime_traps.md): `R0002` (`StackOverflow`) trap semantics.
 
 ### Used By / Referenced From
-- [Execution Index](README.md) — Parent execution group.
-- [Objects & VTables](objects_and_vtables.md) — Uses `CallFrame::active_closure` for `UnpackCaptures`.
-- [Inline Quickening](quickening.md) — Updates `FunctionCodeSpan::inst_ptr` when patching instructions.
+- [Execution Index](README.md): Parent execution group.
+- [Objects & VTables](objects_and_vtables.md): Uses `CallFrame::active_closure` for `UnpackCaptures`.
+- [Inline Quickening](quickening.md): Updates `FunctionCodeSpan::inst_ptr` when patching instructions.

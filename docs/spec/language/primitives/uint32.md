@@ -80,8 +80,8 @@ public class BadMask {
 ## References
 
 ### Uses / Redirects To
-- [Primitives Index](README.md) — Shared integer literal grammar, lexical error codes, and universal scalar modifier/ARC rules.
-- [Static Type System](../types.md) — Numeric widening matrix and binary promotion priority.
-- [Cast Expression](../expressions/cast.md) — Explicit `cast(expr, uint32)` truncation and float conversions.
-- [Runtime Value Model](../../runtime/execution/value_model.md) — Unboxed 32-bit register representation details.
-- [Runtime Traps](../../runtime/errors/runtime_traps.md) — `R0003` (`DivideByZero`) and `R0026` (`InvalidOperand`).
+- [Primitives Index](README.md): Shared integer literal grammar, lexical error codes, and universal scalar modifier/ARC rules.
+- [Static Type System](../types.md): Numeric widening matrix and binary promotion priority.
+- [Cast Expression](../expressions/cast.md): Explicit `cast(expr, uint32)` truncation and float conversions.
+- [Runtime Value Model](../../runtime/execution/value_model.md): Unboxed 32-bit register representation details.
+- [Runtime Traps](../../runtime/errors/runtime_traps.md): `R0003` (`DivideByZero`) and `R0026` (`InvalidOperand`).

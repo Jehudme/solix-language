@@ -10,7 +10,7 @@
 
 ## Summary
 
-The compilation pipeline in `crates/solix-compilation` executes an ordered sequence of `CompilationPhase` implementations against a shared `CompilationContext`. Rather than hardcoding a single monolithic driver, `CompilationPipeline` composes discrete stages—dependency resolution, lexical analysis, syntax parsing, semantic binding, AST inlining, bytecode emission, and bytecode optimization—into profile-specific execution chains tailored for release builds, debug and test builds, static verification, and language server analysis.
+The compilation pipeline in `crates/solix-compilation` executes an ordered sequence of `CompilationPhase` implementations against a shared `CompilationContext`. Rather than hardcoding a single monolithic driver, `CompilationPipeline` composes discrete stages, dependency resolution, lexical analysis, syntax parsing, semantic binding, AST inlining, bytecode emission, and bytecode optimization, into profile-specific execution chains tailored for release builds, debug and test builds, static verification, and language server analysis.
 
 Every phase communicates exclusively through `CompilationContext`, reading upstream artifacts indexed by `source_id` (`u16`) and writing validated outputs or structured `CompilationDiagnostic` entries back into the context. When `CompilationPipeline::execute` runs, it times each phase into `CompilerTelemetry`, invokes `on_success` or `on_failure` lifecycle hooks to evaluate `PhaseDecision::Halt` versus `PhaseDecision::Continue`, and halts immediately when a critical stage fails so downstream passes never operate on corrupt state.
 
@@ -63,15 +63,15 @@ flowchart LR
 ## References
 
 ### Uses / Redirects To
-- [Dependency Resolution](dependency_resolution.md) — Specifies Phase 0 external package resolution, `visible_packages` construction, and `SLXAST01` header deserialization.
-- [Lexer](lexer.md) — Specifies deterministic parallel tokenization, literal scanning rules, and `E0000`–`E0018` diagnostics.
-- [Parser](parser.md) — Specifies recursive-descent AST construction, error synchronization, resilient LSP recovery, and `E0101`–`E0200` diagnostics.
-- [AST Visitor](ast_visitor.md) — Specifies the `AstVisitor` and `Visitable` immutable AST traversal traits.
-- [Binder Index](binder/README.md) — Indexes Passes 1–6 of semantic analysis, type checking, and memory layout computation.
-- [Optimizer Index](optimizer/README.md) — Indexes AST-level and bytecode-level optimization passes.
-- [Emitter Index](emitter/README.md) — Indexes register allocation, ARC lowering, exception tables, and binary emission.
+- [Dependency Resolution](dependency_resolution.md): Specifies Phase 0 external package resolution, `visible_packages` construction, and `SLXAST01` header deserialization.
+- [Lexer](lexer.md): Specifies deterministic parallel tokenization, literal scanning rules, and `E0000`–`E0018` diagnostics.
+- [Parser](parser.md): Specifies recursive-descent AST construction, error synchronization, resilient LSP recovery, and `E0101`–`E0200` diagnostics.
+- [AST Visitor](ast_visitor.md): Specifies the `AstVisitor` and `Visitable` immutable AST traversal traits.
+- [Binder Index](binder/README.md): Indexes Passes 1–6 of semantic analysis, type checking, and memory layout computation.
+- [Optimizer Index](optimizer/README.md): Indexes AST-level and bytecode-level optimization passes.
+- [Emitter Index](emitter/README.md): Indexes register allocation, ARC lowering, exception tables, and binary emission.
 
 ### Used By / Referenced From
-- [Compilation Index](../README.md) — Parent compilation specification directory indexing all compiler subsystems.
-- [Compilation Architecture](../../../architecture/compilation.md) — Top-level architectural monograph describing how pipeline stages interlock.
-- [Inputs Index](../inputs/README.md) — Documents `CompilationOptions`, `Span`/`Token`, and telemetry structures consumed and produced by the pipeline.
+- [Compilation Index](../README.md): Parent compilation specification directory indexing all compiler subsystems.
+- [Compilation Architecture](../../../architecture/compilation.md): Top-level architectural monograph describing how pipeline stages interlock.
+- [Inputs Index](../inputs/README.md): Documents `CompilationOptions`, `Span`/`Token`, and telemetry structures consumed and produced by the pipeline.

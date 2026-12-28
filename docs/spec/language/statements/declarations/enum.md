@@ -53,7 +53,7 @@ During bytecode emission, `emitter.rs` resolves `EnumName::Variant` against the 
 
 ## Verified Examples and Anti-Patterns
 
-The valid example below declares both auto-numbered and explicitly valued enumerations—at file top level and nested inside a class—and exercises exhaustive `switch` branching without a `default:` fallback.
+The valid example below declares both auto-numbered and explicitly valued enumerations, at file top level and nested inside a class, and exercises exhaustive `switch` branching without a `default:` fallback.
 
 ```solix,compile_fail
 package app.enum_demo;
@@ -134,16 +134,16 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Declarations Index](README.md) — Categorizes `enum` among Solix's nominal type declarations.
-- [Static Type System](../../types.md) — Defines how `Type::Enum` behaves as a nominal non-reference value type.
-- [Modifiers Index](../../modifiers/README.md) — Specifies `public` and `internal` visibility modifiers permitted on `enum` declarations.
-- [Scope Resolution](../../expressions/scope_resolution.md) — Details `::` lookup semantics for `EnumName::Variant` and nested `ClassName::EnumName::Variant`.
-- [Switch Statement](../control_flow/switch.md) — Specifies constant `case` matching and compile-time `E0322` exhaustiveness checking.
-- [Symbol Discovery Pass](../../../compilation/pipeline/binder/symbol_discovery.md) — Explains registration of enum types and `static const` variant symbols.
-- [Type Hierarchy Pass](../../../compilation/pipeline/binder/type_hierarchy.md) — Details constant folding (`E0246`), duplicate discriminant detection (`E0245`), and 4-byte field sizing.
+- [Declarations Index](README.md): Categorizes `enum` among Solix's nominal type declarations.
+- [Static Type System](../../types.md): Defines how `Type::Enum` behaves as a nominal non-reference value type.
+- [Modifiers Index](../../modifiers/README.md): Specifies `public` and `internal` visibility modifiers permitted on `enum` declarations.
+- [Scope Resolution](../../expressions/scope_resolution.md): Details `::` lookup semantics for `EnumName::Variant` and nested `ClassName::EnumName::Variant`.
+- [Switch Statement](../control_flow/switch.md): Specifies constant `case` matching and compile-time `E0322` exhaustiveness checking.
+- [Symbol Discovery Pass](../../../compilation/pipeline/binder/symbol_discovery.md): Explains registration of enum types and `static const` variant symbols.
+- [Type Hierarchy Pass](../../../compilation/pipeline/binder/type_hierarchy.md): Details constant folding (`E0246`), duplicate discriminant detection (`E0245`), and 4-byte field sizing.
 
 ### Used By / Referenced From
-- [Declarations Index](README.md) — Indexes `enum` as a top-level and nested class member declaration.
-- [Statements Index](../README.md) — Organizes `enum` within the top-level declaration statement hierarchy.
-- [Switch Statement](../control_flow/switch.md) — Relies on enum variant definitions for exhaustive constant case analysis (`E0322`).
-- [Scope Resolution](../../expressions/scope_resolution.md) — Resolves `EnumName::Variant` expressions directly against registered enum members.
+- [Declarations Index](README.md): Indexes `enum` as a top-level and nested class member declaration.
+- [Statements Index](../README.md): Organizes `enum` within the top-level declaration statement hierarchy.
+- [Switch Statement](../control_flow/switch.md): Relies on enum variant definitions for exhaustive constant case analysis (`E0322`).
+- [Scope Resolution](../../expressions/scope_resolution.md): Resolves `EnumName::Variant` expressions directly against registered enum members.

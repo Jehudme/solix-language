@@ -147,13 +147,13 @@ All 29 `static inline` helpers declared in `ffi/c/include/solix_ffi.h` follow ex
 ## References
 
 ### Uses / Redirects To
-- [FFI Index](README.md) — Parent FFI specification index.
-- [Native Registry](../execution/native_registry.md) — Resolves `solix.core` native built-ins, including generic-type-stripped monomorphized symbols via `NativeRegistry::resolve_symbol`.
-- [ABI Contract](abi_contract.md) — Specifies `SolixCValue`, `SolixVmContext`, and `SOLIX_ARRAY_TAG_*` layouts mirrored in `solix_ffi.h`.
-- [Native Loader](native_loader.md) — Discovers `__native_<name>` shared libraries and invokes `solix_register_natives`.
-- [Host Callbacks](host_callbacks.md) — Explains `out_error` propagation triggered by `solix_vm_set_error`.
+- [FFI Index](README.md): Parent FFI specification index.
+- [Native Registry](../execution/native_registry.md): Resolves `solix.core` native built-ins, including generic-type-stripped monomorphized symbols via `NativeRegistry::resolve_symbol`.
+- [ABI Contract](abi_contract.md): Specifies `SolixCValue`, `SolixVmContext`, and `SOLIX_ARRAY_TAG_*` layouts mirrored in `solix_ffi.h`.
+- [Native Loader](native_loader.md): Discovers `__native_<name>` shared libraries and invokes `solix_register_natives`.
+- [Host Callbacks](host_callbacks.md): Explains `out_error` propagation triggered by `solix_vm_set_error`.
 
 ### Used By / Referenced From
-- [FFI Index](README.md) — Parent FFI group indexing the C/C++ SDK.
-- [Native C Guide](../../../guide/18_native_c.md) — Step-by-step tutorial for building a C11/C++17 extension with `solix_ffi.h`.
-- [FFI CI Runner](../../cicd/verification/ffi_runner.md) — Executes C11 and C++17 `solix::ffi` test suites and `solix_vm_*` parity checks (aligned with `solix_ffi.h` `3.6.0`).
+- [FFI Index](README.md): Parent FFI group indexing the C/C++ SDK.
+- [Native C Guide](../../../guide/18_native_c.md): Step-by-step tutorial for building a C11/C++17 extension with `solix_ffi.h`.
+- [FFI CI Runner](../../cicd/verification/ffi_runner.md): Executes C11 and C++17 `solix::ffi` test suites and `solix_vm_*` parity checks (aligned with `solix_ffi.h` `3.6.0`).

@@ -168,20 +168,20 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Declarations Index](README.md) — Lists generic parameters among Solix's declaration constructs.
-- [Static Type System](../../types.md) — Defines `TypeAnnotation::Generic`, `Type::GenericParameter`, and type substitution rules.
-- [Class Declaration](class.md) — Declares generic classes and inherits class type parameters across member signatures.
-- [Interface Declaration](interface.md) — Declares generic interfaces and constraint bounds validated during specialization.
-- [Method & Function Declaration](method.md) — Declares generic methods and free functions supporting explicit and deduced calls.
-- [Type Alias Declaration](alias.md) — Declares parameterized type aliases registered as generic blueprints in Pass 1.
-- [Monomorphizer Pass](../../../compilation/pipeline/optimizer/monomorphizer.md) — Details `GenericBlueprintRegistry` specialization, name mangling, and depth-64 recursion guards (`E0318`).
-- [API Export](../../../compilation/pipeline/emitter/api_export.md) — Serializes unspecialized generic templates in `.slxast` library headers for downstream monomorphization.
-- [Binder Errors](../../../compilation/diagnostics/binder_errors.md) — Documents `E0203`, `E0215`, `E0216`, `E0274`, `E0297`, `E0318`, and `E0328`.
-- [Parser Errors](../../../compilation/diagnostics/parser_errors.md) — Documents `E0136`, `E0165`, and `E0188`.
+- [Declarations Index](README.md): Lists generic parameters among Solix's declaration constructs.
+- [Static Type System](../../types.md): Defines `TypeAnnotation::Generic`, `Type::GenericParameter`, and type substitution rules.
+- [Class Declaration](class.md): Declares generic classes and inherits class type parameters across member signatures.
+- [Interface Declaration](interface.md): Declares generic interfaces and constraint bounds validated during specialization.
+- [Method & Function Declaration](method.md): Declares generic methods and free functions supporting explicit and deduced calls.
+- [Type Alias Declaration](alias.md): Declares parameterized type aliases registered as generic blueprints in Pass 1.
+- [Monomorphizer Pass](../../../compilation/pipeline/optimizer/monomorphizer.md): Details `GenericBlueprintRegistry` specialization, name mangling, and depth-64 recursion guards (`E0318`).
+- [API Export](../../../compilation/pipeline/emitter/api_export.md): Serializes unspecialized generic templates in `.slxast` library headers for downstream monomorphization.
+- [Binder Errors](../../../compilation/diagnostics/binder_errors.md): Documents `E0203`, `E0215`, `E0216`, `E0274`, `E0297`, `E0318`, and `E0328`.
+- [Parser Errors](../../../compilation/diagnostics/parser_errors.md): Documents `E0136`, `E0165`, and `E0188`.
 
 ### Used By / Referenced From
-- [Declarations Index](README.md) — Indexes generic parameters within the language declaration taxonomy.
-- [Statements Index](../README.md) — Places declarations in Solix's top-level statement hierarchy.
-- [Class Declaration](class.md) — Uses `<...>` generic parameter lists to define parameterized class blueprints.
-- [Type Alias Declaration](alias.md) — Uses generic parameters to expose parameterized type synonyms.
-- [Monomorphizer Pass](../../../compilation/pipeline/optimizer/monomorphizer.md) — Consumes `GenericParameter` blueprints and bounds to synthesize concrete AST classes.
+- [Declarations Index](README.md): Indexes generic parameters within the language declaration taxonomy.
+- [Statements Index](../README.md): Places declarations in Solix's top-level statement hierarchy.
+- [Class Declaration](class.md): Uses `<...>` generic parameter lists to define parameterized class blueprints.
+- [Type Alias Declaration](alias.md): Uses generic parameters to expose parameterized type synonyms.
+- [Monomorphizer Pass](../../../compilation/pipeline/optimizer/monomorphizer.md): Consumes `GenericParameter` blueprints and bounds to synthesize concrete AST classes.

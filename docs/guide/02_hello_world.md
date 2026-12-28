@@ -15,12 +15,12 @@ cd hello_solix
 ```
 
 Useful scaffolding flags include:
-- `--lib` — generate a reusable library instead of an executable
-- `--native rust|c|cpp` — include a native companion bridge under `natives/` (or `--no-native` to skip)
-- `--no-std` — omit the default `solix` standard library dependency
-- `-d`, `--deps <pkg@ver>` — add initial dependencies (repeatable)
-- `--main <sym>` / `--test <sym>` — override default `Main::main` / `TestRunner::test` entrypoints
-- `--ci` — generate a `.github/workflows/release.yml` release workflow
+- `--lib` - generate a reusable library instead of an executable
+- `--native rust|c|cpp` - include a native companion bridge under `natives/` (or `--no-native` to skip)
+- `--no-std` - omit the default `solix` standard library dependency
+- `-d`, `--deps <pkg@ver>` - add initial dependencies (repeatable)
+- `--main <sym>` / `--test <sym>` - override default `Main::main` / `TestRunner::test` entrypoints
+- `--ci` - generate a `.github/workflows/release.yml` release workflow
 - `--name`, `--version`, `--description`, `--license`, `--author`, `--force`
 
 You can also use the explicit subcommands `solix new package <path>` and `solix new native <name>`. See the [New Command Spec](../spec/toolchain/commands/new.md) for all scaffolding options.

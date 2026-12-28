@@ -90,9 +90,9 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Primitives Index](README.md) — Shared integer literal grammar, lexical error codes, and universal scalar modifier/ARC rules.
-- [Static Type System](../types.md) — Numeric widening matrix and binary promotion priority.
-- [Literal Expressions](../expressions/literal.md) — Default `int32` typing for decimal literals.
-- [Cast Expression](../expressions/cast.md) — Explicit `cast(expr, int32)` narrowing and float conversions.
-- [Runtime Value Model](../../runtime/execution/value_model.md) — Unboxed 32-bit register storage details.
-- [Runtime Traps](../../runtime/errors/runtime_traps.md) — `R0003` (`DivideByZero`), `R0006` (`InvalidCast`), and `R0026` (`InvalidOperand`).
+- [Primitives Index](README.md): Shared integer literal grammar, lexical error codes, and universal scalar modifier/ARC rules.
+- [Static Type System](../types.md): Numeric widening matrix and binary promotion priority.
+- [Literal Expressions](../expressions/literal.md): Default `int32` typing for decimal literals.
+- [Cast Expression](../expressions/cast.md): Explicit `cast(expr, int32)` narrowing and float conversions.
+- [Runtime Value Model](../../runtime/execution/value_model.md): Unboxed 32-bit register storage details.
+- [Runtime Traps](../../runtime/errors/runtime_traps.md): `R0003` (`DivideByZero`), `R0006` (`InvalidCast`), and `R0026` (`InvalidOperand`).

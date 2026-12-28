@@ -19,7 +19,7 @@ Solix enforces strict structural invariants on `.slxb` containers so that both t
 
 ## Container Header & Version Flags
 
-Every `.slxb` stream opens with Section 1 (the Header), beginning with the 4-byte ASCII magic identifier `b"SLXB"` (`MAGIC`), followed by `version_major` (`u16` LE, `VERSION_MAJOR = 1`), `version_minor` (`u16` LE, `VERSION_MINOR = 5`), a 32-bit `flags` bitmask (`u32` LE), and—for `version_minor >= 2`—the 6-byte `compiler_version` (`(u16, u16, u16)` LE `(major, minor, patch)`). When deserializing, `BinaryProgram` rejects any container whose `version_major != 1` or `version_minor > 5` with `EmissionError::UnsupportedVersion` (`E0306`), while preserving backwards compatibility with v1.0, v1.1, v1.2, v1.3, and v1.4 binaries (`compiler_version` defaults to `(0, 0, 0)` for `< 1.2`; `attr_flags` defaults to `0` and Section 8 is omitted for `< 1.3`; `AttributeRecord::type_args` defaults to `[]` for `< 1.4`; `< 1.5` omit `AttributeTargetKind::Block = 7`). Binaries with `compiler_version` exceeding `BinaryProgram::current_compiler_version()` fail `check_compiler_compatibility()` with `EmissionError::IncompatibleCompilerVersion` (`E0335`).
+Every `.slxb` stream opens with Section 1 (the Header), beginning with the 4-byte ASCII magic identifier `b"SLXB"` (`MAGIC`), followed by `version_major` (`u16` LE, `VERSION_MAJOR = 1`), `version_minor` (`u16` LE, `VERSION_MINOR = 5`), a 32-bit `flags` bitmask (`u32` LE), and, for `version_minor >= 2`, the 6-byte `compiler_version` (`(u16, u16, u16)` LE `(major, minor, patch)`). When deserializing, `BinaryProgram` rejects any container whose `version_major != 1` or `version_minor > 5` with `EmissionError::UnsupportedVersion` (`E0306`), while preserving backwards compatibility with v1.0, v1.1, v1.2, v1.3, and v1.4 binaries (`compiler_version` defaults to `(0, 0, 0)` for `< 1.2`; `attr_flags` defaults to `0` and Section 8 is omitted for `< 1.3`; `AttributeRecord::type_args` defaults to `[]` for `< 1.4`; `< 1.5` omit `AttributeTargetKind::Block = 7`). Binaries with `compiler_version` exceeding `BinaryProgram::current_compiler_version()` fail `check_compiler_compatibility()` with `EmissionError::IncompatibleCompilerVersion` (`E0335`).
 
 In Section 8 (`AttributeMetadataTable`), block-level attributes (`AttributeTargetKind::Block = 7`) record `target_id = enclosing func_id`, `target_symbol = enclosing function symbol`, `member_index = per-function block ordinal`, and `member_name = "{start_pc}..{end_pc}"` reflecting exact post-optimization instruction bounds remapped through `old_pc_to_new_pc`.
 
@@ -97,7 +97,7 @@ Section 6 serializes `package_name`, `package_version`, and `package_description
 
 `ByteReader` guards every read and skip operation against truncated streams and adversarial length prefixes. Before allocating any `Vec`, `ByteReader::checked_capacity` multiplies the declared element count by the minimum byte size per element (`saturating_mul`) and verifies that `required_min <= remaining`, returning `EmissionError::UnexpectedEof` (`E0307`) if the stream is too short and capping initial vector pre-allocation at `4096` elements. All boolean/option tags must equal `0` or `1`, all strings must be valid UTF-8, and `instance_size` / field offsets must not exceed `MAX_INSTANCE_SIZE_BYTES` (`67,108,864` bytes).
 
-When callers only need package identity, dependency metadata, or API headers—such as `solix check`, `solix lsp`, or dependency ingestion—`BinaryProgram::from_bytes_manifest_only` validates the Header and then skips Sections 2–5 in-place using `skip_bytes` and `skip_string` without allocating `static_symbols_map`, `constant_pool`, `classes`, or `functions`, decoding only Sections 6 and 7.
+When callers only need package identity, dependency metadata, or API headers, such as `solix check`, `solix lsp`, or dependency ingestion, `BinaryProgram::from_bytes_manifest_only` validates the Header and then skips Sections 2–5 in-place using `skip_bytes` and `skip_string` without allocating `static_symbols_map`, `constant_pool`, `classes`, or `functions`, decoding only Sections 6 and 7.
 
 ## Content SHA-256 Computation & Caching
 
@@ -125,13 +125,13 @@ Both `BinaryProgram::from_bytes` and `BinaryProgram::from_bytes_manifest_only` c
 ## References
 
 ### Uses / Redirects To
-- [Outputs Index](README.md) — Parent category overview indexing all compiler output specifications.
-- [Content-Addressed Symbol & External Name Schema](slxb_symbols.md) — Specifies how symbols stored in Sections 2, 4, and 5 are qualified and content-addressed using `sha256_prefix_16`.
-- [`.slxast` Embedded Library API Metadata (`SLXAST01`)](slxast_metadata.md) — Documents the internal structure of Section 6 `ExportManifest` and Section 7 `exported_ast_bytes`.
-- [Runtime VM ISA](../../runtime/execution/isa.md) — Defines the 8-byte instruction word encodings serialized in Section 5 function chunks.
+- [Outputs Index](README.md): Parent category overview indexing all compiler output specifications.
+- [Content-Addressed Symbol & External Name Schema](slxb_symbols.md): Specifies how symbols stored in Sections 2, 4, and 5 are qualified and content-addressed using `sha256_prefix_16`.
+- [`.slxast` Embedded Library API Metadata (`SLXAST01`)](slxast_metadata.md): Documents the internal structure of Section 6 `ExportManifest` and Section 7 `exported_ast_bytes`.
+- [Runtime VM ISA](../../runtime/execution/isa.md): Defines the 8-byte instruction word encodings serialized in Section 5 function chunks.
 
 ### Used By / Referenced From
-- [Outputs Index](README.md) — Indexes this container specification as the primary binary output format.
-- [Runtime Binary Loader](../../runtime/loader/binary_loader.md) — Deserializes `.slxb` containers and enforces `SLXB` v1.0/v1.1 structural invariants before execution.
-- [Attribute Annotations](../../language/attributes/README.md) — Defines the declarative attribute syntax, retention semantics, and metadata serialized in Section 8.
-- [Toolchain Info Command](../../toolchain/commands/info.md) — Inspects `.slxb` headers, flags, checksums, and embedded manifests.
+- [Outputs Index](README.md): Indexes this container specification as the primary binary output format.
+- [Runtime Binary Loader](../../runtime/loader/binary_loader.md): Deserializes `.slxb` containers and enforces `SLXB` v1.0/v1.1 structural invariants before execution.
+- [Attribute Annotations](../../language/attributes/README.md): Defines the declarative attribute syntax, retention semantics, and metadata serialized in Section 8.
+- [Toolchain Info Command](../../toolchain/commands/info.md): Inspects `.slxb` headers, flags, checksums, and embedded manifests.

@@ -10,7 +10,7 @@
 
 ## Summary
 
-`NativeRegistry` is the central symbol-resolution table that maps Solix native function names to either safe host Rust callbacks (`NativeCallback::Rust`) or dynamically loaded C-ABI function pointers (`NativeCallback::CAbi`). Because Solix programs can declare `native` methods across multiple packages—each compiled with package-qualified names, SHA-256 hash prefixes (`<pkg>#<sha256_16>`), and optional signature suffixes—while native shared libraries (`__native_*`) export flat C symbols, the VM requires a deterministic multi-stage lookup algorithm that bridges both naming worlds without sacrificing package isolation.
+`NativeRegistry` is the central symbol-resolution table that maps Solix native function names to either safe host Rust callbacks (`NativeCallback::Rust`) or dynamically loaded C-ABI function pointers (`NativeCallback::CAbi`). Because Solix programs can declare `native` methods across multiple packages, each compiled with package-qualified names, SHA-256 hash prefixes (`<pkg>#<sha256_16>`), and optional signature suffixes, while native shared libraries (`__native_*`) export flat C symbols, the VM requires a deterministic multi-stage lookup algorithm that bridges both naming worlds without sacrificing package isolation.
 
 During `RuntimeContext::try_new`, the runtime initializes `NativeRegistry::with_builtins()`, layers host-provided `options.native_functions` on top, verifies and loads declared `__native_*` shared libraries via `SharedLibraryLoader`, and resolves each function's symbol against the registry. At runtime, both the [Interpreter Dispatch](interpreter.md) loop and the JIT's [Slow-Path Bridge](jit/slow_path_bridge.md) query `NativeRegistry::resolve_symbol` to bind `CallNativeDirect` and `CallSymbol` targets.
 
@@ -31,7 +31,7 @@ During `RuntimeContext::try_new`, the runtime initializes `NativeRegistry::with_
 
 1. **Built-in Intrinsics:** `NativeRegistry::with_builtins()` constructs an empty registry and calls `register_all_builtins`, registering core language operations documented in [VM Built-in Intrinsics](builtins.md).
 2. **Host Embedder Callbacks:** Any `(name, callback)` pairs supplied in `RuntimeOptions::native_functions` are inserted via `register`, allowing embedders to expose custom host APIs or override built-ins.
-3. **Dynamic `__native_*` Modules:** For each path in `options.native_libraries`, the context filters out unlisted transitive support libraries inside target triple directories unless the filename satisfies `is_solix_native_module_name` (`__native_*` or `lib__native_*`) or matches a declared entry in `BinaryProgram::dynamic_libraries`. When `options.native_library_owners` maps the library path to an owning `binary_id` (populated automatically during dependency resolution), checksum verification checks that owning binary's `native_library_checksums` map and `SharedLibraryLoader` registers exported C-ABI callbacks, unboxed entries, and JIT intrinsics into the per-binary maps (`scoped_functions`, `scoped_unboxed_c`, `scoped_jit_intrinsics`) via `register_c_for_binary` / `register_unboxed_c_for_binary` / `register_jit_intrinsic_for_binary`. Native libraries still register plain unhashed symbol names—no manual hashes are required. Unowned CLI libraries continue to register into the global maps.
+3. **Dynamic `__native_*` Modules:** For each path in `options.native_libraries`, the context filters out unlisted transitive support libraries inside target triple directories unless the filename satisfies `is_solix_native_module_name` (`__native_*` or `lib__native_*`) or matches a declared entry in `BinaryProgram::dynamic_libraries`. When `options.native_library_owners` maps the library path to an owning `binary_id` (populated automatically during dependency resolution), checksum verification checks that owning binary's `native_library_checksums` map and `SharedLibraryLoader` registers exported C-ABI callbacks, unboxed entries, and JIT intrinsics into the per-binary maps (`scoped_functions`, `scoped_unboxed_c`, `scoped_jit_intrinsics`) via `register_c_for_binary` / `register_unboxed_c_for_binary` / `register_jit_intrinsic_for_binary`. Native libraries still register plain unhashed symbol names, no manual hashes are required. Unowned CLI libraries continue to register into the global maps.
 
 After populating the registry, `RuntimeContext::try_new` iterates over all functions in `all_functions` and calls `native_registry.resolve_symbol_for_binary(binary_id, &func.symbol, false)` (checking the owning binary's scoped registry before falling back to global built-ins and host callbacks). Direct `get_symbol` fallback probes only inspect shared libraries owned by `binary_id` or unowned host libraries. At runtime, `resolve_function_symbol_for_binary` and `resolve_vtable_info_for_binary` prefer the caller's own `binary_id` for unhashed lookups, and `resolve_vtable_info` refuses to strip `#<sha256_16>::` hash prefixes when an exact hashed class lookup misses so multiple versions of the same package never mix layouts.
 
@@ -57,13 +57,13 @@ Finally, if `allow_unqualified_fallback` is `true` or `unhashed` contains no `":
 ## References
 
 ### Uses / Redirects To
-- [VM Built-in Intrinsics](builtins.md) — Populates the initial `NativeRegistry` via `register_all_builtins`.
-- [ABI Contract](../ffi/abi_contract.md) — Defines `SolixCValue` marshaling used by `NativeCallback::CAbi` via `invoke_c_native`.
-- [Native Loader](../ffi/native_loader.md) — Loads and SHA-256-verifies `__native_*` shared libraries into `NativeRegistry`.
-- [Runtime Traps](../errors/runtime_traps.md) — Documents `NativeLibraryChecksumMismatch` and `FunctionNotFound` errors.
+- [VM Built-in Intrinsics](builtins.md): Populates the initial `NativeRegistry` via `register_all_builtins`.
+- [ABI Contract](../ffi/abi_contract.md): Defines `SolixCValue` marshaling used by `NativeCallback::CAbi` via `invoke_c_native`.
+- [Native Loader](../ffi/native_loader.md): Loads and SHA-256-verifies `__native_*` shared libraries into `NativeRegistry`.
+- [Runtime Traps](../errors/runtime_traps.md): Documents `NativeLibraryChecksumMismatch` and `FunctionNotFound` errors.
 
 ### Used By / Referenced From
-- [Execution Index](README.md) — Indexes `NativeRegistry` as the symbol-binding layer for native execution.
-- [Interpreter Dispatch](interpreter.md) — Resolves `CallNativeDirect` and `CallSymbol` targets through `NativeRegistry`.
-- [Inline Quickening](quickening.md) — Caches resolved `NativeCallback` targets during `CallSymbol` quickening.
-- [JIT Slow-Path Bridge](jit/slow_path_bridge.md) — Calls `vm.jit_resolve_symbol_call`, which queries `NativeRegistry::resolve_symbol(..., true)`.
+- [Execution Index](README.md): Indexes `NativeRegistry` as the symbol-binding layer for native execution.
+- [Interpreter Dispatch](interpreter.md): Resolves `CallNativeDirect` and `CallSymbol` targets through `NativeRegistry`.
+- [Inline Quickening](quickening.md): Caches resolved `NativeCallback` targets during `CallSymbol` quickening.
+- [JIT Slow-Path Bridge](jit/slow_path_bridge.md): Calls `vm.jit_resolve_symbol_call`, which queries `NativeRegistry::resolve_symbol(..., true)`.

@@ -52,7 +52,7 @@ At the semantic and layout boundary, `string` exhibits a deliberate split betwee
 
 In `emitter.rs`, string literals are interned via `self.pool.add_string` into the binary's [Constant Pool](../../compilation/pipeline/emitter/constant_pool.md) and loaded with `OpCode::LoadConst`. When `engine.rs` initializes a VM instance, every `ConstantPoolValue::String` is allocated once on the [Virtual Heap](../../runtime/memory/virtual_heap.md) with `BlockTag::String`, populated with raw UTF-8 bytes, and marked immortal by setting `header.ref_count = MAX_REF_COUNT` (`0x03FF_FFFF`). Calls to `inc_ref` and `dec_ref` in `arc.rs` treat `MAX_REF_COUNT` as a permanent no-op, ensuring string literals never suffer deallocation churn.
 
-Dynamic strings produced at runtime—such as `left + right` lowered to `CallSymbol` of `__builtin_str_concat` in `builtins.rs` or FFI strings created by `solix_vm_alloc_string`—are allocated on `VirtualHeap` as mutable-free `BlockTag::String` blocks with normal ARC reference counts (`ref_count >= 1`). String equality (`==`, `!=`) lowers to `OpCode::EqString` and `OpCode::NeqString` in `fast.rs`, which fast-path pointer identity (`addr_left == addr_right`) and `null` checks before comparing heap UTF-8 byte slices (`compare_heap_strings`). Calling `.length` emits `OpCode::ArrayLength`, reading `header.size` in O(1) time (or trapping with `R0005` `NullReferenceAccess` if `null`), and `text[index]` emits `OpCode::GetArray`, dispatching to `execute_get_array_special` on `BlockTag::String` to return the indexed byte as `Value::I32` or trap with `R0004` `IndexOutOfBounds` when `index < 0 || index >= header.size`.
+Dynamic strings produced at runtime, such as `left + right` lowered to `CallSymbol` of `__builtin_str_concat` in `builtins.rs` or FFI strings created by `solix_vm_alloc_string`, are allocated on `VirtualHeap` as mutable-free `BlockTag::String` blocks with normal ARC reference counts (`ref_count >= 1`). String equality (`==`, `!=`) lowers to `OpCode::EqString` and `OpCode::NeqString` in `fast.rs`, which fast-path pointer identity (`addr_left == addr_right`) and `null` checks before comparing heap UTF-8 byte slices (`compare_heap_strings`). Calling `.length` emits `OpCode::ArrayLength`, reading `header.size` in O(1) time (or trapping with `R0005` `NullReferenceAccess` if `null`), and `text[index]` emits `OpCode::GetArray`, dispatching to `execute_get_array_special` on `BlockTag::String` to return the indexed byte as `Value::I32` or trap with `R0004` `IndexOutOfBounds` when `index < 0 || index >= header.size`.
 
 > [!WARNING]
 > Because `text.length` and `text[index]` operate on the `BlockTag::String` payload header size and byte array, they measure and index raw UTF-8 bytes rather than multi-byte Unicode code points.
@@ -119,17 +119,17 @@ In addition to the diagnostics shown above (`E0151`, `E0248`, `E0203`, `E0317`),
 ## References
 
 ### Uses / Redirects To
-- [Primitives Index](README.md) — Indexes `string` alongside value scalars and reference aggregates.
-- [Static Type System](../types.md) — Explains `std.string` normalization and reference assignability.
-- [Lexical Grammar](../lexical.md) — Defines string literal token boundaries and escape sequences.
-- [Char Primitive](char.md) — Specifies the `char` element type returned by `string[index]`.
-- [Constant Pool](../../compilation/pipeline/emitter/constant_pool.md) — Details string literal interning in compiled `.slxb` modules.
-- [Runtime Value Model](../../runtime/execution/value_model.md) — Describes `Value::Ref` pointers to immortal and dynamic `BlockTag::String` blocks.
-- [Runtime Builtins](../../runtime/execution/builtins.md) — Covers `__builtin_str_concat` and `print`/`println` string formatting.
+- [Primitives Index](README.md): Indexes `string` alongside value scalars and reference aggregates.
+- [Static Type System](../types.md): Explains `std.string` normalization and reference assignability.
+- [Lexical Grammar](../lexical.md): Defines string literal token boundaries and escape sequences.
+- [Char Primitive](char.md): Specifies the `char` element type returned by `string[index]`.
+- [Constant Pool](../../compilation/pipeline/emitter/constant_pool.md): Details string literal interning in compiled `.slxb` modules.
+- [Runtime Value Model](../../runtime/execution/value_model.md): Describes `Value::Ref` pointers to immortal and dynamic `BlockTag::String` blocks.
+- [Runtime Builtins](../../runtime/execution/builtins.md): Covers `__builtin_str_concat` and `print`/`println` string formatting.
 
 ### Used By / Referenced From
-- [Primitives Index](README.md) — Summarizes `string` as an immutable UTF-8 heap reference primitive.
-- [Static Type System](../types.md) — References `string` as a built-in reference type.
-- [Literal Expression](../expressions/literal.md) — Covers `LiteralValue::String` parsing and constant pool lowering.
-- [Array & String Indexing](../expressions/array_access.md) — Documents `text[index]` bounds-checked byte indexing.
-- [Assertion Statement](../statements/control_flow/assertion.md) — Requires `string` or `solix::core::String` for diagnostic messages (`E0317`).
+- [Primitives Index](README.md): Summarizes `string` as an immutable UTF-8 heap reference primitive.
+- [Static Type System](../types.md): References `string` as a built-in reference type.
+- [Literal Expression](../expressions/literal.md): Covers `LiteralValue::String` parsing and constant pool lowering.
+- [Array & String Indexing](../expressions/array_access.md): Documents `text[index]` bounds-checked byte indexing.
+- [Assertion Statement](../statements/control_flow/assertion.md): Requires `string` or `solix::core::String` for diagnostic messages (`E0317`).

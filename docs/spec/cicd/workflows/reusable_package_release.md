@@ -36,9 +36,9 @@
 ## References
 
 ### Uses / Redirects To
-- [Continuous Integration Workflow](ci.md) — Sibling workflow validating the toolchain itself.
-- [Production Release Workflow](production_release.md) — Publishes the toolchain tarballs consumed by this workflow.
+- [Continuous Integration Workflow](ci.md): Sibling workflow validating the toolchain itself.
+- [Production Release Workflow](production_release.md): Publishes the toolchain tarballs consumed by this workflow.
 
 ### Used By / Referenced From
-- [Workflows Index](README.md) — Indexes all repository workflows including `reusable-package-release.yml`.
-- [CICD Architecture](../../../architecture/cicd.md) — Overview of the 6-workflow topology.
+- [Workflows Index](README.md): Indexes all repository workflows including `reusable-package-release.yml`.
+- [CICD Architecture](../../../architecture/cicd.md): Overview of the 6-workflow topology.

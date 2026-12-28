@@ -104,14 +104,14 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Expressions Index](README.md) — Surveys all 21 surface expression forms and their precedence hierarchy.
-- [Static Scope Resolution (`::`)](scope_resolution.md) — Specifies the companion `::` operator required for namespaces, static members, and enum variants.
-- [Assignment Expressions](assignment.md) — Defines mutable l-value rules when `.` appears on the left-hand side of `=`.
-- [Class Memory Layout](../../compilation/pipeline/binder/layout.md) — Details aligned field byte offsets (`>= 8`) consumed by `GetField` and `SetField`.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Implements `.` vs `::` visibility and receiver validation.
-- [Binder Errors](../../compilation/diagnostics/binder_errors.md) — Catalogs `E0226` (`StaticAccessViaDot`) and `E0262` (`StaticMethodAccessViaStatic`).
+- [Expressions Index](README.md): Surveys all 21 surface expression forms and their precedence hierarchy.
+- [Static Scope Resolution (`::`)](scope_resolution.md): Specifies the companion `::` operator required for namespaces, static members, and enum variants.
+- [Assignment Expressions](assignment.md): Defines mutable l-value rules when `.` appears on the left-hand side of `=`.
+- [Class Memory Layout](../../compilation/pipeline/binder/layout.md): Details aligned field byte offsets (`>= 8`) consumed by `GetField` and `SetField`.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Implements `.` vs `::` visibility and receiver validation.
+- [Binder Errors](../../compilation/diagnostics/binder_errors.md): Catalogs `E0226` (`StaticAccessViaDot`) and `E0262` (`StaticMethodAccessViaStatic`).
 
 ### Used By / Referenced From
-- [Expressions Index](README.md) — Lists instance member access within postfix primary expressions.
-- [Expression Statement](../statements/expression_statement.md) — Allows side-effecting method calls chained with `.` as standalone statements.
-- [Language Architecture](../../../architecture/language.md) — Anchors Solix's `.` vs `::` syntactic design rule.
+- [Expressions Index](README.md): Lists instance member access within postfix primary expressions.
+- [Expression Statement](../statements/expression_statement.md): Allows side-effecting method calls chained with `.` as standalone statements.
+- [Language Architecture](../../../architecture/language.md): Anchors Solix's `.` vs `::` syntactic design rule.

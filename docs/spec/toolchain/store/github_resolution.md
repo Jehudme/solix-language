@@ -23,10 +23,10 @@
 ## References
 
 ### Uses / Redirects To
-- [Local Package Store Layout](package_store.md) — Target directory structure for installed GitHub packages.
-- [Lockfile Specification (`solix.lock`)](lockfile.md) — Pins resolved GitHub dependencies with SHA-256 digests.
-- [`solix update` Command](../commands/update.md) — Refreshes GitHub and store dependencies and updates `solix.lock`.
+- [Local Package Store Layout](package_store.md): Target directory structure for installed GitHub packages.
+- [Lockfile Specification (`solix.lock`)](lockfile.md): Pins resolved GitHub dependencies with SHA-256 digests.
+- [`solix update` Command](../commands/update.md): Refreshes GitHub and store dependencies and updates `solix.lock`.
 
 ### Used By / Referenced From
-- [Local Package Store Index](README.md) — Indexes `github.rs` alongside local store, cache, and registry specs.
-- [Toolchain Architecture](../../../architecture/toolchain.md) — Integrates GitHub resolution into the toolchain overview.
+- [Local Package Store Index](README.md): Indexes `github.rs` alongside local store, cache, and registry specs.
+- [Toolchain Architecture](../../../architecture/toolchain.md): Integrates GitHub resolution into the toolchain overview.

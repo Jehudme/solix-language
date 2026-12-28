@@ -32,9 +32,9 @@ Dynamic heap blocks live at `[static_size .. static_size + dynamic_capacity)`. W
 
 When `allocate(payload_size, tag)` is invoked, `VirtualHeap` computes `aligned_payload = align_up(payload_size).max(ALIGNMENT)` and `required_block_size = HEADER_SIZE + aligned_payload`. If `required_block_size > self.dynamic_capacity`, allocation fails immediately with `RuntimeError::OutOfMemory`. Otherwise, the allocator attempts three tiers in order of speed:
 
-1. **Tier 1 — O(1) Intrusive `quick_lists` (`<= 256` bytes):** `VirtualHeap` maintains `[u32; 32]` singly linked intrusive heads covering total block sizes from `8` bytes (`class_index = 0`) through `256` bytes (`class_index = 31`) in 8-byte increments. If `required_block_size <= 256` and `quick_lists[(required_block_size / 8) - 1] != 0`, the head payload address is popped, its first 4 payload bytes are read as the next free node, the new `BlockHeader` (`ref_count = 1`) is written, and the payload bytes are zeroed.
-2. **Tier 2 — Monotonic `bump_cursor` within a TLAB:** If no quick-list block matches and the thread-local bump cursor has enough space, the allocator advances within its TLAB. TLABs are carved from the fixed dynamic region and provide disjoint ranges for worker allocations; reused slabs and reclaimed blocks are explicitly zeroed before reuse.
-3. **Tier 3 — `FreeListManager` Fallback:** When a TLAB cannot satisfy an allocation, `VirtualHeap` returns its unused tail to `FreeListManager`, flushes quick-lists as needed, and delegates to `allocate_from_free_list`. If `FreeListManager::allocate` returns `None`, `VirtualHeap` returns `RuntimeError::OutOfMemory` ([`R0001`](../errors/runtime_traps.md)).
+1. **Tier 1 - O(1) Intrusive `quick_lists` (`<= 256` bytes):** `VirtualHeap` maintains `[u32; 32]` singly linked intrusive heads covering total block sizes from `8` bytes (`class_index = 0`) through `256` bytes (`class_index = 31`) in 8-byte increments. If `required_block_size <= 256` and `quick_lists[(required_block_size / 8) - 1] != 0`, the head payload address is popped, its first 4 payload bytes are read as the next free node, the new `BlockHeader` (`ref_count = 1`) is written, and the payload bytes are zeroed.
+2. **Tier 2 - Monotonic `bump_cursor` within a TLAB:** If no quick-list block matches and the thread-local bump cursor has enough space, the allocator advances within its TLAB. TLABs are carved from the fixed dynamic region and provide disjoint ranges for worker allocations; reused slabs and reclaimed blocks are explicitly zeroed before reuse.
+3. **Tier 3 - `FreeListManager` Fallback:** When a TLAB cannot satisfy an allocation, `VirtualHeap` returns its unused tail to `FreeListManager`, flushes quick-lists as needed, and delegates to `allocate_from_free_list`. If `FreeListManager::allocate` returns `None`, `VirtualHeap` returns `RuntimeError::OutOfMemory` ([`R0001`](../errors/runtime_traps.md)).
 
 ## Deallocation Paths & Weak Generation Tracking
 
@@ -51,11 +51,11 @@ Deallocation is available through three specialized entry points depending on ca
 ## References
 
 ### Uses / Redirects To
-- [8-Byte `BlockHeader` & Object Memory Layout](object_layout.md) — Defines `HEADER_SIZE`, `ALIGNMENT`, `BlockTag`, and `BlockHeader` serialization read and written by `VirtualHeap`.
-- [Segregated Free-List Deallocator & Leak Audit](deallocator.md) — Specifies `FreeListManager` used as the Tier 3 fallback allocator and shutdown `verify_clean_memory` target.
-- [Deterministic Automatic Reference Counting (ARC)](arc.md) — Details how `deallocate`, `deallocate_pod_fast`, and `WeakTracker` slot validation integrate with ARC reference mutations.
-- [Runtime Traps](../errors/runtime_traps.md) — Documents `OutOfMemory` (`R0001`), `NullReferenceAccess`, `InvalidStaticOffset`, and `MemoryLeak` (`R0019`) runtime traps.
+- [8-Byte `BlockHeader` & Object Memory Layout](object_layout.md): Defines `HEADER_SIZE`, `ALIGNMENT`, `BlockTag`, and `BlockHeader` serialization read and written by `VirtualHeap`.
+- [Segregated Free-List Deallocator & Leak Audit](deallocator.md): Specifies `FreeListManager` used as the Tier 3 fallback allocator and shutdown `verify_clean_memory` target.
+- [Deterministic Automatic Reference Counting (ARC)](arc.md): Details how `deallocate`, `deallocate_pod_fast`, and `WeakTracker` slot validation integrate with ARC reference mutations.
+- [Runtime Traps](../errors/runtime_traps.md): Documents `OutOfMemory` (`R0001`), `NullReferenceAccess`, `InvalidStaticOffset`, and `MemoryLeak` (`R0019`) runtime traps.
 
 ### Used By / Referenced From
-- [Memory & ARC Management Index](README.md) — Lists `VirtualHeap` as the foundational storage layer of the runtime memory subsystem.
-- [Runtime VM Architecture](../../../architecture/runtime.md) — Describes how `VirtualHeap` interacts with interpreter frames, JIT inline allocation, and VM shutdown verification.
+- [Memory & ARC Management Index](README.md): Lists `VirtualHeap` as the foundational storage layer of the runtime memory subsystem.
+- [Runtime VM Architecture](../../../architecture/runtime.md): Describes how `VirtualHeap` interacts with interpreter frames, JIT inline allocation, and VM shutdown verification.

@@ -31,7 +31,7 @@ For valid clauses, the parser parses `exception_type` via `parse_type_annotation
 
 A `catch` clause is valid only as a direct clause of a [Try Statement](try.md) and cannot appear standalone or after a `finally` block. Modifiers such as `const`, `static`, `public`, or `weak` cannot appear inside the `catch (...)` parameter header or before `catch`.
 
-During Pass 3 semantic analysis in `crates/solix-compilation/src/phases/binder/passes/pass3_type_checking.rs`, `visit_try_statement` resolves `exception_type` and checks three invariants across the clause list. First, the type must resolve to a `Type::Class` (`E0203` `TypeMismatch` if primitive, interface, array, or unresolved). Second, the class must inherit from `Exception` or `solix.core.Exception`—with a standalone fallback checking `*Exception`, `*Error`, `*Err`, or `*Fault` suffixes when core stdlib symbols are absent—emitting `E0315` (`CatchTypeNotException`) otherwise. Third, `caught_symbols` tracks earlier exception classes on the same `try`: repeating an identical class emits `E0202` (`DuplicateSymbol`), and placing a subclass after an already-caught superclass emits `E0203` (`TypeMismatch`, unreachable catch clause).
+During Pass 3 semantic analysis in `crates/solix-compilation/src/phases/binder/passes/pass3_type_checking.rs`, `visit_try_statement` resolves `exception_type` and checks three invariants across the clause list. First, the type must resolve to a `Type::Class` (`E0203` `TypeMismatch` if primitive, interface, array, or unresolved). Second, the class must inherit from `Exception` or `solix.core.Exception`, with a standalone fallback checking `*Exception`, `*Error`, `*Err`, or `*Fault` suffixes when core stdlib symbols are absent, emitting `E0315` (`CatchTypeNotException`) otherwise. Third, `caught_symbols` tracks earlier exception classes on the same `try`: repeating an identical class emits `E0202` (`DuplicateSymbol`), and placing a subclass after an already-caught superclass emits `E0203` (`TypeMismatch`, unreachable catch clause).
 
 Inside `visit_catch_clause`, the binder opens a dedicated lexical scope (`enter_scope()`), inserts `variable_name` with `is_const: true` and `symbol_type = exception_type`, and visits all statements in the handler block before exiting the scope. Reassigning the bound catch identifier fails with `E0210` (`CannotAssignToConst`). Meanwhile, `visit_try_statement` resets `initialized_locals` to `before_try` before visiting each `catch` clause and intersects surviving non-returning branches so variables initialized only inside one `catch` branch are not falsely marked definitely initialized afterward.
 
@@ -114,15 +114,15 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Control Flow Index](README.md) — Lists all branching, looping, jump, and exception-handling statements.
-- [Try Statement](try.md) — Defines the enclosing guarded block and handler list container.
-- [Finally Clause](finally.md) — Executes deterministically after `catch` completion or when `catch` throws.
-- [Throw Statement](throw.md) — Raises the typed exception object matched by `catch`.
-- [Const Modifier](../../modifiers/const.md) — Explains immutability semantics enforced on `catch` bindings (`E0210`).
-- [Exception Tables Emitter](../../../compilation/pipeline/emitter/exception_tables.md) — Details `ExceptionHandlerEntry` generation and `try_ref_regs` exclusion.
-- [Runtime Unwinding](../../../runtime/memory/unwinding.md) — Explains `is_instance_of` handler matching and `catch_reg` binding.
+- [Control Flow Index](README.md): Lists all branching, looping, jump, and exception-handling statements.
+- [Try Statement](try.md): Defines the enclosing guarded block and handler list container.
+- [Finally Clause](finally.md): Executes deterministically after `catch` completion or when `catch` throws.
+- [Throw Statement](throw.md): Raises the typed exception object matched by `catch`.
+- [Const Modifier](../../modifiers/const.md): Explains immutability semantics enforced on `catch` bindings (`E0210`).
+- [Exception Tables Emitter](../../../compilation/pipeline/emitter/exception_tables.md): Details `ExceptionHandlerEntry` generation and `try_ref_regs` exclusion.
+- [Runtime Unwinding](../../../runtime/memory/unwinding.md): Explains `is_instance_of` handler matching and `catch_reg` binding.
 
 ### Used By / Referenced From
-- [Control Flow Index](README.md) — Indexes `catch` among Solix's structured exception constructs.
-- [Statements Index](../README.md) — Top-level statement specification catalog.
-- [Try Statement](try.md) — Delegates typed exception interception semantics to `catch`.
+- [Control Flow Index](README.md): Indexes `catch` among Solix's structured exception constructs.
+- [Statements Index](../README.md): Top-level statement specification catalog.
+- [Try Statement](try.md): Delegates typed exception interception semantics to `catch`.

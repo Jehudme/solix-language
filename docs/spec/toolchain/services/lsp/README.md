@@ -19,7 +19,7 @@ At the core of the server's responsiveness is a split between immediate lexical 
 
 ## Core Protocol, Workspace & Intelligence Capabilities
 
-The capabilities below form the foundation of `solix-lsp`—handling JSON-RPC lifecycle negotiation, multi-file workspace state, diagnostic translation, type-driven code intelligence, and symbol navigation.
+The capabilities below form the foundation of `solix-lsp`, handling JSON-RPC lifecycle negotiation, multi-file workspace state, diagnostic translation, type-driven code intelligence, and symbol navigation.
 
 | Capability | Source Module | Primary JSON-RPC Methods | Specification |
 | :--- | :--- | :--- | :--- |
@@ -53,26 +53,26 @@ In addition to core analysis and navigation, `solix-lsp` exposes editor producti
 ## References
 
 ### Uses / Redirects To
-- [LSP Server Protocol & Lifecycle](protocol_and_workspace.md) — Specifies `tower-lsp` initialization, `ServerCapabilities` negotiation, debounced document synchronization, and JSON-RPC request dispatch.
-- [Workspace & Manifest Resolution](protocol_and_workspace.md) — Specifies `WorkspaceManager`, `manifest.yaml` discovery, dependency caching, and resilient `AnalysisSnapshot` retention.
-- [Diagnostic Mapping & Doc Anchors](diagnostics_and_actions.md) — Specifies UTF-16 position conversion, compiler diagnostic translation, dead-code/unused-symbol hints, and `CodeDescription` URL routing.
-- [Context-Aware Auto-Completion](intelligence.md) — Specifies `.` instance/postfix completion, `::` scope completion, `import` path completion, and `completionItem/resolve`.
-- [Type & Documentation Hover](intelligence.md) — Specifies signature formatting, ARC `sizeof`/field-offset metadata, and doc comment extraction for `textDocument/hover`.
-- [Call Parameter Signature Help](intelligence.md) — Specifies AST and lexical fallback call detection for overload-aware `textDocument/signatureHelp`.
-- [Go-To Definition & References](navigation_and_symbols.md) — Specifies definition chaining, type definition, implementation, references, document highlights, and `res://` document links.
-- [Document & Workspace Symbols](navigation_and_symbols.md) — Specifies hierarchical `DocumentSymbol` outlines and `workspace/symbol` fuzzy search.
-- [Semantic Syntax Highlighting](editing_and_highlighting.md) — Specifies the 17-type, 4-modifier semantic token legend and delta-encoded token emission.
-- [Inline Type & Parameter Inlay Hints](intelligence.md) — Specifies viewport-bounded parameter and type inlay hints.
-- [Quick-Fix Code Actions](diagnostics_and_actions.md) — Specifies diagnostic-driven quick fixes for imports and access delimiters.
-- [Executable Main & Test CodeLens](navigation_and_symbols.md) — Specifies `Run`, `Debug`, and `Run Test` CodeLens generation.
-- [Workspace Symbol Rename](navigation_and_symbols.md) — Specifies `prepareRename` validation and cross-file `WorkspaceEdit` generation.
-- [Type & Call Hierarchy](navigation_and_symbols.md) — Specifies call graph and class/interface inheritance hierarchy resolution.
-- [Code Folding Ranges](editing_and_highlighting.md) — Specifies foldable AST and comment block ranges.
-- [Smart AST Selection Ranges](editing_and_highlighting.md) — Specifies nested AST parent expansion ranges.
-- [LSP Formatting Integration](editing_and_highlighting.md) — Specifies full-document, range, and on-type formatting parity with `solix fmt`.
-- [Compilation Pipeline](../../../compilation/pipeline/README.md) — Documents the underlying lexing, resilient parsing, dependency resolution, and semantic binding passes invoked by `solix-lsp`.
-- [Formatter Tool](../../tools/formatter.md) — Documents the canonical formatting engine shared with `solix fmt`.
+- [LSP Server Protocol & Lifecycle](protocol_and_workspace.md): Specifies `tower-lsp` initialization, `ServerCapabilities` negotiation, debounced document synchronization, and JSON-RPC request dispatch.
+- [Workspace & Manifest Resolution](protocol_and_workspace.md): Specifies `WorkspaceManager`, `manifest.yaml` discovery, dependency caching, and resilient `AnalysisSnapshot` retention.
+- [Diagnostic Mapping & Doc Anchors](diagnostics_and_actions.md): Specifies UTF-16 position conversion, compiler diagnostic translation, dead-code/unused-symbol hints, and `CodeDescription` URL routing.
+- [Context-Aware Auto-Completion](intelligence.md): Specifies `.` instance/postfix completion, `::` scope completion, `import` path completion, and `completionItem/resolve`.
+- [Type & Documentation Hover](intelligence.md): Specifies signature formatting, ARC `sizeof`/field-offset metadata, and doc comment extraction for `textDocument/hover`.
+- [Call Parameter Signature Help](intelligence.md): Specifies AST and lexical fallback call detection for overload-aware `textDocument/signatureHelp`.
+- [Go-To Definition & References](navigation_and_symbols.md): Specifies definition chaining, type definition, implementation, references, document highlights, and `res://` document links.
+- [Document & Workspace Symbols](navigation_and_symbols.md): Specifies hierarchical `DocumentSymbol` outlines and `workspace/symbol` fuzzy search.
+- [Semantic Syntax Highlighting](editing_and_highlighting.md): Specifies the 17-type, 4-modifier semantic token legend and delta-encoded token emission.
+- [Inline Type & Parameter Inlay Hints](intelligence.md): Specifies viewport-bounded parameter and type inlay hints.
+- [Quick-Fix Code Actions](diagnostics_and_actions.md): Specifies diagnostic-driven quick fixes for imports and access delimiters.
+- [Executable Main & Test CodeLens](navigation_and_symbols.md): Specifies `Run`, `Debug`, and `Run Test` CodeLens generation.
+- [Workspace Symbol Rename](navigation_and_symbols.md): Specifies `prepareRename` validation and cross-file `WorkspaceEdit` generation.
+- [Type & Call Hierarchy](navigation_and_symbols.md): Specifies call graph and class/interface inheritance hierarchy resolution.
+- [Code Folding Ranges](editing_and_highlighting.md): Specifies foldable AST and comment block ranges.
+- [Smart AST Selection Ranges](editing_and_highlighting.md): Specifies nested AST parent expansion ranges.
+- [LSP Formatting Integration](editing_and_highlighting.md): Specifies full-document, range, and on-type formatting parity with `solix fmt`.
+- [Compilation Pipeline](../../../compilation/pipeline/README.md): Documents the underlying lexing, resilient parsing, dependency resolution, and semantic binding passes invoked by `solix-lsp`.
+- [Formatter Tool](../../tools/formatter.md): Documents the canonical formatting engine shared with `solix fmt`.
 
 ### Used By / Referenced From
-- [Services Index](../README.md) — Parent editor intelligence services index grouping LSP and DAP specifications.
-- [LSP Command](../../commands/lsp.md) — Documents the `solix lsp` CLI entrypoint that runs `run_stdio_server`.
+- [Services Index](../README.md): Parent editor intelligence services index grouping LSP and DAP specifications.
+- [LSP Command](../../commands/lsp.md): Documents the `solix lsp` CLI entrypoint that runs `run_stdio_server`.

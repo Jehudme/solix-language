@@ -27,27 +27,27 @@ That breadcrumb slice is then passed to `enrich_manifest_error_message`. If the 
 
 ## Error Code Catalog
 
-### E0401 — `ParseFailed`
+### E0401 - `ParseFailed`
 
 `E0401` (`solix::manifest::parse_error`) is emitted whenever `manifest.yaml` fails YAML syntax parsing, serde schema deserialization, or semantic constraint validation on a parsed field. Common triggers include invalid YAML indentation, wrong value types, missing required fields (such as `configuration.name` or a dependency's `version`), unrecognized keys inside `#[serde(deny_unknown_fields)]` structs (`ProjectConfiguration`, `ProfileConfig`, `DependencySpec`, `NativeTargetConfig`), and malformed semantic version constraints in `profiles.<name>.dependencies.<dep>.version` rejected by `PackageVersion::parse_constraint`. Legacy `manifest.toml` files containing removed `[info]`, `[entrypoints]`, `[build]`, or `[profile.<name>]` sections also emit `E0401`. To resolve `E0401`, inspect the rendered source snippet and `field_path` breadcrumb and align the entry with [Manifest Schema](manifest_schema.md).
 
-### E0402 — `DeprecatedInherits`
+### E0402 - `DeprecatedInherits`
 
 `E0402` (`solix::manifest::deprecated_inherits`) is emitted when any profile under `profiles.<name>` declares the removed `inherits` property. Solix profiles are strictly self-contained (`ResolvedProfile`), so cross-profile inheritance is forbidden. `ProjectManifest::from_yaml_str_internal` detects `profile_config.inherits.is_some()`, locates `inherits:` within that profile via `find_keyword_in_profile`, and renders a caret snippet pointing to the key. To resolve `E0402`, remove `inherits:` and configure the profile explicitly, or share common blocks using YAML anchors (`&`), aliases (`*`), and merge keys (`<<:`).
 
-### E0403 — `MissingReleaseProfile`
+### E0403 - `MissingReleaseProfile`
 
 `E0403` (`solix::manifest::missing_release_profile`) is emitted when a standard project manifest does not define `profiles.release`, or when a packaged `.slxp` manifest parsed via `from_packaged_yaml_str` defines zero profiles under `profiles:`. `from_yaml_str_internal` locates the `profiles:` key via `find_key_location` and renders a snippet explaining the requirement. To resolve `E0403`, add a `release:` profile entry under `profiles:` in `manifest.yaml`.
 
-### E0404 — `UnknownRootField`
+### E0404 - `UnknownRootField`
 
 `E0404` (`solix::manifest::unknown_field`) is emitted when the root level of `manifest.yaml` contains an unrecognized key that is neither `vars` nor a vendor extension prefixed with `x-`. The expected root keys are `configuration`, `profiles`, `supported_platforms`, `native_library_checksums`, and `dynamic_libraries` (plus `vars` and `x-*`). `from_yaml_str_internal` locates the offending root key with `find_key_location` and renders a snippet pointing to it. To resolve `E0404`, remove the unrecognized key, move it into the appropriate section, or prefix custom metadata keys with `x-`.
 
-### E0405 — `IoError`
+### E0405 - `IoError`
 
 `E0405` (`solix::manifest::io_error`) is emitted by `ProjectManifest::from_file` when reading the manifest file from disk fails due to an operating system I/O error (such as a missing file, broken symlink, or insufficient read permissions). Because no file contents were read, `line()`, `column()`, and `field_path()` return `None`, and the diagnostic reports the target `path` and underlying OS `reason`. To resolve `E0405`, verify that `manifest.yaml` exists at the expected path and has readable file permissions.
 
-### E0406 — `UnsupportedManifestVersion`
+### E0406 - `UnsupportedManifestVersion`
 
 `E0406` (`solix::manifest::unsupported_manifest_version`) is emitted by `ProjectManifest` when `manifest_version` is `0` or exceeds `SUPPORTED_MANIFEST_VERSION` (`1`). To resolve `E0406`, upgrade your Solix toolchain or set `manifest_version: 1`.
 
@@ -56,12 +56,12 @@ That breadcrumb slice is then passed to `enrich_manifest_error_message`. If the 
 ## References
 
 ### Uses / Redirects To
-- [Project Config Index](README.md) — Parent manifest configuration group organizing schema, profiles, and validation diagnostics.
-- [Project Manifest Schema (`manifest.yaml`)](manifest_schema.md) — Defines the valid root keys, `configuration:`, `profiles:`, `dependencies:`, and `natives:` fields enforced by `E0401` and `E0404`.
-- [Self-Contained Build Profiles](profiles.md) — Explains the self-contained profile contract enforced by `E0402` and `E0403`.
-- [Diagnostics Index](../diagnostics/README.md) — Overall compiler and manifest diagnostics catalog.
+- [Project Config Index](README.md): Parent manifest configuration group organizing schema, profiles, and validation diagnostics.
+- [Project Manifest Schema (`manifest.yaml`)](manifest_schema.md): Defines the valid root keys, `configuration:`, `profiles:`, `dependencies:`, and `natives:` fields enforced by `E0401` and `E0404`.
+- [Self-Contained Build Profiles](profiles.md): Explains the self-contained profile contract enforced by `E0402` and `E0403`.
+- [Diagnostics Index](../diagnostics/README.md): Overall compiler and manifest diagnostics catalog.
 
 ### Used By / Referenced From
-- [Project Config Index](README.md) — Manifest configuration rules.
-- [Diagnostics Index](../diagnostics/README.md) — Registered `E0401`–`E0406` error range.
-- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) — IDE error URLs and `miette` diagnostic mapping.
+- [Project Config Index](README.md): Manifest configuration rules.
+- [Diagnostics Index](../diagnostics/README.md): Registered `E0401`–`E0406` error range.
+- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md): IDE error URLs and `miette` diagnostic mapping.

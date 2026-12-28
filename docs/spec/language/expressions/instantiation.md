@@ -32,7 +32,7 @@ After parsing `inst_type`, `parse_primary` branches on the next token: `[` selec
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
-Object instantiation is valid inside any executable expression position—including variable initializers, return values, call arguments, array literals, and standalone [Expression Statements](../statements/expression_statement.md) (`is_valid_statement_expression` explicitly permits `Expression::NewInstance` for constructor side effects). However, `Expression::NewInstance` is neither an l-value (`is_lvalue` returns `false`, triggering `E0106` if assigned to) nor a compile-time constant expression (`is_constant_expression` returns `false`, triggering `E0287` `InvalidExpressionInConstantContext` inside `const` declarations and `E0225` inside `switch` case labels).
+Object instantiation is valid inside any executable expression position, including variable initializers, return values, call arguments, array literals, and standalone [Expression Statements](../statements/expression_statement.md) (`is_valid_statement_expression` explicitly permits `Expression::NewInstance` for constructor side effects). However, `Expression::NewInstance` is neither an l-value (`is_lvalue` returns `false`, triggering `E0106` if assigned to) nor a compile-time constant expression (`is_constant_expression` returns `false`, triggering `E0287` `InvalidExpressionInConstantContext` inside `const` declarations and `E0225` inside `switch` case labels).
 
 Class and member modifiers strictly govern which types may be instantiated with `new`:
 
@@ -101,7 +101,7 @@ public class Main {
 }
 ```
 
-In `Main::main`, `new AuditEvent()` allocates an `AuditEvent` (`BlockTag::Object` because it defines `~AuditEvent()` and a `string` field), expands the default `"boot"` parameter, executes the constructor, and immediately emits `DecRef` because the expression statement discards the result—triggering `~AuditEvent()` deterministically on the next line. Meanwhile, `new PairBox<string, int32>(...)` stamps a monomorphized layout and invokes its direct constructor.
+In `Main::main`, `new AuditEvent()` allocates an `AuditEvent` (`BlockTag::Object` because it defines `~AuditEvent()` and a `string` field), expands the default `"boot"` parameter, executes the constructor, and immediately emits `DecRef` because the expression statement discards the result, triggering `~AuditEvent()` deterministically on the next line. Meanwhile, `new PairBox<string, int32>(...)` stamps a monomorphized layout and invokes its direct constructor.
 
 ```solix
 // Anti-Pattern: illustrates instantiation diagnostics on abstract, interface, and mismatched calls
@@ -155,19 +155,19 @@ Each counter-example triggers an exact compiler rejection: `E0217` blocks abstra
 ## References
 
 ### Uses / Redirects To
-- [Expressions Index](README.md) — Lists object instantiation alongside array creation and method invocation expressions.
-- [Array Creation Expression (`new Type[len]`)](array_creation.md) — Documents bracketed array allocation syntax parsed under the same `new` keyword.
-- [Class Declaration](../statements/declarations/class.md) — Specifies concrete, `abstract`, and `final` class rules governing `new` eligibility.
-- [Constructor Declaration](../statements/declarations/constructor.md) — Defines constructor overloads, default/variadic parameters, and `: super(...)` chaining executed by `new`.
-- [Interface Declaration](../statements/declarations/interface.md) — Specifies interface contracts that reject `new` instantiation (`E0217`).
-- [Generic Declaration](../statements/declarations/generic.md) — Defines type parameters and interface bounds checked during generic instantiation (`E0216`, `E0297`).
-- [Call Normalization](../../compilation/pipeline/binder/call_normalization.md) — Expands default constructor arguments and variadic packs before Pass 3 checking.
-- [Monomorphizer](../../compilation/pipeline/optimizer/monomorphizer.md) — Stamps concrete `ClassLayout` and vtable entries for generic `new Class<Type>(...)` expressions (`E0318`).
-- [Memory Object Layout](../../runtime/memory/object_layout.md) — Defines `BlockHeader`, `BlockTag::Object`, and `BlockTag::ObjectPod` layouts allocated by `AllocObject`.
-- [Virtual Heap](../../runtime/memory/virtual_heap.md) — Governs heap allocation and `R0001` (`OutOfMemory`) traps during `AllocObject`.
+- [Expressions Index](README.md): Lists object instantiation alongside array creation and method invocation expressions.
+- [Array Creation Expression (`new Type[len]`)](array_creation.md) - Documents bracketed array allocation syntax parsed under the same `new` keyword.
+- [Class Declaration](../statements/declarations/class.md): Specifies concrete, `abstract`, and `final` class rules governing `new` eligibility.
+- [Constructor Declaration](../statements/declarations/constructor.md): Defines constructor overloads, default/variadic parameters, and `: super(...)` chaining executed by `new`.
+- [Interface Declaration](../statements/declarations/interface.md): Specifies interface contracts that reject `new` instantiation (`E0217`).
+- [Generic Declaration](../statements/declarations/generic.md): Defines type parameters and interface bounds checked during generic instantiation (`E0216`, `E0297`).
+- [Call Normalization](../../compilation/pipeline/binder/call_normalization.md): Expands default constructor arguments and variadic packs before Pass 3 checking.
+- [Monomorphizer](../../compilation/pipeline/optimizer/monomorphizer.md): Stamps concrete `ClassLayout` and vtable entries for generic `new Class<Type>(...)` expressions (`E0318`).
+- [Memory Object Layout](../../runtime/memory/object_layout.md): Defines `BlockHeader`, `BlockTag::Object`, and `BlockTag::ObjectPod` layouts allocated by `AllocObject`.
+- [Virtual Heap](../../runtime/memory/virtual_heap.md): Governs heap allocation and `R0001` (`OutOfMemory`) traps during `AllocObject`.
 
 ### Used By / Referenced From
-- [Expressions Index](README.md) — Indexes `new Class(args)` instantiation among primary value-producing expressions.
-- [Expression Statement](../statements/expression_statement.md) — Permits discarded `new Class(args)` statements with immediate temporary `DecRef` cleanup.
-- [Function & Method Call Expression](call.md) — Contrasts `Expression::MethodCall` against `Expression::NewInstance` constructor dispatch.
-- [Variables & Types Guide](../../../guide/05_variables_and_types.md) — Introduces `new` object creation to Solix developers.
+- [Expressions Index](README.md): Indexes `new Class(args)` instantiation among primary value-producing expressions.
+- [Expression Statement](../statements/expression_statement.md): Permits discarded `new Class(args)` statements with immediate temporary `DecRef` cleanup.
+- [Function & Method Call Expression](call.md): Contrasts `Expression::MethodCall` against `Expression::NewInstance` constructor dispatch.
+- [Variables & Types Guide](../../../guide/05_variables_and_types.md): Introduces `new` object creation to Solix developers.

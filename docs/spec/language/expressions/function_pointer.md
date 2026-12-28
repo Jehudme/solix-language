@@ -32,7 +32,7 @@ fn_ptr_value     ::= identifier
 
 In `parser.rs`, `parse_type_annotation()` parses `base_type` (the return type, including `void`, primitives, `::`-qualified class/enum/interface names, generics, or tuples) and then checks whether the next two tokens are `(` followed immediately by `*`. When present, it consumes `(` and `*`, requires an immediate closing `)` (`E0176` `MalformedFunctionPointerType` if missing), requires an opening `(` (`E0176` if missing), parses zero or more comma-separated parameter `type_annotation` entries, and consumes the closing `)` (`E0104` `ExpectedClosingDelimiter`). Any subsequent `[]` array brackets wrap the entire `TypeAnnotation::FunctionPointer` into `TypeAnnotation::Array` (making `int32(*)(int32)[]` an array of function pointers).
 
-Because Solix parses the full type annotation strictly before the declared identifier in variable, field, and parameter declarations, the declared variable or parameter name always follows the complete signature—for example `int32(*)(int32, int32) callback` or `int32(*)(int32)[] pipeline`. Placing an identifier inside the `(*)` declarator (`int32(*callback)(int32)`) fails parsing immediately with `E0176` (`MalformedFunctionPointerType`), and inserting `.` inside any type segment triggers `E0157` (`DotNotAllowedInTypePath`) in [Parser Errors](../../compilation/diagnostics/parser_errors.md).
+Because Solix parses the full type annotation strictly before the declared identifier in variable, field, and parameter declarations, the declared variable or parameter name always follows the complete signature, for example `int32(*)(int32, int32) callback` or `int32(*)(int32)[] pipeline`. Placing an identifier inside the `(*)` declarator (`int32(*callback)(int32)`) fails parsing immediately with `E0176` (`MalformedFunctionPointerType`), and inserting `.` inside any type segment triggers `E0157` (`DotNotAllowedInTypePath`) in [Parser Errors](../../compilation/diagnostics/parser_errors.md).
 
 > [!TIP]
 > Because `base_type` in `parse_type_annotation()` precedes `(*)` without parenthesized return grouping, declare a type [`alias`](../statements/declarations/alias.md) (such as `alias IntMapper = int32(*)(int32);`) whenever a function pointer needs to return another function pointer (`IntMapper(*)(int32)`).
@@ -138,14 +138,14 @@ Syntactic, static-access, arity, and bare-statement errors fail during parsing o
 ## References
 
 ### Uses / Redirects To
-- [Lambda & Closure Expression](lambda.md) — Produces both zero-capture `Value::FnPtr` values and heap `BlockTag::Closure` values matching `RetType(*)(ParamTypes)`.
-- [Function & Method Call Expression](call.md) — Documents invocation argument evaluation and `OpCode::CallCallable` dispatch.
-- [Static Scope Resolution (`::`)](scope_resolution.md) — Governs `ClassName::static_method` lookup and `E0263` static/instance separation.
-- [Static Type System](../types.md) — Defines `Type::FunctionPointer` variance (covariant return, contravariant parameters) and `null` assignability.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Documents Pass 3 signature verification, `E0203`, `E0238`, `E0239`, and `E0263`.
-- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md) — Specifies `R0005` (`NullReferenceAccess`) and `R0017` (`TypeMismatch`) on `CallCallable`.
+- [Lambda & Closure Expression](lambda.md): Produces both zero-capture `Value::FnPtr` values and heap `BlockTag::Closure` values matching `RetType(*)(ParamTypes)`.
+- [Function & Method Call Expression](call.md): Documents invocation argument evaluation and `OpCode::CallCallable` dispatch.
+- [Static Scope Resolution (`::`)](scope_resolution.md): Governs `ClassName::static_method` lookup and `E0263` static/instance separation.
+- [Static Type System](../types.md): Defines `Type::FunctionPointer` variance (covariant return, contravariant parameters) and `null` assignability.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Documents Pass 3 signature verification, `E0203`, `E0238`, `E0239`, and `E0263`.
+- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md): Specifies `R0005` (`NullReferenceAccess`) and `R0017` (`TypeMismatch`) on `CallCallable`.
 
 ### Used By / Referenced From
-- [Expressions Index](README.md) — Parent catalog of all Solix expression forms.
-- [Expression Statement](../statements/expression_statement.md) — Explains why uninvoked function references trigger `E0324` with callable invocation hints.
-- [Runtime ISA](../../runtime/execution/isa.md) — Specifies `OpCode::PackClosure` and `OpCode::CallCallable`.
+- [Expressions Index](README.md): Parent catalog of all Solix expression forms.
+- [Expression Statement](../statements/expression_statement.md): Explains why uninvoked function references trigger `E0324` with callable invocation hints.
+- [Runtime ISA](../../runtime/execution/isa.md): Specifies `OpCode::PackClosure` and `OpCode::CallCallable`.

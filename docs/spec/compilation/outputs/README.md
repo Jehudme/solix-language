@@ -33,12 +33,12 @@ For library targets and multi-package builds, the compiler also embeds compact A
 ## References
 
 ### Uses / Redirects To
-- [`.slxb` Bytecode Container Format (`SLXB` v1.1)](slxb_format.md) — Specifies the binary header, Sections 2–8 wire layout, bounds-checked deserialization, and single-pass SHA-256 computation for compiled `.slxb` files.
-- [Content-Addressed Symbol & External Name Schema](slxb_symbols.md) — Defines canonical `pkg::Symbol` qualification, `@`-prefixed synthetic names, and `<pkg>#<sha256_16>::` external symbol mangling rules.
-- [`.slxasm` Bytecode Disassembly Format](slxasm_disassembly.md) — Documents the human-readable text disassembly format emitted for `.slxb` containers, class tables, exception handlers, and instructions.
-- [`.slxast` Embedded Library API Metadata (`SLXAST01`)](slxast_metadata.md) — Specifies generated `api_header` declarations, private-dependency type erasure, and the `SLXAST01` indexed AST payload format.
+- [`.slxb` Bytecode Container Format (`SLXB` v1.1)](slxb_format.md): Specifies the binary header, Sections 2–8 wire layout, bounds-checked deserialization, and single-pass SHA-256 computation for compiled `.slxb` files.
+- [Content-Addressed Symbol & External Name Schema](slxb_symbols.md): Defines canonical `pkg::Symbol` qualification, `@`-prefixed synthetic names, and `<pkg>#<sha256_16>::` external symbol mangling rules.
+- [`.slxasm` Bytecode Disassembly Format](slxasm_disassembly.md): Documents the human-readable text disassembly format emitted for `.slxb` containers, class tables, exception handlers, and instructions.
+- [`.slxast` Embedded Library API Metadata (`SLXAST01`)](slxast_metadata.md): Specifies generated `api_header` declarations, private-dependency type erasure, and the `SLXAST01` indexed AST payload format.
 
 ### Used By / Referenced From
-- [Compilation Index](../README.md) — Parent compilation architecture index that routes to all compiler output specifications.
-- [Runtime Binary Loader](../../runtime/loader/binary_loader.md) — Consumes `.slxb` containers and validates their headers, sections, and checksums before VM execution.
-- [Toolchain Info Command](../../toolchain/commands/info.md) — Uses `BinaryProgram`, `.slxasm` disassembly, and `ExportManifest` metadata to inspect compiled artifacts from the CLI.
+- [Compilation Index](../README.md): Parent compilation architecture index that routes to all compiler output specifications.
+- [Runtime Binary Loader](../../runtime/loader/binary_loader.md): Consumes `.slxb` containers and validates their headers, sections, and checksums before VM execution.
+- [Toolchain Info Command](../../toolchain/commands/info.md): Uses `BinaryProgram`, `.slxasm` disassembly, and `ExportManifest` metadata to inspect compiled artifacts from the CLI.

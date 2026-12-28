@@ -15,7 +15,7 @@ The `continue` statement terminates the current iteration of the nearest enclosi
 During compilation, the parser produces a `ContinueStatement`, the semantic binder checks loop nesting depth (`E0219`), and `crates/solix-compilation/src/phases/emitter/control_flow.rs` emits cleanup code before jumping. Any active `finally` blocks inside the targeted loop run in LIFO order, all [ARC](../../../runtime/memory/arc.md) reference registers allocated inside the loop body scopes are decremented with `OpCode::DecRef`, and the emitted `OpCode::Jump` is backpatched to the enclosing loop's specific continuation target (`header_pc` for `while`, `cond_pc` for `do..while`, or `update_pc` for `for`).
 
 > [!IMPORTANT]
-> Using `continue;` outside any enclosing `for`, `while`, or `do..while` loop—even inside a top-level `switch` statement—is rejected by the Pass 3 binder with `E0219` (`BreakOrContinueOutsideLoop`).
+> Using `continue;` outside any enclosing `for`, `while`, or `do..while` loop, even inside a top-level `switch` statement, is rejected by the Pass 3 binder with `E0219` (`BreakOrContinueOutsideLoop`).
 
 ## Syntax and Lexical Grammar
 
@@ -29,7 +29,7 @@ In `crates/solix-compilation/src/phases/parser/parser.rs`, `parse_continue_state
 
 The `continue` statement is permitted solely within executable statements enclosed by a `while`, `do..while`, or `for` loop inside a method, constructor, destructor, free function, operator, or lambda body. No visibility, storage, or dispatch modifiers apply to `continue;`, and it produces no value.
 
-In `crates/solix-compilation/src/phases/binder/passes/pass3_type_checking.rs`, `visit_continue_statement` checks only `self.loop_depth == 0`—intentionally ignoring `self.switch_depth`—and emits `E0219` (`BreakOrContinueOutsideLoop`) when no loop encloses the statement. Consequently, placing `continue;` inside a `switch` arm that is itself inside a loop targets the enclosing loop rather than the `switch`, whereas placing `continue;` inside a standalone `switch` fails with `E0219`. Like `break;`, `continue;` inside a `try` or `catch` block nested in a loop targets the loop, while `statement_definitely_returns` treats `Statement::Continue(_)` as `false`.
+In `crates/solix-compilation/src/phases/binder/passes/pass3_type_checking.rs`, `visit_continue_statement` checks only `self.loop_depth == 0`, intentionally ignoring `self.switch_depth`, and emits `E0219` (`BreakOrContinueOutsideLoop`) when no loop encloses the statement. Consequently, placing `continue;` inside a `switch` arm that is itself inside a loop targets the enclosing loop rather than the `switch`, whereas placing `continue;` inside a standalone `switch` fails with `E0219`. Like `break;`, `continue;` inside a `try` or `catch` block nested in a loop targets the loop, while `statement_definitely_returns` treats `Statement::Continue(_)` as `false`.
 
 > [!NOTE]
 > Inside a `for` loop, `continue;` executes the loop's `update` expression before re-evaluating `condition`, whereas in `while` it jumps directly to the predicate header and in `do..while` it jumps to the bottom `while (cond)` evaluation.
@@ -97,15 +97,15 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Control Flow Index](README.md) — Catalogs all Solix branching, looping, and jump statements.
-- [Break Statement](break.md) — Terminates the innermost loop or `switch` instead of continuing to the next iteration.
-- [For Loop Statement](for.md) — Patches `continue` jumps to `update_pc` prior to condition re-evaluation.
-- [While Loop Statement](while.md) — Patches `continue` jumps directly to `header_pc`.
-- [Do-While Loop Statement](do_while.md) — Patches `continue` jumps to `cond_pc` at the bottom of the loop.
-- [Finally Clause](finally.md) — Executes in LIFO order when `continue;` exits a `try` block nested inside the loop.
-- [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md) — Details `is_switch` filtering on `loop_stack` and ARC reference cleanup.
+- [Control Flow Index](README.md): Catalogs all Solix branching, looping, and jump statements.
+- [Break Statement](break.md): Terminates the innermost loop or `switch` instead of continuing to the next iteration.
+- [For Loop Statement](for.md): Patches `continue` jumps to `update_pc` prior to condition re-evaluation.
+- [While Loop Statement](while.md): Patches `continue` jumps directly to `header_pc`.
+- [Do-While Loop Statement](do_while.md): Patches `continue` jumps to `cond_pc` at the bottom of the loop.
+- [Finally Clause](finally.md): Executes in LIFO order when `continue;` exits a `try` block nested inside the loop.
+- [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md): Details `is_switch` filtering on `loop_stack` and ARC reference cleanup.
 
 ### Used By / Referenced From
-- [Control Flow Index](README.md) — Lists `continue` among non-local loop transfer statements.
-- [Statements Index](../README.md) — Parent statement taxonomy in the language specification.
-- [For Loop Statement](for.md) — References `continue` for update-clause execution semantics.
+- [Control Flow Index](README.md): Lists `continue` among non-local loop transfer statements.
+- [Statements Index](../README.md): Parent statement taxonomy in the language specification.
+- [For Loop Statement](for.md): References `continue` for update-clause execution semantics.

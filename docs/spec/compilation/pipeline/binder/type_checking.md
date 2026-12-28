@@ -41,13 +41,13 @@ Immediately after `TypeCheckingVisitor` finishes all local files, `bind_context`
 ## References
 
 ### Uses / Redirects To
-- [Binder Index](README.md) — Parent overview of the semantic binder subsystem.
-- [Type Resolver](type_resolver.md) — Lowers local, cast, `instanceof`, and generic `TypeAnnotation`s during Pass 3.
-- [Call Normalization](call_normalization.md) — Normalizes call-site defaults and variadics before Pass 3 runs.
-- [Class Layout](layout.md) — Updated on demand when Pass 3 monomorphizes generic classes.
-- [Visibility Audit](visibility_audit.md) — Specifies the `E0208`/`E0209` access checks enforced in Pass 3 and the `E0328` library audit run immediately after Pass 3.
-- [Binder Errors](../../diagnostics/binder_errors.md) — Documents all `E0201`–`E0328` diagnostics emitted during Pass 3.
+- [Binder Index](README.md): Parent overview of the semantic binder subsystem.
+- [Type Resolver](type_resolver.md): Lowers local, cast, `instanceof`, and generic `TypeAnnotation`s during Pass 3.
+- [Call Normalization](call_normalization.md): Normalizes call-site defaults and variadics before Pass 3 runs.
+- [Class Layout](layout.md): Updated on demand when Pass 3 monomorphizes generic classes.
+- [Visibility Audit](visibility_audit.md): Specifies the `E0208`/`E0209` access checks enforced in Pass 3 and the `E0328` library audit run immediately after Pass 3.
+- [Binder Errors](../../diagnostics/binder_errors.md): Documents all `E0201`–`E0328` diagnostics emitted during Pass 3.
 
 ### Used By / Referenced From
-- [Binder Index](README.md) — Executes `TypeCheckingVisitor` as Pass 3 inside `bind_context`.
-- [LSP Intelligence](../../../toolchain/services/lsp/intelligence.md) — Consumes `node_types` and `resolved_symbols` populated by Pass 3.
+- [Binder Index](README.md): Executes `TypeCheckingVisitor` as Pass 3 inside `bind_context`.
+- [LSP Intelligence](../../../toolchain/services/lsp/intelligence.md): Consumes `node_types` and `resolved_symbols` populated by Pass 3.

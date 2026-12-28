@@ -27,13 +27,13 @@ generic_arg_list  ::= "<" type_annotation { "," type_annotation } ">" ;
 argument_list     ::= expression { "," expression } [ "," ] ;
 ```
 
-In `parser.rs`, `parse_postfix` iteratively extends a `primary_expr` with call, member access (`.` and `::`), indexing (`[...]`), and postfix increment/decrement suffixes. When the cursor encounters `(`, `parse_postfix` reads comma-separated `parse_expression()` arguments (tolerating an optional trailing comma before `)`) and produces `Expression::MethodCall` with an empty `generic_arguments` vector. When the cursor encounters `<`, `parse_postfix` runs `is_generic_call_lookahead()`—scanning nested `<...>` angle brackets containing only valid type-annotation tokens (identifiers, primitives, `.`, `::`, `,`, `[`, `]`, `?`, `tuple`)—and enters generic call parsing **only** if the matching closing `>` is immediately followed by `(`. Consequently, expressions such as `alpha < beta` or `alpha < beta && gamma > (delta)` parse unambiguously as relational comparisons rather than malformed generic argument lists.
+In `parser.rs`, `parse_postfix` iteratively extends a `primary_expr` with call, member access (`.` and `::`), indexing (`[...]`), and postfix increment/decrement suffixes. When the cursor encounters `(`, `parse_postfix` reads comma-separated `parse_expression()` arguments (tolerating an optional trailing comma before `)`) and produces `Expression::MethodCall` with an empty `generic_arguments` vector. When the cursor encounters `<`, `parse_postfix` runs `is_generic_call_lookahead()`, scanning nested `<...>` angle brackets containing only valid type-annotation tokens (identifiers, primitives, `.`, `::`, `,`, `[`, `]`, `?`, `tuple`), and enters generic call parsing **only** if the matching closing `>` is immediately followed by `(`. Consequently, expressions such as `alpha < beta` or `alpha < beta && gamma > (delta)` parse unambiguously as relational comparisons rather than malformed generic argument lists.
 
 Inside a generic call list `callee<Type1, Type2>(args)`, missing the closing `>` emits `E0165` (`ExpectedCloseAngle`), missing `(` emits `E0160` (`ExpectedOpenParen`), and missing `)` emits `E0104` (`ExpectedClosingDelimiter`). Because `MethodCall` is a `postfix_expr`, calls chain seamlessly left-to-right (for example `factory.build<Record>(id).validate()`), whereas calling the result of another call directly (`make_handler()(42)`) parses as a `MethodCall` whose `callee` is itself a `MethodCall` evaluating to a `FunctionPointer` or closure.
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
-Call expressions are valid anywhere an expression of the callee's return type is permitted—including standalone [Expression Statements](../statements/expression_statement.md) even when the return type is `void` or when a returned reference is discarded. A call expression is **not** an l-value (`is_lvalue` returns `false`), so assigning to a call result (`fetch_slot() = 1`) fails parsing with `E0106`, and a call expression is **never** a compile-time constant expression (`is_constant_expression` returns `false`), so calls are forbidden in `const` initializers (`E0287`) and `switch` case labels (`E0225`).
+Call expressions are valid anywhere an expression of the callee's return type is permitted, including standalone [Expression Statements](../statements/expression_statement.md) even when the return type is `void` or when a returned reference is discarded. A call expression is **not** an l-value (`is_lvalue` returns `false`), so assigning to a call result (`fetch_slot() = 1`) fails parsing with `E0106`, and a call expression is **never** a compile-time constant expression (`is_constant_expression` returns `false`), so calls are forbidden in `const` initializers (`E0287`) and `switch` case labels (`E0225`).
 
 Before Pass 3 runs, the [Call Normalizer](../../compilation/pipeline/binder/call_normalization.md) traverses every `MethodCall` bottom-up (`callee` then `arguments`), resolves candidate callables matching the receiver class (walking parent classes/interfaces) and compatible arity (`is_candidate_compatible_with_arity`), and rewrites `arguments` in two ways: for non-variadic targets with omitted trailing parameters that declare defaults, `normalize_arguments_list` clones and appends the default `Expression` AST nodes; for variadic targets (`...`), it drains all trailing arguments from `fixed_count..` and bundles them into a single `Expression::TupleCreation` node.
 
@@ -48,7 +48,7 @@ Overload resolution and generic instantiation use `match_method_signature` acros
 
 ## Ownership, Lowering, and Runtime Behavior
 
-`emitter.rs` lowers `Expression::MethodCall` into register-window call instructions (`Format Call`) encoding `dst`, target identifier/register, `arg_base`, and `arg_count`. Every call allocates a contiguous register window (`allocator.alloc_window`) for its arguments—plus slot `arg_base + 0` for the implicit `this` receiver on instance and `super` calls—evaluates arguments sequentially into `arg_base..arg_base + total_args`, executes the call instruction, emits `OpCode::DecRef` on every argument register (and `this` receiver register) whose expression is a non-borrowed reference temporary (`is_reference_expr && !is_borrowed_reference`), and frees the register window.
+`emitter.rs` lowers `Expression::MethodCall` into register-window call instructions (`Format Call`) encoding `dst`, target identifier/register, `arg_base`, and `arg_count`. Every call allocates a contiguous register window (`allocator.alloc_window`) for its arguments, plus slot `arg_base + 0` for the implicit `this` receiver on instance and `super` calls, evaluates arguments sequentially into `arg_base..arg_base + total_args`, executes the call instruction, emits `OpCode::DecRef` on every argument register (and `this` receiver register) whose expression is a non-borrowed reference temporary (`is_reference_expr && !is_borrowed_reference`), and frees the register window.
 
 Dispatch opcode selection depends on the callee shape and static nullability analysis:
 
@@ -171,20 +171,20 @@ Each counter-example violates a distinct semantic invariant enforced during Pass
 ## References
 
 ### Uses / Redirects To
-- [Expressions Index](README.md) — Lists call expressions alongside member access, scope resolution, and callable values.
-- [Instance Member Access (`.`)](member_access.md) — Resolves instance method receivers and enforces `.` visibility and static separation rules.
-- [Static Scope Resolution (`::`)](scope_resolution.md) — Resolves namespace-qualified and static class method callees.
-- [`super` Base Class Reference](super.md) — Governs `super.method(args)` static base-method dispatch and constructor `: super(...)` chaining rules.
-- [Function Pointer Expression](function_pointer.md) — Specifies uncaptured `Ret(*)(Params)` callable values invoked via `CallCallable`.
-- [Lambda & Closure Expression](lambda.md) — Specifies captured closure objects (`BlockTag::Closure`) and stateless lambdas invoked as callees.
-- [Call Normalization](../../compilation/pipeline/binder/call_normalization.md) — Documents default-parameter injection and variadic `TupleCreation` bundling before type checking.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Implements overload resolution, generic type deduction, literal coercion, and `E0215`/`E0238`/`E0239`/`E0284`/`E0320` diagnostics.
-- [Inline Call Quickening](../../runtime/execution/quickening.md) — Explains monomorphic `CallVirtual` -> `CallVirtualDirect` quickening and polymorphic fallback.
-- [Call Frames](../../runtime/execution/call_frames.md) — Defines the `32`-byte frame and sliding register window layout used by all call opcodes.
-- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md) — Documents `R0005` (`NullReferenceAccess`) and `R0007` (`FunctionNotFound`) raised on invalid runtime calls.
+- [Expressions Index](README.md): Lists call expressions alongside member access, scope resolution, and callable values.
+- [Instance Member Access (`.`)](member_access.md): Resolves instance method receivers and enforces `.` visibility and static separation rules.
+- [Static Scope Resolution (`::`)](scope_resolution.md): Resolves namespace-qualified and static class method callees.
+- [`super` Base Class Reference](super.md): Governs `super.method(args)` static base-method dispatch and constructor `: super(...)` chaining rules.
+- [Function Pointer Expression](function_pointer.md): Specifies uncaptured `Ret(*)(Params)` callable values invoked via `CallCallable`.
+- [Lambda & Closure Expression](lambda.md): Specifies captured closure objects (`BlockTag::Closure`) and stateless lambdas invoked as callees.
+- [Call Normalization](../../compilation/pipeline/binder/call_normalization.md): Documents default-parameter injection and variadic `TupleCreation` bundling before type checking.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Implements overload resolution, generic type deduction, literal coercion, and `E0215`/`E0238`/`E0239`/`E0284`/`E0320` diagnostics.
+- [Inline Call Quickening](../../runtime/execution/quickening.md): Explains monomorphic `CallVirtual` -> `CallVirtualDirect` quickening and polymorphic fallback.
+- [Call Frames](../../runtime/execution/call_frames.md): Defines the `32`-byte frame and sliding register window layout used by all call opcodes.
+- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md): Documents `R0005` (`NullReferenceAccess`) and `R0007` (`FunctionNotFound`) raised on invalid runtime calls.
 
 ### Used By / Referenced From
-- [Expressions Index](README.md) — Indexes function and method calls as core postfix invocation expressions.
-- [Expression Statement](../statements/expression_statement.md) — Permits discarded call statements and emits `DecRef` when a discarded call returns an owned reference.
-- [Method Declaration](../statements/declarations/method.md) — Defines callable targets, default parameters, variadics, and `virtual`/`override`/`static` dispatch modes.
-- [Generic Declaration](../statements/declarations/generic.md) — Supplies generic method type parameters resolved at call sites.
+- [Expressions Index](README.md): Indexes function and method calls as core postfix invocation expressions.
+- [Expression Statement](../statements/expression_statement.md): Permits discarded call statements and emits `DecRef` when a discarded call returns an owned reference.
+- [Method Declaration](../statements/declarations/method.md): Defines callable targets, default parameters, variadics, and `virtual`/`override`/`static` dispatch modes.
+- [Generic Declaration](../statements/declarations/generic.md): Supplies generic method type parameters resolved at call sites.

@@ -49,7 +49,7 @@ All completion items filter case-insensitively against `partial_member_prefix` w
 
 The hover provider in `hover.rs` implements `textDocument/hover`, surfacing symbol signatures, memory layout diagnostics, Automatic Reference Counting (ARC) representation status, and attached doc comments in a structured Markdown tooltip. When an editor requests hover information at a cursor `Position`, the handler converts the UTF-16 coordinate to a UTF-8 byte offset via `position_to_byte_offset` and queries the live `AnalysisSnapshot`'s `last_good_semantic` bindings.
 
-If a declared or referenced symbol spans the cursor offset (`snapshot.symbol_at_offset`), `hover` builds a multi-section Markdown card separated by horizontal rules (`---`) and highlights the symbol's `Range` in the editor. If no symbol entry is directly under the cursor—such as on a literal or compound sub-expression—it falls back to `snapshot.type_at_offset` to display the inferred `Type` from `BoundSemanticSnapshot::node_types`.
+If a declared or referenced symbol spans the cursor offset (`snapshot.symbol_at_offset`), `hover` builds a multi-section Markdown card separated by horizontal rules (`---`) and highlights the symbol's `Range` in the editor. If no symbol entry is directly under the cursor, such as on a literal or compound sub-expression, it falls back to `snapshot.type_at_offset` to display the inferred `Type` from `BoundSemanticSnapshot::node_types`.
 
 > [!NOTE]
 > Because `SolixLanguageServer::hover` requests `workspace.get_live_snapshot(uri)`, hover tooltips remain available using the last-known-good `BoundSemanticSnapshot` even while the user is typing unclosed expressions before a clean re-bind succeeds. See [Workspace & Manifest Resolution](protocol_and_workspace.md) for details on semantic snapshot retention.
@@ -146,19 +146,19 @@ If `block_owns_raii_locals` returns `true`, the engine places a ` ~RAII` hint at
 ## References
 
 ### Uses / Redirects To
-- [LSP Index](README.md) — Parent category index for `solix-lsp`.
-- [Workspace & Manifest Resolution](protocol_and_workspace.md) — Provides `get_live_snapshot`, `resolve_package_index`, `project_manifest_for_uri`, and `extract_doc_comment_for_span`.
-- [Diagnostic Mapping & Doc Anchors](diagnostics_and_actions.md) — Provides `position_to_byte_offset` for UTF-16 to UTF-8 cursor mapping.
-- [Compilation Pipeline](../../../compilation/pipeline/README.md) — Documents the `SymbolTable`, `Type`, and `resolve_type_annotation` structures consumed during completion.
-- [Workspace & Manifest Resolution](protocol_and_workspace.md) — Provides `AnalysisSnapshot`, `BoundSemanticSnapshot::layouts`, `symbol_at_offset`, `type_at_offset`, and `extract_doc_comment_for_span`.
-- [Diagnostic Mapping & Doc Anchors](diagnostics_and_actions.md) — Provides `position_to_byte_offset` and `span_to_range` for coordinate conversion.
-- [Memory & ARC](../../../runtime/memory/README.md) — Specifies the `Object` and `ObjectPod` runtime representations surfaced in hover layout metadata.
-- [Workspace & Manifest Resolution](protocol_and_workspace.md) — Provides `AnalysisSnapshot`, `BoundSemanticSnapshot::symbol_table`, and `extract_doc_comment_for_span`.
-- [Diagnostic Mapping & Doc Anchors](diagnostics_and_actions.md) — Provides `position_to_byte_offset` for UTF-16 cursor translation.
-- [LSP Index](README.md) — Lists `inlay_hints.rs` among the JSON-RPC capabilities provided by `solix-lsp`.
-- [LSP Server Protocol & Lifecycle](protocol_and_workspace.md) — Advertises `inlay_hint_provider` and dispatches `textDocument/inlayHint` requests.
-- [Workspace & Manifest Resolution](protocol_and_workspace.md) — Supplies the `AnalysisSnapshot` containing `ast` and `last_good_semantic`.
-- [Binder Index](../../../compilation/pipeline/binder/README.md) — Produces `symbol_table` and `resolved_symbols` used for parameter and destructor lookups.
+- [LSP Index](README.md): Parent category index for `solix-lsp`.
+- [Workspace & Manifest Resolution](protocol_and_workspace.md): Provides `get_live_snapshot`, `resolve_package_index`, `project_manifest_for_uri`, and `extract_doc_comment_for_span`.
+- [Diagnostic Mapping & Doc Anchors](diagnostics_and_actions.md): Provides `position_to_byte_offset` for UTF-16 to UTF-8 cursor mapping.
+- [Compilation Pipeline](../../../compilation/pipeline/README.md): Documents the `SymbolTable`, `Type`, and `resolve_type_annotation` structures consumed during completion.
+- [Workspace & Manifest Resolution](protocol_and_workspace.md): Provides `AnalysisSnapshot`, `BoundSemanticSnapshot::layouts`, `symbol_at_offset`, `type_at_offset`, and `extract_doc_comment_for_span`.
+- [Diagnostic Mapping & Doc Anchors](diagnostics_and_actions.md): Provides `position_to_byte_offset` and `span_to_range` for coordinate conversion.
+- [Memory & ARC](../../../runtime/memory/README.md): Specifies the `Object` and `ObjectPod` runtime representations surfaced in hover layout metadata.
+- [Workspace & Manifest Resolution](protocol_and_workspace.md): Provides `AnalysisSnapshot`, `BoundSemanticSnapshot::symbol_table`, and `extract_doc_comment_for_span`.
+- [Diagnostic Mapping & Doc Anchors](diagnostics_and_actions.md): Provides `position_to_byte_offset` for UTF-16 cursor translation.
+- [LSP Index](README.md): Lists `inlay_hints.rs` among the JSON-RPC capabilities provided by `solix-lsp`.
+- [LSP Server Protocol & Lifecycle](protocol_and_workspace.md): Advertises `inlay_hint_provider` and dispatches `textDocument/inlayHint` requests.
+- [Workspace & Manifest Resolution](protocol_and_workspace.md): Supplies the `AnalysisSnapshot` containing `ast` and `last_good_semantic`.
+- [Binder Index](../../../compilation/pipeline/binder/README.md): Produces `symbol_table` and `resolved_symbols` used for parameter and destructor lookups.
 
 ### Used By / Referenced From
-- [Toolchain Services Index](../README.md) — Navigates consolidated LSP and DAP specifications.
+- [Toolchain Services Index](../README.md): Navigates consolidated LSP and DAP specifications.

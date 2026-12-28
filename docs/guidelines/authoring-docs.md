@@ -13,7 +13,7 @@
 
 Documentation for a programming language, compiler, virtual machine, and CLI toolchain fails when pages collapse into shallow two-sentence stubs, unmotivated link dumps, or unbroken 300-word walls of prose that bury flags, precedence tables, or binary layouts inside dense paragraphs. Equally damaging is structural ambiguity (blending beginner showcases, conceptual system monographs, and low-level contracts without clear boundaries) or temporal drift (quoting removed flags, invalid `.slx` syntax, or historical design comparisons).
 
-This specification establishes the **Common Documentation Standard** shared across every documentation file in the Solix repository so per-architecture rulesets ([GL-0005](authoring-specs.md)) and tutorial rules ([GL-0012](authoring-features-and-wiki.md)) do not duplicate universal quality invariants. Every page written under this standard must enable an engineer or user to understand **what** a component is, **why** it exists, **how** it works mechanically, and **where** to go next — pairing crisp prose for rationale and invariants with structured Markdown tables for lookup data and Mermaid diagrams for flows.
+This specification establishes the **Common Documentation Standard** shared across every documentation file in the Solix repository so per-architecture rulesets ([GL-0005](authoring-specs.md)) and tutorial rules ([GL-0012](authoring-features-and-wiki.md)) do not duplicate universal quality invariants. Every page written under this standard must enable an engineer or user to understand **what** a component is, **why** it exists, **how** it works mechanically, and **where** to go next - pairing crisp prose for rationale and invariants with structured Markdown tables for lookup data and Mermaid diagrams for flows.
 
 ---
 
@@ -29,17 +29,17 @@ This specification establishes the **Common Documentation Standard** shared acro
    * **No Duplicated Stubs:** Downstream body sections **MUST NOT** repeat `## Summary` text verbatim; each subsequent section adds concrete formal contracts, invariants, tables, diagrams, examples, or edge cases.
 6. **Prose for Why, Tables for Lookup, Visuals for Flow:**
    * Authors **MUST** use concise, clear prose paragraphs to explain architectural rationale (*why*), behavioral invariants, safety boundaries, and design trade-offs. Prose paragraphs **SHOULD** remain crisp and scannable (avoid unbroken walls exceeding ~150 words).
-   * Authors are explicitly **PERMITTED** and **RECOMMENDED** to use Markdown tables for structured lookup data — including CLI flags and defaults, operator precedence, modifier compatibility matrices, numeric widening rules, profile baselines, binary wire offsets, API Method/Throws summaries, error code indices, and CI workflow job matrices — introduced by a brief framing sentence rather than buried inside narrative paragraphs.
+   * Authors are explicitly **PERMITTED** and **RECOMMENDED** to use Markdown tables for structured lookup data - including CLI flags and defaults, operator precedence, modifier compatibility matrices, numeric widening rules, profile baselines, binary wire offsets, API Method/Throws summaries, error code indices, and CI workflow job matrices - introduced by a brief framing sentence rather than buried inside narrative paragraphs.
    * Authors are explicitly **RECOMMENDED** to use Mermaid diagrams (`flowchart`, `sequenceDiagram`, `stateDiagram-v2`) to illustrate compilation pipelines, state machines, memory layouts, and workflow DAGs.
 7. **Gradual Narrative Redirection (No Unexplained Links):**
    * Authors **MUST NOT** leave bare cross-reference links at the end of a thin stub without first explaining how components connect in context.
    * Links to deeper or sibling specs **MUST** appear naturally inline inside prose paragraphs and contextual GitHub alert banners (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`) at the exact point in the explanation where a reader would naturally want full formal details, explaining *what* the linked page specifies and *why* it applies.
 8. **Mandatory GitHub Callouts:** Authors **SHOULD** apply standard GitHub Flavored Markdown alert banners strategically alongside narrative redirects:
-   * `> [!NOTE]` — Design rationale, contextual background, gradual deep-dive redirections, or default behaviors.
-   * `> [!TIP]` — Ergonomic workflows, debugging advice, or performance optimization paths.
-   * `> [!IMPORTANT]` — Normative invariants, pass ordering constraints, or safety boundaries.
-   * `> [!WARNING]` — Common failure modes, compile-time diagnostic triggers, or runtime traps.
-   * `> [!CAUTION]` — Security boundaries (`--no-verify`, FFI `unsafe`, container tampering, host command execution).
+   * `> [!NOTE]` - Design rationale, contextual background, gradual deep-dive redirections, or default behaviors.
+   * `> [!TIP]` - Ergonomic workflows, debugging advice, or performance optimization paths.
+   * `> [!IMPORTANT]` - Normative invariants, pass ordering constraints, or safety boundaries.
+   * `> [!WARNING]` - Common failure modes, compile-time diagnostic triggers, or runtime traps.
+   * `> [!CAUTION]` - Security boundaries (`--no-verify`, FFI `unsafe`, container tampering, host command execution).
 9. **Structured `## References` Catalog:** In addition to in-prose gradual redirects, every `docs/architecture/` and `docs/spec/` page **MUST** terminate with a `## References` section containing `### Uses / Redirects To`, where every entry carries a concise explanatory sentence describing the dependency relationship.
    * On **Architecture monographs** and **Category `README.md` overviews**, `### Used By / Referenced From` remains **REQUIRED** to anchor top-down and bottom-up navigation.
    * On **Leaf Specifications**, `### Used By / Referenced From` is **OPTIONAL** when reverse backlinks are auto-generated by `scripts/docs/build_docs_site.py`, though authors **MAY** include it when explicit upstream narrative context adds clarity.
@@ -94,10 +94,10 @@ Concise first paragraph: what this component is, where it sits in the system, wh
 ## References
 
 ### Uses / Redirects To
-- [Target Leaf Spec](...) — Concise sentence explaining how this module delegates to or depends on the target specification.
+- [Target Leaf Spec](...): Concise sentence explaining how this module delegates to or depends on the target specification.
 
 ### Used By / Referenced From  <!-- Required on Architecture & Category README.md; Optional on Leaf Specs -->
-- [Parent Architecture / Folder](README.md) — Concise sentence explaining this page's role within the parent subsystem.
+- [Parent Architecture / Folder](README.md): Concise sentence explaining this page's role within the parent subsystem.
 ````
 
 ### 3.3 Offline `solix wiki` Portal Inclusion
@@ -119,10 +119,10 @@ All user documentation under `docs/README.md`, `docs/guide/`, `docs/architecture
 ## 5. Verification & CI Gates
 
 Automated scripts enforce compliance across all pull requests:
-* `scripts/ci/verify_docs.py` — Validates CLI subcommands, visible `--long` flags, error codes, `solix_vm_*` exports, deprecated terms, standard headers, non-empty summary prose (1+ paragraph on leaf specs, 2+ on architecture/overview pages), zero copied-summary stubs, architecture monograph floor (`>= 90` lines), `### Uses / Redirects To` references, and relative link integrity.
-* `scripts/ci/verify_doc_links.py` — Audits every Markdown link in `README.md` and `docs/`.
-* `scripts/ci/doc_sync_check.py` — Enforces code-to-doc synchronization and `GL-0011` identifier hygiene.
-* `scripts/docs/build_docs_site.py` — Builds offline HTML output from `docs/guide/`, `docs/architecture/`, and `docs/spec/`.
+* `scripts/ci/verify_docs.py` - Validates CLI subcommands, visible `--long` flags, error codes, `solix_vm_*` exports, deprecated terms, standard headers, non-empty summary prose (1+ paragraph on leaf specs, 2+ on architecture/overview pages), zero copied-summary stubs, architecture monograph floor (`>= 90` lines), `### Uses / Redirects To` references, and relative link integrity.
+* `scripts/ci/verify_doc_links.py` - Audits every Markdown link in `README.md` and `docs/`.
+* `scripts/ci/doc_sync_check.py` - Enforces code-to-doc synchronization and `GL-0011` identifier hygiene.
+* `scripts/docs/build_docs_site.py` - Builds offline HTML output from `docs/guide/`, `docs/architecture/`, and `docs/spec/`.
 
 ---
 

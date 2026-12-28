@@ -23,7 +23,7 @@ Once [dependency verification](dependency_verification.md) has assembled the ful
 
 Both `crates/solix-common/src/bytecode/binary.rs` and `crates/solix-runtime/src/context.rs` carry crate-module `#![forbid(unsafe_code)]` attributes. `BinaryProgram::from_bytes` never casts raw byte pointers or performs unchecked slice indexing. Instead, `ByteReader` tracks the current cursor offset against `data.len()` and validates every read through explicit helpers.
 
-When `from_bytes` starts, it computes `content_sha256` once via `sha256_hex(bytes)` so downstream dependency checks and symbol mangling never re-serialize the container unless `compute_fresh_sha256` is explicitly requested. It then verifies the 4-byte `SLXB` magic header, checks `version_major == 1` and `version_minor <= 2`, and—in `RuntimeContext::load_binary_file`, `RuntimeOptions::with_binary_bytes`, and `RuntimeContext::new`—enforces `check_compiler_compatibility()` so binaries compiled by a newer Solix toolchain (`E0335`) are rejected cleanly. Boolean and option tags are decoded with `read_flag_bool`, which rejects any byte other than `0` or `1` as `EmissionError::CorruptBinaryContainer`.
+When `from_bytes` starts, it computes `content_sha256` once via `sha256_hex(bytes)` so downstream dependency checks and symbol mangling never re-serialize the container unless `compute_fresh_sha256` is explicitly requested. It then verifies the 4-byte `SLXB` magic header, checks `version_major == 1` and `version_minor <= 2`, and, in `RuntimeContext::load_binary_file`, `RuntimeOptions::with_binary_bytes`, and `RuntimeContext::new`, enforces `check_compiler_compatibility()` so binaries compiled by a newer Solix toolchain (`E0335`) are rejected cleanly. Boolean and option tags are decoded with `read_flag_bool`, which rejects any byte other than `0` or `1` as `EmissionError::CorruptBinaryContainer`.
 
 To prevent memory-exhaustion attacks from forged section counts, `checked_capacity(count, min_bytes_per_elem, section)` verifies that `count * min_bytes_per_elem` does not exceed the remaining unread bytes in the container and caps initial `Vec::with_capacity` reservations at `4096` elements. Similarly, `read_u64_usize("Classes", MAX_INSTANCE_SIZE_BYTES)` enforces the **64 MiB (`67,108,864` bytes)** ceiling on `CompiledClass::instance_size`, `reference_field_offsets`, `weak_field_offsets`, `field_types`, and `field_names` offsets. Any violation during file I/O or container parsing surfaces as `RuntimeError::BinaryLoadError` (`R0013`) in `RuntimeContext::load_binary_file`.
 
@@ -31,7 +31,7 @@ To prevent memory-exhaustion attacks from forged section counts, `checked_capaci
 
 Before relocating a binary unit, `RuntimeContext::new` inspects its static variables, classes, and functions against `defined_statics`, `defined_classes`, and `defined_functions`. When two distinct modules define the same non-synthetic, non-generic symbol, the loader raises `RuntimeError::DuplicateSymbolDefinition` (`R0024`) identifying both conflicting modules.
 
-Generic instantiations (symbols containing `<` and `>`), generic template descriptors listed in `export_manifest.generic_templates`, and module-synthetic or `<lambda_` symbols are excluded from cross-module collision checks. Forwarded or privately-bundled dependency symbols—entries carrying a foreign `<pkg>#<sha256_16>::` prefix, raw static aliases matching a forwarded hashed entry, or symbols prefixed by another loaded/declared dependency package (`pkg != normalized_pkg`)—are also skipped so sibling libraries that bundle a shared dependency (public or private) do not trigger false `R0024` collisions. For named packages (`!package_name.is_empty()`), the deduplication key is mangled with the module's 16-character SHA-256 prefix (`<pkg>#<sha256_16>::<symbol>`), allowing multiple incompatible versions or hashes of a dependency package to coexist in the same VM instance without colliding.
+Generic instantiations (symbols containing `<` and `>`), generic template descriptors listed in `export_manifest.generic_templates`, and module-synthetic or `<lambda_` symbols are excluded from cross-module collision checks. Forwarded or privately-bundled dependency symbols, entries carrying a foreign `<pkg>#<sha256_16>::` prefix, raw static aliases matching a forwarded hashed entry, or symbols prefixed by another loaded/declared dependency package (`pkg != normalized_pkg`), are also skipped so sibling libraries that bundle a shared dependency (public or private) do not trigger false `R0024` collisions. For named packages (`!package_name.is_empty()`), the deduplication key is mangled with the module's 16-character SHA-256 prefix (`<pkg>#<sha256_16>::<symbol>`), allowing multiple incompatible versions or hashes of a dependency package to coexist in the same VM instance without colliding.
 
 ## Multi-Binary Relocation & Table Flattening
 
@@ -62,13 +62,13 @@ Following verification via [verify_program_with_classes](bytecode_verifier.md), 
 ## References
 
 ### Uses / Redirects To
-- [Loader Index](README.md) — Places binary deserialization and relocation as the first stage of the runtime loader pipeline.
-- [Load-Time Dependency & Native Verification](dependency_verification.md) — Explains how `RuntimeContext::new` resolves and verifies additional `BinaryProgram` units before relocation begins.
-- [Pre-Execution Bytecode Verifier](bytecode_verifier.md) — Audits the relocated `all_functions` and `all_classes` tables immediately before sentinel `Return` insertion.
-- [SLXB Format](../../compilation/outputs/slxb_format.md) — Specifies the exact 7-section binary wire encoding decoded by `BinaryProgram::from_bytes`.
-- [SLXB Symbols](../../compilation/outputs/slxb_symbols.md) — Specifies `<pkg>#<sha256_16>::<symbol>` mangling used for content-addressed symbol isolation.
-- [Runtime Traps](../errors/runtime_traps.md) — Documents `R0013` (`BinaryLoadError`) and `R0024` (`DuplicateSymbolDefinition`).
+- [Loader Index](README.md): Places binary deserialization and relocation as the first stage of the runtime loader pipeline.
+- [Load-Time Dependency & Native Verification](dependency_verification.md): Explains how `RuntimeContext::new` resolves and verifies additional `BinaryProgram` units before relocation begins.
+- [Pre-Execution Bytecode Verifier](bytecode_verifier.md): Audits the relocated `all_functions` and `all_classes` tables immediately before sentinel `Return` insertion.
+- [SLXB Format](../../compilation/outputs/slxb_format.md): Specifies the exact 7-section binary wire encoding decoded by `BinaryProgram::from_bytes`.
+- [SLXB Symbols](../../compilation/outputs/slxb_symbols.md): Specifies `<pkg>#<sha256_16>::<symbol>` mangling used for content-addressed symbol isolation.
+- [Runtime Traps](../errors/runtime_traps.md): Documents `R0013` (`BinaryLoadError`) and `R0024` (`DuplicateSymbolDefinition`).
 
 ### Used By / Referenced From
-- [Loader Index](README.md) — Indexes this specification as Stage 1 of the loader pipeline.
-- [Runtime Context](../embedding/runtime_context.md) — Documents the `RuntimeContext` fields (`loaded_binaries`, `all_functions`, `flat_vtables`, `function_meta`) populated by this loader.
+- [Loader Index](README.md): Indexes this specification as Stage 1 of the loader pipeline.
+- [Runtime Context](../embedding/runtime_context.md): Documents the `RuntimeContext` fields (`loaded_binaries`, `all_functions`, `flat_vtables`, `function_meta`) populated by this loader.

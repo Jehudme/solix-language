@@ -10,12 +10,12 @@
 
 ## Summary
 
-The `sizeof(Type)` introspection expression yields a compile-time `int32` constant representing the byte storage size of a primitive scalar, object handle, or class instance layout, modeled in the AST as `Expression::Sizeof { span, target_type }`. Unlike runtime reflection queries, `sizeof(Type)` accepts strictly a compile-time type annotation—never a value expression—and collapses completely to a single immediate integer load during bytecode emission, enabling constant buffer sizing, FFI struct stride calculations, and `const` layout metadata without runtime overhead.
+The `sizeof(Type)` introspection expression yields a compile-time `int32` constant representing the byte storage size of a primitive scalar, object handle, or class instance layout, modeled in the AST as `Expression::Sizeof { span, target_type }`. Unlike runtime reflection queries, `sizeof(Type)` accepts strictly a compile-time type annotation, never a value expression, and collapses completely to a single immediate integer load during bytecode emission, enabling constant buffer sizing, FFI struct stride calculations, and `const` layout metadata without runtime overhead.
 
 In `parse_primary`, the `sizeof` keyword (`TokenKind::KeywordSizeof`) initiates primary expression parsing, requiring parenthesized type syntax parsed by `parse_type_annotation()`. During semantic analysis in `pass3_type_checking.rs`, Pass 3 resolves `target_type` against primitive keywords and the project `SymbolTable`, records the resolved type for the emitter, emits `E0201` (`UndefinedSymbol`) if the named type does not exist, and assigns the expression the result type `int32`.
 
 > [!NOTE]
-> For user-defined classes, `sizeof(ClassName)` reports `ClassLayout::instance_size_bytes`—the aligned payload byte footprint of the class's instance fields—whereas for reference handles such as `string`, arrays, tuples, and interfaces it reports the `8`-byte slot size.
+> For user-defined classes, `sizeof(ClassName)` reports `ClassLayout::instance_size_bytes`, the aligned payload byte footprint of the class's instance fields, whereas for reference handles such as `string`, arrays, tuples, and interfaces it reports the `8`-byte slot size.
 
 During bytecode emission in `emitter.rs`, `Expression::Sizeof` performs zero memory inspection and zero allocation: `resolve_type_byte_size()` resolves the exact byte count at compile time and emits a single `OpCode::LoadI32` instruction into the destination register, incurring no Automatic Reference Counting (ARC) barriers or runtime traps.
 
@@ -102,13 +102,13 @@ Every invalid usage fails statically during parsing or Pass 3 type checking with
 ## References
 
 ### Uses / Redirects To
-- [Static Type System](../types.md) — Defines `type_annotation` syntax and `PrimitiveKind::byte_size()` widths.
-- [`const` Modifier](../modifiers/const.md) — Explains why `sizeof(Type)` is permitted in constant field and variable initializers.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Details Pass 3 type resolution and `E0201`/`E0324` validation.
-- [Object Model Translation](../../compilation/pipeline/emitter/object_model.md) — Documents `ClassLayout::instance_size_bytes` computation and field alignment.
-- [Bytecode Emitter](../../compilation/pipeline/emitter/bytecode_emitter.md) — Explains compile-time constant folding into `OpCode::LoadI32`.
+- [Static Type System](../types.md): Defines `type_annotation` syntax and `PrimitiveKind::byte_size()` widths.
+- [`const` Modifier](../modifiers/const.md): Explains why `sizeof(Type)` is permitted in constant field and variable initializers.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Details Pass 3 type resolution and `E0201`/`E0324` validation.
+- [Object Model Translation](../../compilation/pipeline/emitter/object_model.md): Documents `ClassLayout::instance_size_bytes` computation and field alignment.
+- [Bytecode Emitter](../../compilation/pipeline/emitter/bytecode_emitter.md): Explains compile-time constant folding into `OpCode::LoadI32`.
 
 ### Used By / Referenced From
-- [Expressions Index](README.md) — Parent catalog of all expression forms in Solix.
-- [Expression Statement](../statements/expression_statement.md) — Explains why bare `sizeof(Type);` is rejected (`E0324`).
-- [Runtime ISA](../../runtime/execution/isa.md) — Specifies `OpCode::LoadI32` emitted for `sizeof(Type)`.
+- [Expressions Index](README.md): Parent catalog of all expression forms in Solix.
+- [Expression Statement](../statements/expression_statement.md): Explains why bare `sizeof(Type);` is rejected (`E0324`).
+- [Runtime ISA](../../runtime/execution/isa.md): Specifies `OpCode::LoadI32` emitted for `sizeof(Type)`.

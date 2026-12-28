@@ -139,17 +139,17 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Declarations Index](README.md) — Categorizes `interface` alongside `class` and `enum` as nominal type declarations.
-- [Static Type System](../../types.md) — Defines parameter, return, generic, and `extends` type annotations used in interfaces.
-- [Modifiers Index](../../modifiers/README.md) — Details `public`, `internal`, and `extern` interface modifiers and method qualifier rules.
-- [Class Declaration](class.md) — Specifies how concrete and abstract classes conform to interfaces via `implements`.
-- [Method & Function Declaration](method.md) — Specifies method signature syntax, generic method parameters, and variadic parameters.
-- [Type Hierarchy Pass](../../../compilation/pipeline/binder/type_hierarchy.md) — Details interface cycle checks (`E0323`), transitive method inheritance, and `E0206` conformance validation.
-- [Object Model Emitter](../../../compilation/pipeline/emitter/object_model.md) — Details lowering of `ClassLayout::itable_methods` into compiled `CompiledClass::itable` tables.
-- [Objects & VTables](../../../runtime/execution/objects_and_vtables.md) — Specifies runtime `CallInterface` dispatch and dynamic `instanceof` / downcast checks.
+- [Declarations Index](README.md): Categorizes `interface` alongside `class` and `enum` as nominal type declarations.
+- [Static Type System](../../types.md): Defines parameter, return, generic, and `extends` type annotations used in interfaces.
+- [Modifiers Index](../../modifiers/README.md): Details `public`, `internal`, and `extern` interface modifiers and method qualifier rules.
+- [Class Declaration](class.md): Specifies how concrete and abstract classes conform to interfaces via `implements`.
+- [Method & Function Declaration](method.md): Specifies method signature syntax, generic method parameters, and variadic parameters.
+- [Type Hierarchy Pass](../../../compilation/pipeline/binder/type_hierarchy.md): Details interface cycle checks (`E0323`), transitive method inheritance, and `E0206` conformance validation.
+- [Object Model Emitter](../../../compilation/pipeline/emitter/object_model.md): Details lowering of `ClassLayout::itable_methods` into compiled `CompiledClass::itable` tables.
+- [Objects & VTables](../../../runtime/execution/objects_and_vtables.md): Specifies runtime `CallInterface` dispatch and dynamic `instanceof` / downcast checks.
 
 ### Used By / Referenced From
-- [Declarations Index](README.md) — Indexes `interface` as a top-level and nested behavioral contract declaration.
-- [Statements Index](../README.md) — Organizes `interface` within the top-level declaration statement hierarchy.
-- [Class Declaration](class.md) — Relies on interface contracts for polymorphic `implements` conformance and ITable generation.
-- [Objects & VTables](../../../runtime/execution/objects_and_vtables.md) — Documents runtime dispatch for interface signatures compiled from this declaration.
+- [Declarations Index](README.md): Indexes `interface` as a top-level and nested behavioral contract declaration.
+- [Statements Index](../README.md): Organizes `interface` within the top-level declaration statement hierarchy.
+- [Class Declaration](class.md): Relies on interface contracts for polymorphic `implements` conformance and ITable generation.
+- [Objects & VTables](../../../runtime/execution/objects_and_vtables.md): Documents runtime dispatch for interface signatures compiled from this declaration.

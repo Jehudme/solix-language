@@ -43,7 +43,7 @@ Modifier interactions on `void` callables follow standard callable rules in [`me
 
 Type compatibility rules in `crates/solix-common/src/types.rs` treat `void` as completely isolated from every value and reference type. `Type::Primitive(PrimitiveKind::Void).is_reference_type()` returns `false`, `is_numeric()` returns `false`, `is_widening_convertible_to()` returns `false` for any target other than `void`, and `Type::Null` is never assignable to `void`. Consequently, attempting `return 0;` inside a `void` function or `return;` inside an `int32` function raises `E0213` (`ReturnTypeMismatch`), and attempting to assign the result of a `void` function call into a variable (`int32 result = do_work();`) raises `E0203` (`TypeMismatch`).
 
-In [`Type::FunctionPointer`](../expressions/function_pointer.md) assignability (`types.rs`), return types check covariance (`source_ret.is_assignable_to(target_ret)`), which means a `void(*)(int32)` slot accepts only a `void`-returning callable with compatible parameters—non-`void` callables cannot silently discard their return type through a `void(*)(...)` function pointer because `int32` is not assignable to `void`. Furthermore, `Type::Void` cannot be thrown (`E0316` `ThrowTypeNotException`), cannot be tested with `instanceof` (`E0270` `InvalidTypeForInstanceOf`), and cannot index or construct arrays.
+In [`Type::FunctionPointer`](../expressions/function_pointer.md) assignability (`types.rs`), return types check covariance (`source_ret.is_assignable_to(target_ret)`), which means a `void(*)(int32)` slot accepts only a `void`-returning callable with compatible parameters, non-`void` callables cannot silently discard their return type through a `void(*)(...)` function pointer because `int32` is not assignable to `void`. Furthermore, `Type::Void` cannot be thrown (`E0316` `ThrowTypeNotException`), cannot be tested with `instanceof` (`E0270` `InvalidTypeForInstanceOf`), and cannot index or construct arrays.
 
 ## Ownership, Lowering, and Runtime Behavior
 
@@ -124,18 +124,18 @@ Pass 2 reports `E0254` on `invalid_field` and `reject_param`'s parameter, the pa
 ## References
 
 ### Uses / Redirects To
-- [Primitives Index](README.md) — Indexes `void` as the sole 0-byte non-instantiable primitive type.
-- [Static Type System](../types.md) — Contrasts `void` unit return semantics with value and reference types.
-- [Method Declaration](../statements/declarations/method.md) — Documents callable return types and modifier interactions.
-- [Constructor Declaration](../statements/declarations/constructor.md) — Explains why constructors forbid `void` return types (`E0134`).
-- [Return Statement](../statements/control_flow/return.md) — Specifies bare `return;` semantics and `E0213` validation.
-- [Function Pointer Expression](../expressions/function_pointer.md) — Details `void(*)(...)` callable type signatures.
-- [Binder Errors](../../compilation/diagnostics/binder_errors.md) — Catalogs `E0254` (`VoidTypeNotAllowedHere`) and `E0213` (`ReturnTypeMismatch`).
-- [Control Flow Emission](../../compilation/pipeline/emitter/control_flow.md) — Covers `OpCode::Return` emission and trailing return synthesis.
+- [Primitives Index](README.md): Indexes `void` as the sole 0-byte non-instantiable primitive type.
+- [Static Type System](../types.md): Contrasts `void` unit return semantics with value and reference types.
+- [Method Declaration](../statements/declarations/method.md): Documents callable return types and modifier interactions.
+- [Constructor Declaration](../statements/declarations/constructor.md): Explains why constructors forbid `void` return types (`E0134`).
+- [Return Statement](../statements/control_flow/return.md): Specifies bare `return;` semantics and `E0213` validation.
+- [Function Pointer Expression](../expressions/function_pointer.md): Details `void(*)(...)` callable type signatures.
+- [Binder Errors](../../compilation/diagnostics/binder_errors.md): Catalogs `E0254` (`VoidTypeNotAllowedHere`) and `E0213` (`ReturnTypeMismatch`).
+- [Control Flow Emission](../../compilation/pipeline/emitter/control_flow.md): Covers `OpCode::Return` emission and trailing return synthesis.
 
 ### Used By / Referenced From
-- [Primitives Index](README.md) — Summarizes `void` alongside all built-in primitive types.
-- [Static Type System](../types.md) — References `void` in the primitive type hierarchy.
-- [Literal Expression](../expressions/literal.md) — Notes that `void` has no literal form and cannot be instantiated.
-- [Method Declaration](../statements/declarations/method.md) — Uses `void` as the return type for side-effecting methods.
-- [Return Statement](../statements/control_flow/return.md) — Relies on `void` to validate expressionless `return;` statements.
+- [Primitives Index](README.md): Summarizes `void` alongside all built-in primitive types.
+- [Static Type System](../types.md): References `void` in the primitive type hierarchy.
+- [Literal Expression](../expressions/literal.md): Notes that `void` has no literal form and cannot be instantiated.
+- [Method Declaration](../statements/declarations/method.md): Uses `void` as the return type for side-effecting methods.
+- [Return Statement](../statements/control_flow/return.md): Relies on `void` to validate expressionless `return;` statements.

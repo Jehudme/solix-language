@@ -12,7 +12,7 @@
 
 The Code-to-Doc Sync & `GL-0011` Gate ([`scripts/ci/doc_sync_check.py`](../../../../scripts/ci/doc_sync_check.py)) enforces two complementary governance invariants on every pull request and push: code-to-documentation synchronization under the `GL-0013` Trigger Matrix ([Doc Update Protocol](../../../guidelines/documentation-update-protocol.md)), and `GL-0011` identifier hygiene prohibiting single-letter variable declarations in documentation code blocks. By comparing modified repository files against a base git reference, the gate prevents compiler, runtime, CLI, standard library, or CI workflow changes from landing without corresponding updates to their normative specifications.
 
-Because automated dependency updates—such as weekly Cargo, npm, and GitHub Actions bumps opened under the [Dependabot Update & Grouping Policy](dependabot_config.md)—modify `Cargo.toml`, `Cargo.lock`, `package.json`, or `.github/workflows/*.yml` without altering language or toolchain semantics, `doc_sync_check.py` pre-filters the diff through `is_pure_dependency_bump_diff`. Files whose diffs consist strictly of lockfile updates, dependency-table edits, or 40-character GitHub Action SHA rotations are exempted from the Trigger Matrix before any violation is evaluated, while any substantive non-dependency edit remains strictly gated.
+Because automated dependency updates, such as weekly Cargo, npm, and GitHub Actions bumps opened under the [Dependabot Update & Grouping Policy](dependabot_config.md), modify `Cargo.toml`, `Cargo.lock`, `package.json`, or `.github/workflows/*.yml` without altering language or toolchain semantics, `doc_sync_check.py` pre-filters the diff through `is_pure_dependency_bump_diff`. Files whose diffs consist strictly of lockfile updates, dependency-table edits, or 40-character GitHub Action SHA rotations are exempted from the Trigger Matrix before any violation is evaluated, while any substantive non-dependency edit remains strictly gated.
 
 > [!NOTE]
 > While `doc_sync_check.py` checks *whether* documentation was updated alongside code changes and validates `GL-0011` variable naming, symbol-level parity (CLI subcommands, `--long` flags, diagnostic codes, and `solix_vm_*` exports) is enforced separately by the [Comprehensive Documentation Verifier](doc_verification.md).
@@ -56,7 +56,7 @@ Before evaluating the Trigger Matrix, `filter_non_dependency_files` resolves the
 4. **GitHub Workflows and Actions (`.github/workflows/*.yml`, `.github/actions/*.yml`):** Every non-blank added (`+`) and removed (`-`) line in the unified diff must match `_ACTION_USES_LINE_RE` (`uses: <owner>/<repo>[/<path>]@<40-hex-sha>`) and the sorted list of removed action slugs must equal the sorted list of added action slugs, guaranteeing that only pinned SHA versions changed.
 
 > [!IMPORTANT]
-> Any edit to a workflow's `permissions:`, `on:`, `env:`, or `run:` blocks—or any unpinned tag reference—fails `_ACTION_USES_LINE_RE` matching and immediately subjects the PR to the `CI Workflows & Release Governance` Trigger Matrix rule.
+> Any edit to a workflow's `permissions:`, `on:`, `env:`, or `run:` blocks, or any unpinned tag reference, fails `_ACTION_USES_LINE_RE` matching and immediately subjects the PR to the `CI Workflows & Release Governance` Trigger Matrix rule.
 
 ## `GL-0013` Trigger Matrix and `GL-0011` Code-Block Audit
 
@@ -91,13 +91,13 @@ For `GL-0011` hygiene, `check_single_letter_variables` scans fenced code blocks 
 ## References
 
 ### Uses / Redirects To
-- [Verification Index](README.md) — Parent verification category overview indexing all CI gates.
-- [Doc Update Protocol](../../../guidelines/documentation-update-protocol.md) — Normative `GL-0013` specification defining when code changes require documentation updates.
-- [Comprehensive Documentation Verifier](doc_verification.md) — Companion gate checking symbol-level CLI, diagnostic, manifest, FFI, and `GL-0010` header parity.
-- [Dependabot Update & Grouping Policy](dependabot_config.md) — Dependency update policy whose PRs rely on `is_pure_dependency_bump_diff` exemptions.
-- [Governance & Docs Unit Tests](governance_tests.md) — Python `unittest` suite verifying `doc_sync_check.py` bump filters and trigger rules.
+- [Verification Index](README.md): Parent verification category overview indexing all CI gates.
+- [Doc Update Protocol](../../../guidelines/documentation-update-protocol.md): Normative `GL-0013` specification defining when code changes require documentation updates.
+- [Comprehensive Documentation Verifier](doc_verification.md): Companion gate checking symbol-level CLI, diagnostic, manifest, FFI, and `GL-0010` header parity.
+- [Dependabot Update & Grouping Policy](dependabot_config.md): Dependency update policy whose PRs rely on `is_pure_dependency_bump_diff` exemptions.
+- [Governance & Docs Unit Tests](governance_tests.md): Python `unittest` suite verifying `doc_sync_check.py` bump filters and trigger rules.
 
 ### Used By / Referenced From
-- [Verification Index](README.md) — Lists the code-to-doc sync gate as a core documentation governance check.
-- [CI Workflow](../workflows/ci.md) — Runs `doc_sync_check.py` on pull requests and pushes to enforce synchronization.
-- [Dependabot Auto-Merge](../workflows/dependabot_auto_merge.md) — Relies on `doc_sync_check.py` passing cleanly on pure dependency and action SHA bumps.
+- [Verification Index](README.md): Lists the code-to-doc sync gate as a core documentation governance check.
+- [CI Workflow](../workflows/ci.md): Runs `doc_sync_check.py` on pull requests and pushes to enforce synchronization.
+- [Dependabot Auto-Merge](../workflows/dependabot_auto_merge.md): Relies on `doc_sync_check.py` passing cleanly on pure dependency and action SHA bumps.

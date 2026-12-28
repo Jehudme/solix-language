@@ -19,9 +19,9 @@ Records a compile-time JIT compilation recommendation (`attr_flags` and `jit_mod
 
 ## `JitMode` Variants
 
-- `JitMode::OFF` (`0`) — recommend interpreter execution only.
-- `JitMode::TIERED` (`1`, default) — recommend tiered compilation on hotness.
-- `JitMode::EAGER` (`2`) — recommend eager JIT compilation before first call.
+- `JitMode::OFF` (`0`) - recommend interpreter execution only.
+- `JitMode::TIERED` (`1`, default) - recommend tiered compilation on hotness.
+- `JitMode::EAGER` (`2`) - recommend eager JIT compilation before first call.
 
 ---
 
@@ -31,4 +31,4 @@ Records a compile-time JIT compilation recommendation (`attr_flags` and `jit_mod
 - [Built-in Attributes Index](../builtins.md) · [Attributes Overview](../README.md)
 
 ### Used By / Referenced From
-- [Built-in Attributes Index](../builtins.md) — Indexes this built-in attribute.
+- [Built-in Attributes Index](../builtins.md): Indexes this built-in attribute.

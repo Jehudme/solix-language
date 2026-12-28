@@ -1,4 +1,4 @@
-# `solix export` — Package & Standalone Binary Export
+# `solix export` - Package & Standalone Binary Export
 
 | Field | Value |
 | :--- | :--- |
@@ -10,7 +10,7 @@
 
 ## Summary
 
-The `solix export` command produces distributable release artifacts from a Solix project directory—either a full `.slxp` package archive (`export package`) or a standalone compiled `.slxb` bytecode binary (`export binaries`)—and writes them to a predictable destination path for sharing or deployment.
+The `solix export` command produces distributable release artifacts from a Solix project directory, either a full `.slxp` package archive (`export package`) or a standalone compiled `.slxb` bytecode binary (`export binaries`), and writes them to a predictable destination path for sharing or deployment.
 
 > [!NOTE]
 > For the internal ZIP structure of `.slxp` archives, see [SLXP Container](../../compilation/bundling/slxp_container.md). For `.slxb` section encoding, see [SLXB Format](../../compilation/outputs/slxb_format.md).
@@ -70,13 +70,13 @@ Exported binary 'worker' to '/tmp/worker-debug.slxb'
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Lists all 19 Solix CLI subcommands and links to each command specification.
-- [CLI Dispatcher](../cli/dispatcher.md) — Documents global CLI argument parsing and subcommand dispatch.
-- [Package Store](../store/package_store.md) — Describes the local dependency store overridden by `--pkg-dir`.
-- [Project Builder](../../compilation/bundling/project_builder.md) — Specifies the full build pipeline invoked by `solix export package`.
-- [SLXP Container](../../compilation/bundling/slxp_container.md) — Details the `.slxp` ZIP archive format produced by `export package`.
-- [SLXB Format](../../compilation/outputs/slxb_format.md) — Details the `.slxb` binary container format emitted by `export binaries`.
+- [Commands Index](README.md): Lists all 19 Solix CLI subcommands and links to each command specification.
+- [CLI Dispatcher](../cli/dispatcher.md): Documents global CLI argument parsing and subcommand dispatch.
+- [Package Store](../store/package_store.md): Describes the local dependency store overridden by `--pkg-dir`.
+- [Project Builder](../../compilation/bundling/project_builder.md): Specifies the full build pipeline invoked by `solix export package`.
+- [SLXP Container](../../compilation/bundling/slxp_container.md): Details the `.slxp` ZIP archive format produced by `export package`.
+- [SLXB Format](../../compilation/outputs/slxb_format.md): Details the `.slxb` binary container format emitted by `export binaries`.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Indexes `solix export` as the package and standalone binary export command.
-- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Introduces `solix export` in the beginner CLI workflow guide.
+- [Commands Index](README.md): Indexes `solix export` as the package and standalone binary export command.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md): Introduces `solix export` in the beginner CLI workflow guide.

@@ -30,6 +30,7 @@
 | 16 | [16. Multithreading & Concurrency](16_multithreading.md) | `Thread`, cancellation, `Atomic`, `Mutex` & `solix.sync` | [Runtime Traps](../spec/runtime/errors/runtime_traps.md) |
 | 17 | [17. Native Extensions in Rust](17_native_rust.md) | Authoring `solix-ffi` Rust `cdylib` plugins | [Rust FFI SDK](../spec/runtime/ffi/rust_sdk.md) |
 | 18 | [18. Native Extensions in C & C++](18_native_c.md) | Authoring `solix_ffi.h` C11/C++17 plugins | [C FFI SDK](../spec/runtime/ffi/c_sdk.md) |
+| 19 | [19. Package Documentation](19_package_docs.md) | Bundling `docs/` per profile & merged `solix wiki --pkg` portals | [Package Docs Spec](../spec/toolchain/tools/package_docs.md) |
 
 ## Next & Further Reading
 - [Master Documentation Hub](../README.md)

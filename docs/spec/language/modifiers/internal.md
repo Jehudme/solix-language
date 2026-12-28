@@ -12,7 +12,7 @@
 
 The `internal` modifier specifies package-scoped access visibility across Solix translation units, allowing all source files compiled within the same package to reference a type, function, or class member freely while withholding that declaration from downstream consumers outside the package boundary. Where [`private`](private.md) locks members inside a single declaring class and [`public`](public.md) exports symbols to external callers, `internal` provides the module-encapsulation boundary needed to share internal helper classes, interfaces, enums, and utilities across multiple `.slx` source files inside one package.
 
-Unlike `private` and [`protected`](protected.md)—which are restricted exclusively to class members—`internal` is valid on both top-level declarations (`class`, `interface`, `enum`, and free functions) and class members (fields, methods, and constructors). The lexer scans `internal` as `TokenKind::KeywordInternal`, `Parser::parse_modifiers` records `Modifier::Internal`, and `validate_modifiers` rejects duplicate `internal` (`E0172`) or combinations with any other visibility modifier (`E0173`). During [Pass 3 type checking](../../compilation/pipeline/binder/type_checking.md), `internal` declarations resolve uniformly across translation units within the compiled package without triggering member-level encapsulation traps (`E0208` or `E0209`).
+Unlike `private` and [`protected`](protected.md), which are restricted exclusively to class members, `internal` is valid on both top-level declarations (`class`, `interface`, `enum`, and free functions) and class members (fields, methods, and constructors). The lexer scans `internal` as `TokenKind::KeywordInternal`, `Parser::parse_modifiers` records `Modifier::Internal`, and `validate_modifiers` rejects duplicate `internal` (`E0172`) or combinations with any other visibility modifier (`E0173`). During [Pass 3 type checking](../../compilation/pipeline/binder/type_checking.md), `internal` declarations resolve uniformly across translation units within the compiled package without triggering member-level encapsulation traps (`E0208` or `E0209`).
 
 > [!NOTE]
 > Inside `validate_library_public_api_visibility`, `internal` classes, interfaces, enums, free functions, and `internal` members of `public` classes are excluded from the `E0328` (`PrivateDependencyTypeLeak`) audit, enabling package-internal code to use types from `private` dependencies freely.
@@ -81,7 +81,7 @@ public class Main {
 }
 ```
 
-Attempting to place `internal` on disallowed targets—such as an operator overload, a destructor, a local variable, or alongside `public`—produces immediate parser diagnostics:
+Attempting to place `internal` on disallowed targets, such as an operator overload, a destructor, a local variable, or alongside `public`, produces immediate parser diagnostics:
 
 ```solix
 package demo.invalid_internal;
@@ -119,19 +119,19 @@ All four errors above are caught during syntactic validation in `parser.rs` (`E0
 ## References
 
 ### Uses / Redirects To
-- [Modifiers Index](README.md) — Parent modifiers overview comparing visibility qualifiers across declaration kinds.
-- [Modifier `public`](public.md) — Cross-package visibility modifier required for exported library APIs.
-- [Modifier `private`](private.md) — Class-only encapsulation modifier for members hidden from sibling classes in the same package.
-- [Modifier `protected`](protected.md) — Inheritance-scoped visibility modifier for subclass hooks.
-- [Binder Visibility Audit](../../compilation/pipeline/binder/visibility_audit.md) — Explains how `internal` declarations avoid `E0328` private-dependency leak errors.
-- [API Export Emitter](../../compilation/pipeline/emitter/api_export.md) — Details how `internal` declarations are withheld from release Section-7 API headers.
-- [SLXB Symbols & ExportManifest](../../compilation/outputs/slxb_symbols.md) — Documents how `Modifier::Internal` lowers to `DeclarationModifier::Private` and `is_public = false`.
-- [Parser Diagnostics](../../compilation/diagnostics/parser_errors.md) — Catalogs `E0117`, `E0130`, `E0172`, `E0173`, `E0175`, `E0185`, and `E0200`.
+- [Modifiers Index](README.md): Parent modifiers overview comparing visibility qualifiers across declaration kinds.
+- [Modifier `public`](public.md): Cross-package visibility modifier required for exported library APIs.
+- [Modifier `private`](private.md): Class-only encapsulation modifier for members hidden from sibling classes in the same package.
+- [Modifier `protected`](protected.md): Inheritance-scoped visibility modifier for subclass hooks.
+- [Binder Visibility Audit](../../compilation/pipeline/binder/visibility_audit.md): Explains how `internal` declarations avoid `E0328` private-dependency leak errors.
+- [API Export Emitter](../../compilation/pipeline/emitter/api_export.md): Details how `internal` declarations are withheld from release Section-7 API headers.
+- [SLXB Symbols & ExportManifest](../../compilation/outputs/slxb_symbols.md): Documents how `Modifier::Internal` lowers to `DeclarationModifier::Private` and `is_public = false`.
+- [Parser Diagnostics](../../compilation/diagnostics/parser_errors.md): Catalogs `E0117`, `E0130`, `E0172`, `E0173`, `E0175`, `E0185`, and `E0200`.
 
 ### Used By / Referenced From
-- [Modifiers Index](README.md) — Lists `internal` in the normative modifier matrix and navigation index.
-- [Class Declaration](../statements/declarations/class.md) — Permits `internal` on top-level and nested package-private classes.
-- [Interface Declaration](../statements/declarations/interface.md) — Permits `internal` on package-private interface contracts.
-- [Enum Declaration](../statements/declarations/enum.md) — Permits `internal` on package-private enumerations.
-- [Field Declaration](../statements/declarations/field.md) — Permits `internal` on package-accessible class fields.
-- [Method & Function Declaration](../statements/declarations/method.md) — Permits `internal` on package-private methods and free functions.
+- [Modifiers Index](README.md): Lists `internal` in the normative modifier matrix and navigation index.
+- [Class Declaration](../statements/declarations/class.md): Permits `internal` on top-level and nested package-private classes.
+- [Interface Declaration](../statements/declarations/interface.md): Permits `internal` on package-private interface contracts.
+- [Enum Declaration](../statements/declarations/enum.md): Permits `internal` on package-private enumerations.
+- [Field Declaration](../statements/declarations/field.md): Permits `internal` on package-accessible class fields.
+- [Method & Function Declaration](../statements/declarations/method.md): Permits `internal` on package-private methods and free functions.

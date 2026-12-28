@@ -117,16 +117,16 @@ Each defect above is diagnosed statically before execution: the parser records `
 ## References
 
 ### Uses / Redirects To
-- [Primitives Index](README.md) — Indexes `char` alongside all other scalar and aggregate primitives.
-- [Static Type System](../types.md) — Defines value-primitive non-nullability and `cast(...)` rules.
-- [Lexical Grammar](../lexical.md) — Specifies single-quoted `char` literal scanning and escape syntax.
-- [String Primitive](string.md) — Details string indexing (`text[index]`) returning `char` and string concatenation with `char`.
-- [Parser Errors](../../compilation/diagnostics/parser_errors.md) — Documents `E0151`, `E0152`, and `E0153` character literal diagnostics.
-- [Runtime Value Model](../../runtime/execution/value_model.md) — Explains `Value::I32` immediate representation for scalar code points.
+- [Primitives Index](README.md): Indexes `char` alongside all other scalar and aggregate primitives.
+- [Static Type System](../types.md): Defines value-primitive non-nullability and `cast(...)` rules.
+- [Lexical Grammar](../lexical.md): Specifies single-quoted `char` literal scanning and escape syntax.
+- [String Primitive](string.md): Details string indexing (`text[index]`) returning `char` and string concatenation with `char`.
+- [Parser Errors](../../compilation/diagnostics/parser_errors.md): Documents `E0151`, `E0152`, and `E0153` character literal diagnostics.
+- [Runtime Value Model](../../runtime/execution/value_model.md): Explains `Value::I32` immediate representation for scalar code points.
 
 ### Used By / Referenced From
-- [Primitives Index](README.md) — Groups `char` among the 12 unboxed stack/register primitives.
-- [Static Type System](../types.md) — References `char` as a distinct non-numeric scalar type.
-- [Literal Expression](../expressions/literal.md) — Covers `LiteralValue::Char` expression typing.
-- [Array & String Indexing](../expressions/array_access.md) — Produces `char` when indexing a `string`.
-- [String Primitive](string.md) — Uses `char` as the subscript element type of `string`.
+- [Primitives Index](README.md): Groups `char` among the 12 unboxed stack/register primitives.
+- [Static Type System](../types.md): References `char` as a distinct non-numeric scalar type.
+- [Literal Expression](../expressions/literal.md): Covers `LiteralValue::Char` expression typing.
+- [Array & String Indexing](../expressions/array_access.md): Produces `char` when indexing a `string`.
+- [String Primitive](string.md): Uses `char` as the subscript element type of `string`.

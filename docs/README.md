@@ -50,10 +50,10 @@ docs/
 ## References
 
 ### Uses / Redirects To
-- [User Guides Index](guide/README.md) — Progressive tutorials introducing installation, Hello World, Solix syntax, testing, packaging, ARC memory, and native FFI development.
-- [Architectures Index](architecture/README.md) — Indexes all domain architecture monographs covering system topology and cross-crate invariants.
-- [Specifications Index](spec/README.md) — Navigates the complete single-subject specification tree beneath `docs/spec/`.
-- [Engineering Guidelines Suite](guidelines/README.md) — Houses contributor workflow policies, `GL-0011` safety/hygiene rules, and pre-merge verification protocols.
+- [User Guides Index](guide/README.md): Progressive tutorials introducing installation, Hello World, Solix syntax, testing, packaging, ARC memory, and native FFI development.
+- [Architectures Index](architecture/README.md): Indexes all domain architecture monographs covering system topology and cross-crate invariants.
+- [Specifications Index](spec/README.md): Navigates the complete single-subject specification tree beneath `docs/spec/`.
+- [Engineering Guidelines Suite](guidelines/README.md): Houses contributor workflow policies, `GL-0011` safety/hygiene rules, and pre-merge verification protocols.
 
 ### Used By / Referenced From
-- [Repository Root README](../README.md) — Directs repository visitors and new users into the central documentation hub.
+- [Repository Root README](../README.md): Directs repository visitors and new users into the central documentation hub.

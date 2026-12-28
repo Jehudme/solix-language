@@ -10,7 +10,7 @@
 
 ## Summary
 
-The array literal expression constructs and populates a heap-allocated homogeneous [Array](../primitives/array.md) inline from a comma-separated sequence of element expressions, represented in the AST as `Expression::ArrayLiteral { span, elements }`. Rather than requiring two steps—allocating capacity with [Array Creation](array_creation.md) and assigning each slot individually—array literals express small tables, test vectors, jagged row lists, and empty array placeholders concisely while still lowering to the exact same bounds-checked, ARC-managed `BlockTag::ArrayRef` representation at runtime.
+The array literal expression constructs and populates a heap-allocated homogeneous [Array](../primitives/array.md) inline from a comma-separated sequence of element expressions, represented in the AST as `Expression::ArrayLiteral { span, elements }`. Rather than requiring two steps, allocating capacity with [Array Creation](array_creation.md) and assigning each slot individually, array literals express small tables, test vectors, jagged row lists, and empty array placeholders concisely while still lowering to the exact same bounds-checked, ARC-managed `BlockTag::ArrayRef` representation at runtime.
 
 In `parse_primary`, Solix recognizes three surface spellings for `Expression::ArrayLiteral`: empty brackets `[]`, bracketed element lists `[first_item, second_item]`, and braced element lists `{first_item, second_item}`. Because `[` also begins capture-list [Lambda Expressions](lambda.md) such as `[captured_var](param) => expr`, the parser runs `is_lambda_with_captures_lookahead()` whenever it encounters `[` so bracketed arrays never conflict syntactically with closure capture lists.
 
@@ -112,14 +112,14 @@ Each invalid form is rejected statically before bytecode emission, preventing ma
 ## References
 
 ### Uses / Redirects To
-- [Array Primitive (`ElementType[]`)](../primitives/array.md) — Defines homogeneous array typing, numeric promotion, and runtime storage layout.
-- [Array Creation Expression (`new ElementType[size]`)](array_creation.md) — Companion array allocation form for runtime-computed capacities.
-- [Lambda & Closure Expression](lambda.md) — Explains `[captures](params) => body` disambiguation against `[elements]` array literals.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Documents Pass 3 array literal inference, literal narrowing, and `E0203` checks.
-- [ARC Insertion](../../compilation/pipeline/emitter/arc_insertion.md) — Explains reference-element retention and temporary `DecRef` cleanup after `SetArray`.
-- [Virtual Heap](../../runtime/memory/virtual_heap.md) — Documents `BlockTag::ArrayRef` allocation and `R0001` (`OutOfMemory`) limits.
+- [Array Primitive (`ElementType[]`)](../primitives/array.md) - Defines homogeneous array typing, numeric promotion, and runtime storage layout.
+- [Array Creation Expression (`new ElementType[size]`)](array_creation.md) - Companion array allocation form for runtime-computed capacities.
+- [Lambda & Closure Expression](lambda.md): Explains `[captures](params) => body` disambiguation against `[elements]` array literals.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Documents Pass 3 array literal inference, literal narrowing, and `E0203` checks.
+- [ARC Insertion](../../compilation/pipeline/emitter/arc_insertion.md): Explains reference-element retention and temporary `DecRef` cleanup after `SetArray`.
+- [Virtual Heap](../../runtime/memory/virtual_heap.md): Documents `BlockTag::ArrayRef` allocation and `R0001` (`OutOfMemory`) limits.
 
 ### Used By / Referenced From
-- [Expressions Index](README.md) — Lists all expression forms in Solix.
-- [Variable Declaration](../statements/declarations/variable.md) — Supplies contextual target types that narrow literal element types and empty `[]`.
-- [Runtime ISA](../../runtime/execution/isa.md) — Specifies `OpCode::AllocArray` and `OpCode::SetArray` emitted by array literals.
+- [Expressions Index](README.md): Lists all expression forms in Solix.
+- [Variable Declaration](../statements/declarations/variable.md): Supplies contextual target types that narrow literal element types and empty `[]`.
+- [Runtime ISA](../../runtime/execution/isa.md): Specifies `OpCode::AllocArray` and `OpCode::SetArray` emitted by array literals.

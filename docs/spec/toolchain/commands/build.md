@@ -1,4 +1,4 @@
-# `solix build` — Declarative Project & Native Packaging (`.slxp`)
+# `solix build` - Declarative Project & Native Packaging (`.slxp`)
 
 | Field | Value |
 | :--- | :--- |
@@ -42,6 +42,7 @@ Positional arguments:
 | `--kind` | `<executable\|library>` | Profile default | Override compilation target kind and apply its default `embed_ast` and `strip_dead_code` rules. |
 | `--embed-ast` / `--no-embed-ast` | mutually exclusive flags | Profile / kind default | Force embedding or omitting `SLXAST01` export AST metadata in the compiled binary. |
 | `--strip-dead-code` / `--no-strip-dead-code` | mutually exclusive flags | Profile / kind default | Force enabling or disabling pre-emission AST dead-code pruning (requires a valid local or dependency entrypoint). |
+| `--docs` / `--no-docs` | mutually exclusive flags | Profile default (`false`) | Force enabling or disabling bundling package `docs/` into the built `.slxp` archive. |
 | `--disasm` | flag | `false` | Emit human-readable bytecode disassembly (`build/<profile>/<name>.slxasm`) alongside the packaged archive. |
 | `--log-level` | `<off\|error\|warn\|info\|debug\|trace>` | Profile default (`warn`) | Override compiler and runtime `tracing` log verbosity (`SOLIX_LOG` env fallback). |
 | `--log-file` | `<PATH>` | None | Mirror logs to a file in addition to console (`stderr`). |
@@ -103,14 +104,14 @@ solix build ./my_native_lib --profile release --platform linux --check-env
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Parent CLI subcommand registry indexing all 19 `solix` commands.
-- [CLI Dispatcher](../cli/dispatcher.md) — Documents top-level `clap` parsing and command routing.
-- [Project Builder](../../compilation/bundling/project_builder.md) — Specifies the full Phase 0–6 declarative build pipeline.
-- [SLXP Container](../../compilation/bundling/slxp_container.md) — Defines the `.slxp` ZIP archive layout emitted under `build/<profile>/`.
-- [Cross Compilation](../../compilation/bundling/cross_compilation.md) — Details the `--platform`, `--target`, and Docker cross-compilation matrix.
-- [Native Builders](../../compilation/bundling/native_builders.md) — Explains Cargo and CMake native subproject compilation.
-- [Package Store](../store/package_store.md) — Describes the local store destination used by `-i` / `--install`.
+- [Commands Index](README.md): Parent CLI subcommand registry indexing all 19 `solix` commands.
+- [CLI Dispatcher](../cli/dispatcher.md): Documents top-level `clap` parsing and command routing.
+- [Project Builder](../../compilation/bundling/project_builder.md): Specifies the full Phase 0–6 declarative build pipeline.
+- [SLXP Container](../../compilation/bundling/slxp_container.md): Defines the `.slxp` ZIP archive layout emitted under `build/<profile>/`.
+- [Cross Compilation](../../compilation/bundling/cross_compilation.md): Details the `--platform`, `--target`, and Docker cross-compilation matrix.
+- [Native Builders](../../compilation/bundling/native_builders.md): Explains Cargo and CMake native subproject compilation.
+- [Package Store](../store/package_store.md): Describes the local store destination used by `-i` / `--install`.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Lists `solix build` as the declarative project and native packaging command.
-- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Demonstrates building and installing projects with `solix build`.
+- [Commands Index](README.md): Lists `solix build` as the declarative project and native packaging command.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md): Demonstrates building and installing projects with `solix build`.

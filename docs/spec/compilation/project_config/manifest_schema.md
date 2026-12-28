@@ -39,7 +39,7 @@ The `supported_platforms:` root key stores a list of verified platform identifie
 
 ## Profile-Scoped Hooks, Dependencies, and Natives
 
-Each entry under `profiles.<name>` deserializes into `ProfileConfig` (`#[serde(deny_unknown_fields)]`). Alongside compilation flags (`entrypoint`, `kind`, `embed_ast`, `strip_dead_code`, `optimization_level` aliased as `opt_level`, `inline_threshold`, `debug_symbols`, `static`, `emit_disassembly`, `jit_mode`, `verify_checksum`, `flags`, `log_level`, `log_output` aliased as `log_file`, `log_format`, `deny_warnings`, `sources`, and `platforms`), a profile declares lifecycle hooks, Solix package dependencies, and native subprojects.
+Each entry under `profiles.<name>` deserializes into `ProfileConfig` (`#[serde(deny_unknown_fields)]`). Alongside compilation flags (`entrypoint`, `kind`, `embed_ast`, `strip_dead_code`, `docs`, `optimization_level` aliased as `opt_level`, `inline_threshold`, `debug_symbols`, `static`, `emit_disassembly`, `jit_mode`, `verify_checksum`, `flags`, `log_level`, `log_output` aliased as `log_file`, `log_format`, `deny_warnings`, `sources`, and `platforms`), a profile declares lifecycle hooks, Solix package dependencies, and native subprojects. `profiles.<name>.docs` defaults to `false` across all baseline profiles (project templates emitted by `solix new` / `solix init` enable `docs: true` on `release` and `docs: false` on `debug` and `test`).
 
 Compilation flags listed in `profiles.<name>.flags:` (`Vec<String>`) activate [`@Conditional`](../../language/attributes/builtins.md) declarations and can be extended via repeatable `-D` / `--flag <NAME>` CLI options; Solix also automatically injects `__<PROFILE>_PROFILE` (for example `__DEBUG_PROFILE` or `__RELEASE_PROFILE`). Setting `log_format` to `text` or `json` writes the structured compilation log alongside console output when `log_output` / `log_file` is configured.
 
@@ -87,15 +87,15 @@ native_library_checksums: {}
 ## References
 
 ### Uses / Redirects To
-- [Project Config Index](README.md) — Parent category overview organizing manifest schema, profiles, target kinds, presets, visibility, and manifest diagnostics.
-- [Self-Contained Build Profiles](profiles.md) — Details how `ProfileConfig` entries resolve into independent `ResolvedProfile` instances without inheritance.
-- [Manifest Validation Errors (`E0401`–`E0406`)](manifest_errors.md) — Documents every diagnostic emitted by `ProjectManifest` parsing and root-field validation.
-- [Compilation Options](../inputs/compilation_options.md) — Specifies the programmatic compiler input struct populated from a resolved manifest profile.
-- [Project Builder](../bundling/project_builder.md) — Documents how `solix build` executes `pre_compile:`, `natives:`, Solix compilation, and `post_compile:` hooks.
+- [Project Config Index](README.md): Parent category overview organizing manifest schema, profiles, target kinds, presets, visibility, and manifest diagnostics.
+- [Self-Contained Build Profiles](profiles.md): Details how `ProfileConfig` entries resolve into independent `ResolvedProfile` instances without inheritance.
+- [Manifest Validation Errors (`E0401`–`E0406`)](manifest_errors.md): Documents every diagnostic emitted by `ProjectManifest` parsing and root-field validation.
+- [Compilation Options](../inputs/compilation_options.md): Specifies the programmatic compiler input struct populated from a resolved manifest profile.
+- [Project Builder](../bundling/project_builder.md): Documents how `solix build` executes `pre_compile:`, `natives:`, Solix compilation, and `post_compile:` hooks.
 
 ### Used By / Referenced From
-- [Project Config Index](README.md) — Parent configuration category indexing this schema specification.
-- [Toolchain Add Command](../../toolchain/commands/add.md) — Modifies `profiles.<name>.dependencies` in `manifest.yaml` when adding packages.
-- [Toolchain Check Command](../../toolchain/commands/check.md) — Parses and validates `manifest.yaml` profiles prior to semantic checking.
-- [Toolchain Compile Command](../../toolchain/commands/compile.md) — Resolves `profiles.<name>` settings from `manifest.yaml` for standalone compilation.
-- [Toolchain Build Command](../../toolchain/commands/build.md) — Reads `configuration:`, `profiles:`, `natives:`, and `native_library_checksums:` to assemble `.slxp` packages.
+- [Project Config Index](README.md): Parent configuration category indexing this schema specification.
+- [Toolchain Add Command](../../toolchain/commands/add.md): Modifies `profiles.<name>.dependencies` in `manifest.yaml` when adding packages.
+- [Toolchain Check Command](../../toolchain/commands/check.md): Parses and validates `manifest.yaml` profiles prior to semantic checking.
+- [Toolchain Compile Command](../../toolchain/commands/compile.md): Resolves `profiles.<name>` settings from `manifest.yaml` for standalone compilation.
+- [Toolchain Build Command](../../toolchain/commands/build.md): Reads `configuration:`, `profiles:`, `natives:`, and `native_library_checksums:` to assemble `.slxp` packages.

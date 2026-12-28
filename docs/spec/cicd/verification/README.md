@@ -12,10 +12,10 @@
 
 The CI verification and governance subsystem enforces Solix's automated quality, security, and documentation-parity invariants across every pull request, push to `dev`, and scheduled dependency update. Rather than embedding complex diff-analysis, parity-checking, and test-recovery logic inside inline YAML shell blocks, the [CI Workflow](../workflows/ci.md) delegates each gate to standalone, unit-tested Python scripts under [`scripts/ci/`](../../../../scripts/ci/) and [`scripts/tests/`](../../../../scripts/tests/), paired with declarative dependency scheduling in [`.github/dependabot.yml`](../../../../.github/dependabot.yml). This separation keeps workflow definitions concise, allows contributors to run the exact same verification gates locally before pushing, and enables deterministic regression testing via the [Governance & Docs Unit Tests](governance_tests.md).
 
-Execution across a pull request follows a staged gating pipeline designed to balance thoroughness with fast feedback. At the outset, the [Changed Subsystem Detector](subsystem_detection.md) inspects the git diff against `origin/dev` to emit boolean flags (`docs_only`, `benchmarks_needed`, `has_crates`, `has_libraries`, `has_vscode`) so documentation-only changes bypass heavy Rust compilation and benchmark runs cleanly. Concurrently, the [Non-Blocking CODEOWNERS Risk Auditor](pr_risk_audit.md) classifies modified paths into governance risk tiers and applies the `sensitive` label without blocking valid contributions, while documentation gates—comprising the [Code-to-Doc Sync & `GL-0011` Gate](doc_sync_gate.md), [Comprehensive Documentation Verifier](doc_verification.md), and [Relative Link Integrity Auditor](doc_link_audit.md)—validate that code changes stay synchronized with specifications and that every cross-reference resolves on disk.
+Execution across a pull request follows a staged gating pipeline designed to balance thoroughness with fast feedback. At the outset, the [Changed Subsystem Detector](subsystem_detection.md) inspects the git diff against `origin/dev` to emit boolean flags (`docs_only`, `benchmarks_needed`, `has_crates`, `has_libraries`, `has_vscode`) so documentation-only changes bypass heavy Rust compilation and benchmark runs cleanly. Concurrently, the [Non-Blocking CODEOWNERS Risk Auditor](pr_risk_audit.md) classifies modified paths into governance risk tiers and applies the `sensitive` label without blocking valid contributions, while documentation gates, comprising the [Code-to-Doc Sync & `GL-0011` Gate](doc_sync_gate.md), [Comprehensive Documentation Verifier](doc_verification.md), and [Relative Link Integrity Auditor](doc_link_audit.md), validate that code changes stay synchronized with specifications and that every cross-reference resolves on disk.
 
 > [!NOTE]
-> For the overarching workflow orchestration that invokes these gates—including job concurrency, `strict_required_status_checks_policy` handling, and artifact retention—consult the [CI Workflow](../workflows/ci.md) and the [CICD Architecture](../../../architecture/cicd.md).
+> For the overarching workflow orchestration that invokes these gates, including job concurrency, `strict_required_status_checks_policy` handling, and artifact retention, consult the [CI Workflow](../workflows/ci.md) and the [CICD Architecture](../../../architecture/cicd.md).
 
 When code subsystems are dirty, downstream execution gates verify runtime and toolchain correctness before merge. Native interop is exercised end-to-end by the [Native FFI End-to-End Test Runner](ffi_runner.md), project scaffolding and CLI workflows are driven by the [CLI Lifecycle Test Matrix](cli_lifecycle_runner.md), and crate-level test coverage is aggregated into sticky PR reports by the [Code Coverage Floor & Summary](coverage_gate.md). Automated dependency maintenance operates under the [Dependabot Update & Grouping Policy](dependabot_config.md), whose pull requests are explicitly accommodated by dependency-bump exemptions in the doc-sync gate and processed by the [Dependabot Auto-Merge](../workflows/dependabot_auto_merge.md) workflow.
 
@@ -48,22 +48,22 @@ Single-crate unit and diagnostic suites live directly inside their owning crates
 ## References
 
 ### Uses / Redirects To
-- [Changed Subsystem Detector](subsystem_detection.md) — Specifies diff-based subsystem classification (`docs_only`, `benchmarks_needed`, and dirty flags) used by CI job conditionals.
-- [Non-Blocking CODEOWNERS Risk Auditor](pr_risk_audit.md) — Specifies non-blocking sensitive-path risk tiering, label management, and advisory reporting.
-- [Code-to-Doc Sync & `GL-0011` Gate](doc_sync_gate.md) — Specifies `GL-0013` Trigger Matrix enforcement, pure dependency bump exemptions, and `GL-0011` code-block hygiene.
-- [Comprehensive Documentation Verifier](doc_verification.md) — Specifies codebase-to-documentation parity checks for CLI commands, flags, manifests, diagnostics, and FFI symbols.
-- [Relative Link Integrity Auditor](doc_link_audit.md) — Specifies standalone Markdown link resolution checks across `docs/`.
-- [Code Coverage Floor & Summary](coverage_gate.md) — Specifies `cargo-llvm-cov` metric rendering and coverage floor enforcement.
-- [Native FFI End-to-End Test Runner](ffi_runner.md) — Specifies C, C++, and Rust FFI compilation and execution checks.
-- [CLI Lifecycle Test Matrix](cli_lifecycle_runner.md) — Specifies end-to-end CLI project lifecycle and scaffolding tests.
-- [Governance & Docs Unit Tests](governance_tests.md) — Specifies Python `unittest` coverage for CI governance and documentation scripts.
-- [Dependabot Update & Grouping Policy](dependabot_config.md) — Specifies weekly dependency update ecosystems, cooldowns, grouping rules, and labels.
-- [Doc Update Protocol](../../../guidelines/documentation-update-protocol.md) — Defines the normative `GL-0013` synchronization policy enforced by `doc_sync_check.py`.
-- [Authoring Docs](../../../guidelines/authoring-docs.md) — Defines the `GL-0010` header, prose, and reference standards verified by `verify_docs.py`.
-- [Authoring Specs](../../../guidelines/authoring-specs.md) — Defines the `GL-0005` per-architecture specification ruleset.
+- [Changed Subsystem Detector](subsystem_detection.md): Specifies diff-based subsystem classification (`docs_only`, `benchmarks_needed`, and dirty flags) used by CI job conditionals.
+- [Non-Blocking CODEOWNERS Risk Auditor](pr_risk_audit.md): Specifies non-blocking sensitive-path risk tiering, label management, and advisory reporting.
+- [Code-to-Doc Sync & `GL-0011` Gate](doc_sync_gate.md): Specifies `GL-0013` Trigger Matrix enforcement, pure dependency bump exemptions, and `GL-0011` code-block hygiene.
+- [Comprehensive Documentation Verifier](doc_verification.md): Specifies codebase-to-documentation parity checks for CLI commands, flags, manifests, diagnostics, and FFI symbols.
+- [Relative Link Integrity Auditor](doc_link_audit.md): Specifies standalone Markdown link resolution checks across `docs/`.
+- [Code Coverage Floor & Summary](coverage_gate.md): Specifies `cargo-llvm-cov` metric rendering and coverage floor enforcement.
+- [Native FFI End-to-End Test Runner](ffi_runner.md): Specifies C, C++, and Rust FFI compilation and execution checks.
+- [CLI Lifecycle Test Matrix](cli_lifecycle_runner.md): Specifies end-to-end CLI project lifecycle and scaffolding tests.
+- [Governance & Docs Unit Tests](governance_tests.md): Specifies Python `unittest` coverage for CI governance and documentation scripts.
+- [Dependabot Update & Grouping Policy](dependabot_config.md): Specifies weekly dependency update ecosystems, cooldowns, grouping rules, and labels.
+- [Doc Update Protocol](../../../guidelines/documentation-update-protocol.md): Defines the normative `GL-0013` synchronization policy enforced by `doc_sync_check.py`.
+- [Authoring Docs](../../../guidelines/authoring-docs.md): Defines the `GL-0010` header, prose, and reference standards verified by `verify_docs.py`.
+- [Authoring Specs](../../../guidelines/authoring-specs.md): Defines the `GL-0005` per-architecture specification ruleset.
 
 ### Used By / Referenced From
-- [CICD Index](../README.md) — Parent CICD specification directory aggregating workflows, verification, benchmarks, and publishing.
-- [CICD Architecture](../../../architecture/cicd.md) — Top-level architecture monograph routing to verification gates and governance scripts.
-- [CI Workflow](../workflows/ci.md) — Primary pull-request and push workflow invoking all automated verification gates.
-- [Dependabot Auto-Merge](../workflows/dependabot_auto_merge.md) — Automated merge workflow waiting on green CI verification gates for Dependabot PRs.
+- [CICD Index](../README.md): Parent CICD specification directory aggregating workflows, verification, benchmarks, and publishing.
+- [CICD Architecture](../../../architecture/cicd.md): Top-level architecture monograph routing to verification gates and governance scripts.
+- [CI Workflow](../workflows/ci.md): Primary pull-request and push workflow invoking all automated verification gates.
+- [Dependabot Auto-Merge](../workflows/dependabot_auto_merge.md): Automated merge workflow waiting on green CI verification gates for Dependabot PRs.

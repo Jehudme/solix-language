@@ -13,7 +13,7 @@
 The `uint64` primitive is Solix's widest unsigned integer scalar, occupying `8` bytes across `0 ..= 18_446_744_073_709_551_615` (`0 ..= 2^64 - 1`) with contextual C-family alias `ulong`. Used for 64-bit bitflags, opaque FFI handles, cryptographic state words, and monotonic counters, `uint64` is the default inferred type for standalone unsigned literals exceeding `4_294_967_295` and is a terminal unsigned widening target with zero ARC overhead. Shared integer literal EBNF, lexical diagnostics (`E0014`–`E0017`, `E0150`), and universal scalar modifier/ARC rules reside in the [Primitives Index](README.md#shared-integer-literal-grammar--universal-scalar-rules).
 
 > [!IMPORTANT]
-> `uint64` has **no** implicit widening targets—not even [`int64`](int64.md) or [`float64`](float64.md)—because `uint64` exceeds both `2^63 - 1` and IEEE-754 `float64`'s `53`-bit significand precision. All conversions out of `uint64` require explicit [`cast(expr, TargetType)`](../expressions/cast.md).
+> `uint64` has **no** implicit widening targets, not even [`int64`](int64.md) or [`float64`](float64.md), because `uint64` exceeds both `2^63 - 1` and IEEE-754 `float64`'s `53`-bit significand precision. All conversions out of `uint64` require explicit [`cast(expr, TargetType)`](../expressions/cast.md).
 
 ## Type Syntax & Bounds
 
@@ -84,8 +84,8 @@ public class BadHandle {
 ## References
 
 ### Uses / Redirects To
-- [Primitives Index](README.md) — Shared integer literal grammar, lexical error codes, and universal scalar modifier/ARC rules.
-- [Static Type System](../types.md) — Terminal unsigned widening rules and IEEE-754 rationale.
-- [Cast Expression](../expressions/cast.md) — Explicit `cast(expr, TargetType)` conversions from `uint64`.
-- [Runtime Value Model](../../runtime/execution/value_model.md) — 64-bit register value storage.
-- [Runtime Traps](../../runtime/errors/runtime_traps.md) — `R0003` (`DivideByZero`) and `R0026` (`InvalidOperand`).
+- [Primitives Index](README.md): Shared integer literal grammar, lexical error codes, and universal scalar modifier/ARC rules.
+- [Static Type System](../types.md): Terminal unsigned widening rules and IEEE-754 rationale.
+- [Cast Expression](../expressions/cast.md): Explicit `cast(expr, TargetType)` conversions from `uint64`.
+- [Runtime Value Model](../../runtime/execution/value_model.md): 64-bit register value storage.
+- [Runtime Traps](../../runtime/errors/runtime_traps.md): `R0003` (`DivideByZero`) and `R0026` (`InvalidOperand`).

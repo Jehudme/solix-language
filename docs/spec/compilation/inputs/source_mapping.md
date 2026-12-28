@@ -12,7 +12,7 @@
 
 `CompilationContext` maintains the authoritative mapping between numeric `u16` `source_id` indices, source file names or paths, raw UTF-8 source text, and per-file compilation artifacts. Because Rust's `HashMap` uses randomized hashing, iterating `CompilationOptions::codes` directly would assign unstable file indices across runs; `CompilationContext` therefore normalizes key order at construction time so every build assigns identical `source_id` values.
 
-Mechanically, `CompilationContext::new` collects all keys from `options.codes`, sorts them lexicographically, and pushes each file into six parallel vectors indexed by `source_id`: `source_names`, `sources`, `tokens`, `ast`, `dependencies`, and `dependents`. Additional sources—such as synthesized external dependency API stubs—can be registered dynamically via `CompilationContext::add_source`, which enforces the `u16` capacity ceiling and emits `E0018` (`SourceLimitExceeded`) if more than 65,536 sources would be registered.
+Mechanically, `CompilationContext::new` collects all keys from `options.codes`, sorts them lexicographically, and pushes each file into six parallel vectors indexed by `source_id`: `source_names`, `sources`, `tokens`, `ast`, `dependencies`, and `dependents`. Additional sources, such as synthesized external dependency API stubs, can be registered dynamically via `CompilationContext::add_source`, which enforces the `u16` capacity ceiling and emits `E0018` (`SourceLimitExceeded`) if more than 65,536 sources would be registered.
 
 > [!IMPORTANT]
 > Every [Source Span](spans_and_tokens.md) stores `id: u16`, limiting a single compilation unit to at most 65,536 registered sources (`0..=65535`). Exceeding this ceiling triggers `LexingError::source_limit_exceeded()` (`E0018`) inside `CompilationContext::add_source`.
@@ -44,13 +44,13 @@ Because deserialized external `ProgramAst` payloads retain `source_id = 0` from 
 ## References
 
 ### Uses / Redirects To
-- [Inputs Index](README.md) — Parent category overview indexing all compiler input and context contracts.
-- [Compilation Options (`CompilationOptions`)](compilation_options.md) — Supplies the initial `codes` map and `implicit_link_dependency_binaries` flag consumed by `CompilationContext::new`.
-- [Source Spans & Lexical Token Streams](spans_and_tokens.md) — Defines `Span { id, start, end }` whose `id` field indexes into `CompilationContext::source_names` and `sources`.
-- [Pipeline Index](../pipeline/README.md) — Documents the lexing, parsing, and dependency phases that populate `tokens`, `ast`, and `dependencies`.
-- [Language Architecture](../../../architecture/language.md) — Defines surface language `package` and `import` semantics that establish dependency edges.
+- [Inputs Index](README.md): Parent category overview indexing all compiler input and context contracts.
+- [Compilation Options (`CompilationOptions`)](compilation_options.md): Supplies the initial `codes` map and `implicit_link_dependency_binaries` flag consumed by `CompilationContext::new`.
+- [Source Spans & Lexical Token Streams](spans_and_tokens.md): Defines `Span { id, start, end }` whose `id` field indexes into `CompilationContext::source_names` and `sources`.
+- [Pipeline Index](../pipeline/README.md): Documents the lexing, parsing, and dependency phases that populate `tokens`, `ast`, and `dependencies`.
+- [Language Architecture](../../../architecture/language.md): Defines surface language `package` and `import` semantics that establish dependency edges.
 
 ### Used By / Referenced From
-- [Inputs Index](README.md) — Indexes this specification as the normative reference for `source_id` allocation and span remapping.
-- [Toolchain Check Command](../../toolchain/commands/check.md) — Populates `CompilationContext` from project source files for semantic diagnostics.
-- [Toolchain Compile Command](../../toolchain/commands/compile.md) — Populates `CompilationContext` and external dependency sources for bytecode emission.
+- [Inputs Index](README.md): Indexes this specification as the normative reference for `source_id` allocation and span remapping.
+- [Toolchain Check Command](../../toolchain/commands/check.md): Populates `CompilationContext` from project source files for semantic diagnostics.
+- [Toolchain Compile Command](../../toolchain/commands/compile.md): Populates `CompilationContext` and external dependency sources for bytecode emission.

@@ -1,4 +1,4 @@
-# `solix run` — Virtual Machine & JIT Execution
+# `solix run` - Virtual Machine & JIT Execution
 
 | Field | Value |
 | :--- | :--- |
@@ -116,15 +116,15 @@ solix run build/release/sim.slxb --heap-size 128MB --max-stack 4096 --jit eager 
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Lists all 19 Solix CLI subcommands and links to each command specification.
-- [CLI Dispatcher](../cli/dispatcher.md) — Documents global CLI parsing, subcommand routing, and `--version` handling.
-- [Telemetry](../cli/telemetry.md) — Defines the `RunMetricsReport` JSON and text schemas emitted by `--metrics`.
-- [Package Store](../store/package_store.md) — Specifies the local `~/.solix/packages/` layout used to resolve package specifiers.
-- [Runtime Options](../../runtime/embedding/runtime_options.md) — Details how VM heap limits, JIT modes, native libraries, and cycle collector parameters are represented.
-- [Virtual Machine](../../runtime/embedding/virtual_machine.md) — Specifies VM initialization, `@init` ordering, bytecode execution, and leak verification.
-- [Cycle Config Error](../../runtime/errors/cycle_config.md) — Documents the `[E0341]` error raised when `--cycle-threshold` is zero.
-- [Runtime Traps](../../runtime/errors/runtime_traps.md) — Documents runtime trap codes such as `[R0008]` when no valid entrypoint exists.
+- [Commands Index](README.md): Lists all 19 Solix CLI subcommands and links to each command specification.
+- [CLI Dispatcher](../cli/dispatcher.md): Documents global CLI parsing, subcommand routing, and `--version` handling.
+- [Telemetry](../cli/telemetry.md): Defines the `RunMetricsReport` JSON and text schemas emitted by `--metrics`.
+- [Package Store](../store/package_store.md): Specifies the local `~/.solix/packages/` layout used to resolve package specifiers.
+- [Runtime Options](../../runtime/embedding/runtime_options.md): Details how VM heap limits, JIT modes, native libraries, and cycle collector parameters are represented.
+- [Virtual Machine](../../runtime/embedding/virtual_machine.md): Specifies VM initialization, `@init` ordering, bytecode execution, and leak verification.
+- [Cycle Config Error](../../runtime/errors/cycle_config.md): Documents the `[E0341]` error raised when `--cycle-threshold` is zero.
+- [Runtime Traps](../../runtime/errors/runtime_traps.md): Documents runtime trap codes such as `[R0008]` when no valid entrypoint exists.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Indexes `solix run` as the primary VM and JIT execution command.
-- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Introduces `solix run` in the user-facing CLI walkthrough.
+- [Commands Index](README.md): Indexes `solix run` as the primary VM and JIT execution command.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md): Introduces `solix run` in the user-facing CLI walkthrough.

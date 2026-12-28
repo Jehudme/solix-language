@@ -52,10 +52,10 @@ profiles:
 ```
 
 Version constraints require 3-component versions (`major.medium.minor`, optional leading `v`):
-- Bare `"4.0.2"` or `"^4.0.2"` — **caret** range (compatible updates)
-- `"~4.0.2"` — **tilde** range (patch updates)
-- `"=4.0.2"` — **exact** pin
-- `"*"` — any version
+- Bare `"4.0.2"` or `"^4.0.2"` - **caret** range (compatible updates)
+- `"~4.0.2"` - **tilde** range (patch updates)
+- `"=4.0.2"` - **exact** pin
+- `"*"` - any version
 
 Comparator/comma ranges such as `">=1.0, <2.0"` and 2-component versions like `"^4.0"` are not supported.
 

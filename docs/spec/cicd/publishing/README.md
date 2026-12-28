@@ -31,15 +31,15 @@ Across the integration and release lifecycle, these tools coordinate two distinc
 ## References
 
 ### Uses / Redirects To
-- [Release Train Automator (`prepare_release_train.py`)](release_train.md) — Specifies `origin/master..HEAD` SemVer calculation, lockstep workspace/FFI/VS Code synchronization, and release-train PR generation.
-- [Dev Pre-Release Notes Assembler (`assemble_dev_release_notes.py`)](dev_release_notes.md) — Specifies rolling `dev` Pre-Release Markdown composition from CI telemetry artifacts.
-- [Offline HTML Documentation Builder (`build_docs_site.py`)](docs_site_builder.md) — Specifies static HTML generation, relative link rewriting, and `file://` search indexing for `solix wiki`.
-- [GitHub Wiki One-Way Mirror (`sync_github_wiki.py`)](wiki_sync.md) — Specifies filename flattening, `_Sidebar.md` construction, and version-banner injection for GitHub Wiki staging.
-- [Bundling Index](../../compilation/bundling/README.md) — Defines the underlying `.slxp` and `.slxarc` archive formats produced by the compiler.
-- [Wiki Generator Tool](../../toolchain/tools/wiki_generator.md) — Specifies how the `solix wiki` CLI command extracts and launches the HTML bundle built by `build_docs_site.py`.
+- [Release Train Automator (`prepare_release_train.py`)](release_train.md): Specifies `origin/master..HEAD` SemVer calculation, lockstep workspace/FFI/VS Code synchronization, and release-train PR generation.
+- [Dev Pre-Release Notes Assembler (`assemble_dev_release_notes.py`)](dev_release_notes.md): Specifies rolling `dev` Pre-Release Markdown composition from CI telemetry artifacts.
+- [Offline HTML Documentation Builder (`build_docs_site.py`)](docs_site_builder.md): Specifies static HTML generation, relative link rewriting, and `file://` search indexing for `solix wiki`.
+- [GitHub Wiki One-Way Mirror (`sync_github_wiki.py`)](wiki_sync.md): Specifies filename flattening, `_Sidebar.md` construction, and version-banner injection for GitHub Wiki staging.
+- [Bundling Index](../../compilation/bundling/README.md): Defines the underlying `.slxp` and `.slxarc` archive formats produced by the compiler.
+- [Wiki Generator Tool](../../toolchain/tools/wiki_generator.md): Specifies how the `solix wiki` CLI command extracts and launches the HTML bundle built by `build_docs_site.py`.
 
 ### Used By / Referenced From
-- [CICD Architecture](../../../architecture/cicd.md) — Integrates all publishing scripts into the end-to-end Solix CI/CD pipeline architecture.
-- [CICD Index](../README.md) — Indexes this publishing category alongside workflows, verification gates, and benchmark harnesses.
-- [Dev Release Workflow](../workflows/dev_release.md) — Invokes `build_default_libraries.py` and `assemble_dev_release_notes.py` on verified `dev` trunk builds.
-- [Production Release Workflow](../workflows/production_release.md) — Invokes `prepare_release_train.py`, `build_default_libraries.py`, `build_docs_site.py`, and `sync_github_wiki.py` for `master` releases.
+- [CICD Architecture](../../../architecture/cicd.md): Integrates all publishing scripts into the end-to-end Solix CI/CD pipeline architecture.
+- [CICD Index](../README.md): Indexes this publishing category alongside workflows, verification gates, and benchmark harnesses.
+- [Dev Release Workflow](../workflows/dev_release.md): Invokes `build_default_libraries.py` and `assemble_dev_release_notes.py` on verified `dev` trunk builds.
+- [Production Release Workflow](../workflows/production_release.md): Invokes `prepare_release_train.py`, `build_default_libraries.py`, `build_docs_site.py`, and `sync_github_wiki.py` for `master` releases.

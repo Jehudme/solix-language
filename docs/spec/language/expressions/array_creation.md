@@ -12,7 +12,7 @@
 
 The array creation expression `new ElementType[size]` dynamically allocates a fixed-length, zero-initialized homogeneous [Array](../primitives/array.md) on the [Virtual Heap](../../runtime/memory/virtual_heap.md), represented in the AST as `Expression::ArrayCreation { span, element_type, size }`. Unlike [Array Literals](array_literal.md), which materialize small compile-time sequences of element expressions, `new ElementType[size]` computes capacity dynamically at runtime, making it the primary mechanism for sizing buffers, pre-allocating jagged multi-dimensional grids (`new int32[][row_count]`), and instantiating generic element buffers inside specialized classes or methods.
 
-Parsing inside `parse_primary` disambiguates `new ElementType[size]` from [Object Instantiation](instantiation.md) (`new ClassName(args)`) based on the delimiter following the parsed type annotation. After `parse_type_annotation()` reads `ElementType`—including qualified paths (`pkg::Widget`), generic specializations (`Box<int32>`), function pointers (`int32(*)(int32)`), or nested array types (`int32[]`)—an immediate `[` parses the mandatory length expression, whereas omitting `[size]` on an array type triggers `E0108` (`ArrayAllocationRequiresSize`).
+Parsing inside `parse_primary` disambiguates `new ElementType[size]` from [Object Instantiation](instantiation.md) (`new ClassName(args)`) based on the delimiter following the parsed type annotation. After `parse_type_annotation()` reads `ElementType`, including qualified paths (`pkg::Widget`), generic specializations (`Box<int32>`), function pointers (`int32(*)(int32)`), or nested array types (`int32[]`), an immediate `[` parses the mandatory length expression, whereas omitting `[size]` on an array type triggers `E0108` (`ArrayAllocationRequiresSize`).
 
 > [!IMPORTANT]
 > Dynamic array creation **always** allocates a single contiguous array of length `size` zero-initialized to canonical defaults (`0`, `0.0`, `false`, `'\0'`, or `null` for reference elements); multi-dimensional syntax such as `new int32[][rows]` allocates an outer array of `null` `int32[]` references whose inner rows must be allocated separately.
@@ -123,14 +123,14 @@ Parse-time errors (`E0108`) and Pass 3 binder errors (`E0250`, `E0299`, `E0287`)
 ## References
 
 ### Uses / Redirects To
-- [Array Primitive (`ElementType[]`)](../primitives/array.md) — Specifies array type representation, element packing, and covariance rules.
-- [Array Literal Expression (`[first_item, second_item]`)](array_literal.md) — Alternative inline array construction syntax with inferred element types.
-- [Object Instantiation (`new ClassName(args)`)](instantiation.md) — Companion `new` expression form for class constructors.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Details `E0250` and `E0299` size validation in Pass 3.
-- [Virtual Heap](../../runtime/memory/virtual_heap.md) — Documents heap allocation mechanics and `R0001` (`OutOfMemory`) limits.
-- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md) — Specifies `R0001` (`OutOfMemory`) and `R0004` (`IndexOutOfBounds`).
+- [Array Primitive (`ElementType[]`)](../primitives/array.md) - Specifies array type representation, element packing, and covariance rules.
+- [Array Literal Expression (`[first_item, second_item]`)](array_literal.md) - Alternative inline array construction syntax with inferred element types.
+- [Object Instantiation (`new ClassName(args)`)](instantiation.md): Companion `new` expression form for class constructors.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Details `E0250` and `E0299` size validation in Pass 3.
+- [Virtual Heap](../../runtime/memory/virtual_heap.md): Documents heap allocation mechanics and `R0001` (`OutOfMemory`) limits.
+- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md): Specifies `R0001` (`OutOfMemory`) and `R0004` (`IndexOutOfBounds`).
 
 ### Used By / Referenced From
-- [Expressions Index](README.md) — Parent catalog of Solix expression constructs.
-- [Array, Tuple & String Indexing (`collection[index]`)](array_access.md) — Reads and mutates slots allocated by `new ElementType[size]`.
-- [Runtime ISA](../../runtime/execution/isa.md) — Specifies the `OpCode::AllocArray` instruction encoding emitted for array creation.
+- [Expressions Index](README.md): Parent catalog of Solix expression constructs.
+- [Array, Tuple & String Indexing (`collection[index]`)](array_access.md) - Reads and mutates slots allocated by `new ElementType[size]`.
+- [Runtime ISA](../../runtime/execution/isa.md): Specifies the `OpCode::AllocArray` instruction encoding emitted for array creation.

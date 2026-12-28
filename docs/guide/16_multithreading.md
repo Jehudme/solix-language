@@ -33,8 +33,8 @@ public class Main {
 When a joinable, owning `Thread` leaves scope without `detach()`, `~Thread()` requests a cooperative stop and joins the worker automatically.
 
 Stopping a thread follows a two-stage escalation:
-1. **Stage 1 — `ThreadInterruptedException` (Catchable):** Triggered by `thread.stop()`, `thread.request_stop()`, `Thread::stop_all()`, or the first `SIGINT`/`SIGTERM`. Delivered at safepoint polls and parked calls (`Thread::sleep`, `Thread::sleep_until`, `Thread::join`).
-2. **Stage 2 — `ThreadAbortError` (Uncatchable):** Escalates if Stage 1 does not exit within either the safepoint opcode budget (`thread.set_stop_budget(ticks)` / `--thread-stop-budget`) or wall-clock timeout (`thread.set_stop_timeout(ms)` / `--thread-stop-timeout-ms`), or on a second signal / `thread.force_abort()`. Catching `ThreadAbortError` fails compilation with [`E0329`](../spec/compilation/diagnostics/binder_errors.md#e0329--uncatchableexceptiontype).
+1. **Stage 1 - `ThreadInterruptedException` (Catchable):** Triggered by `thread.stop()`, `thread.request_stop()`, `Thread::stop_all()`, or the first `SIGINT`/`SIGTERM`. Delivered at safepoint polls and parked calls (`Thread::sleep`, `Thread::sleep_until`, `Thread::join`).
+2. **Stage 2 - `ThreadAbortError` (Uncatchable):** Escalates if Stage 1 does not exit within either the safepoint opcode budget (`thread.set_stop_budget(ticks)` / `--thread-stop-budget`) or wall-clock timeout (`thread.set_stop_timeout(ms)` / `--thread-stop-timeout-ms`), or on a second signal / `thread.force_abort()`. Catching `ThreadAbortError` fails compilation with [`E0329`](../spec/compilation/diagnostics/binder_errors.md#e0329--uncatchableexceptiontype).
 
 ```solix
 package guide.cancellation;

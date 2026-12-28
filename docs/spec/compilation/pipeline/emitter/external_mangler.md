@@ -21,7 +21,7 @@ When a Solix module calls functions, instantiates classes, catches exceptions, o
 
 `ExternalSymbolMangler::from_dependencies` accepts `dependency_binaries: &[BinaryProgram]` and `local_symbols: HashSet<String>`. For each dependency binary, it determines the normalized package name (preferring `dep.package_name`, falling back to `dep.export_manifest.package_name`, and normalizing `.` to `::`) and extracts its 16-character content hash via `dep.sha256_prefix_16()`. Dependencies with an empty package name or empty hash are skipped.
 
-For every valid dependency, the mangler records `(pkg, sha256_16)` in `dep_hashes` and populates four `HashMap<String, DepTarget>` tables (`class_targets`, `enum_targets`, `function_targets`, and `static_targets`) via `insert_target_aliases`. Each `DepTarget` stores `package_name`, `sha256_16`, and `canonical_symbol`. To support both qualified and imported shorthand references, `insert_target_aliases` registers the canonical `<pkg>::<symbol>` form, the normalized `::` form, the package-stripped relative suffix, and—for non-synthetic leaf names that are neither `@ctor` nor `@`-prefixed—the bare leaf identifier. For `export_manifest.exported_classes`, only the qualified `cls.symbol` is registered so bare `cls.name` never overwrites subpackage prefixes such as `solix::core::`. Function and method symbols are stripped of trailing parameter lists and `/arity` suffixes by `clean_function_base` before indexing, and generic class names are stripped of `<...>` type argument suffixes.
+For every valid dependency, the mangler records `(pkg, sha256_16)` in `dep_hashes` and populates four `HashMap<String, DepTarget>` tables (`class_targets`, `enum_targets`, `function_targets`, and `static_targets`) via `insert_target_aliases`. Each `DepTarget` stores `package_name`, `sha256_16`, and `canonical_symbol`. To support both qualified and imported shorthand references, `insert_target_aliases` registers the canonical `<pkg>::<symbol>` form, the normalized `::` form, the package-stripped relative suffix, and, for non-synthetic leaf names that are neither `@ctor` nor `@`-prefixed, the bare leaf identifier. For `export_manifest.exported_classes`, only the qualified `cls.symbol` is registered so bare `cls.name` never overwrites subpackage prefixes such as `solix::core::`. Function and method symbols are stripped of trailing parameter lists and `/arity` suffixes by `clean_function_base` before indexing, and generic class names are stripped of `<...>` type argument suffixes.
 
 ## Resolution Precedence and Local Shielding
 
@@ -37,7 +37,7 @@ If none of these guards short-circuit, the mangler falls back to looking up the 
 
 `ExternalSymbolMangler::mangle_type` recursively formats `Type` values for external call signatures: `std.string`, `std::string`, and `string` normalize to `"string"`; `Class` and `Interface` types mangle their base symbol and recursively mangle each generic type argument inside `<...>`; `Enum` types delegate to `mangle_type_name`; `Array` types preserve `[]` depth suffixes; and `Tuple` types format parenthesized comma-separated mangled element types.
 
-`mangle_extern_class` preserves any existing `<pkg>#<sha256_16>::` prefix, splits off generic `<...>` arguments, mangles the base class name, and reattaches the generic suffix—supporting `OpCode::AllocObjectExtern` and `ExceptionHandlerEntry::catch_type_symbol`. `mangle_extern_static` resolves external static fields for `OpCode::GetStaticGlobal` and `OpCode::SetStaticGlobal`.
+`mangle_extern_class` preserves any existing `<pkg>#<sha256_16>::` prefix, splits off generic `<...>` arguments, mangles the base class name, and reattaches the generic suffix, supporting `OpCode::AllocObjectExtern` and `ExceptionHandlerEntry::catch_type_symbol`. `mangle_extern_static` resolves external static fields for `OpCode::GetStaticGlobal` and `OpCode::SetStaticGlobal`.
 
 For callable operands, `mangle_extern_constructor` mangles the owning class and emits `<mangled_cls>::@ctor/0` when `arg_types` is empty or `<mangled_cls>::@ctor(<mangled_param_types>)` when arguments are present. `mangle_extern_call` leaves `__builtin_*` intrinsics unhashed (emitting `<base>/<arity>` or `<base>(<sig>)`), and for all other calls mangles the base symbol via `mangle_function_base` (falling back to mangling the owning class prefix when a qualified `Class::method` is not directly in `function_targets`) and appends `/0` for zero-arity calls or `(<mangled_param_types>)` for non-empty parameter lists.
 
@@ -47,12 +47,12 @@ For callable operands, `mangle_extern_constructor` mangles the owning class and 
 ## References
 
 ### Uses / Redirects To
-- [Static Layout](static_layout.md) — Passes `ExternalSymbolMangler` into `@init` synthesis so static initializers mangle external references consistently.
-- [Static Linker](static_linker.md) — Consumes `<pkg>#<sha256_16>::` prefixes during `LinkMode::Static` reachability analysis to match hashed dependency targets precisely.
-- [Dependency Verification](../../../runtime/loader/dependency_verification.md) — Documents runtime validation of `<pkg>#<sha256_16>` content-addressed dependency hashes.
-- [SLXB Symbols](../../outputs/slxb_symbols.md) — Specifies the canonical symbol naming grammar for functions, constructors, destructors, and operators.
+- [Static Layout](static_layout.md): Passes `ExternalSymbolMangler` into `@init` synthesis so static initializers mangle external references consistently.
+- [Static Linker](static_linker.md): Consumes `<pkg>#<sha256_16>::` prefixes during `LinkMode::Static` reachability analysis to match hashed dependency targets precisely.
+- [Dependency Verification](../../../runtime/loader/dependency_verification.md): Documents runtime validation of `<pkg>#<sha256_16>` content-addressed dependency hashes.
+- [SLXB Symbols](../../outputs/slxb_symbols.md): Specifies the canonical symbol naming grammar for functions, constructors, destructors, and operators.
 
 ### Used By / Referenced From
-- [Bytecode Emitter Index](README.md) — Indexes content-addressed external symbol mangling within the emitter pipeline.
-- [Exception Tables](exception_tables.md) — Uses `mangle_extern_class_symbol` to qualify external exception classes in `ExceptionHandlerEntry`.
-- [Compilation Architecture](../../../../architecture/compilation.md) — Explains how content-addressed mangling prevents diamond dependency collisions.
+- [Bytecode Emitter Index](README.md): Indexes content-addressed external symbol mangling within the emitter pipeline.
+- [Exception Tables](exception_tables.md): Uses `mangle_extern_class_symbol` to qualify external exception classes in `ExceptionHandlerEntry`.
+- [Compilation Architecture](../../../../architecture/compilation.md): Explains how content-addressed mangling prevents diamond dependency collisions.

@@ -168,7 +168,7 @@ sign-off audit before merging.
 
 ## 5. Concrete Production Example
 
-### Proposal for a New Guideline: GL-9999 (Illustrative Placeholder — Virtual Machine Memory Safety & ARC Lifecycle)
+### Proposal for a New Guideline: GL-9999 (Illustrative Placeholder - Virtual Machine Memory Safety & ARC Lifecycle)
 
 Below is an excerpt demonstrating how a new guideline is authored adhering strictly to this meta-standard (using the reserved placeholder ID `GL-9999` so examples never collide with allocated production IDs):
 

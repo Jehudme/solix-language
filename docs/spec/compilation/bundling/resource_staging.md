@@ -47,11 +47,11 @@ In pure Solix code, `libraries/solixlib/src/io/Resource.slx` exposes `Resource::
 ## References
 
 ### Uses / Redirects To
-- [Bundling Index](README.md) — Parent bundling category overview indexing resource staging and container specifications.
-- [Project Builder (`solix build` Phase 0–6 Orchestrator)](project_builder.md) — Executes Phase 2 `copy_project_tree_filtered` to populate `stage/resources/`.
-- [`.slxp` Package Container Format](slxp_container.md) — Packs `resources/` into the `.slxp` ZIP container and invokes `validate_archive_relative_path` during `extract_and_load`.
-- [Manifest Schema](../project_config/manifest_schema.md) — Defines the project structure and profile metadata bundled alongside `resources/`.
+- [Bundling Index](README.md): Parent bundling category overview indexing resource staging and container specifications.
+- [Project Builder (`solix build` Phase 0–6 Orchestrator)](project_builder.md): Executes Phase 2 `copy_project_tree_filtered` to populate `stage/resources/`.
+- [`.slxp` Package Container Format](slxp_container.md): Packs `resources/` into the `.slxp` ZIP container and invokes `validate_archive_relative_path` during `extract_and_load`.
+- [Manifest Schema](../project_config/manifest_schema.md): Defines the project structure and profile metadata bundled alongside `resources/`.
 
 ### Used By / Referenced From
-- [Bundling Index](README.md) — Lists this specification as the normative resource staging and `res://` URI contract.
-- [`.slxp` Package Container Format](slxp_container.md) — Delegates Zip-Slip path sanitization and `resources/` semantics to this specification.
+- [Bundling Index](README.md): Lists this specification as the normative resource staging and `res://` URI contract.
+- [`.slxp` Package Container Format](slxp_container.md): Delegates Zip-Slip path sanitization and `resources/` semantics to this specification.

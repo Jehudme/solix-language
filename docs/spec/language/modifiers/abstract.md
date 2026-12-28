@@ -54,9 +54,9 @@ Semantic validation in `pass2_type_hierarchy.rs` and `pass3_type_checking.rs` en
 
 Within a method declaration, `abstract` conflicts with `static`, `private`, `inline`, `native`, `extern`, and `virtual`, each emitting `E0274` (`ConflictingModifierCombination`). Static methods have no receiver `this` for dynamic dispatch, `private` methods cannot be overridden by subclasses, `inline` and `native` require concrete or host-bound implementations, `extern` links to pre-compiled external signatures, and `virtual` is rejected alongside `abstract` because an `abstract` method already introduces a virtual dispatch slot without a default body. Conversely, `abstract` methods compose naturally with `public`, `protected`, and `internal` visibility.
 
-When a subclass extends an `abstract` base class, `pass2_type_hierarchy.rs` copies the parent `ClassLayout` in topological inheritance order (base classes before derived classes). A derived class that itself carries `abstract` may leave inherited `abstract` methods unimplemented and may omit methods from declared `implements` interfaces, deferring completion to further subclasses. However, if a concrete (non-`abstract`) class inherits any `abstract` method slot that has not been replaced by an `override` implementation—or fails to implement a method required by an `implements` interface—the binder emits `E0206` (`UnimplementedInterfaceMethod`).
+When a subclass extends an `abstract` base class, `pass2_type_hierarchy.rs` copies the parent `ClassLayout` in topological inheritance order (base classes before derived classes). A derived class that itself carries `abstract` may leave inherited `abstract` methods unimplemented and may omit methods from declared `implements` interfaces, deferring completion to further subclasses. However, if a concrete (non-`abstract`) class inherits any `abstract` method slot that has not been replaced by an `override` implementation, or fails to implement a method required by an `implements` interface, the binder emits `E0206` (`UnimplementedInterfaceMethod`).
 
-Every overriding implementation in a derived class must explicitly declare `override` and match the exact parameter types and return type of the `abstract` base declaration (`Type::FunctionPointer` equality). Omitting `override` or mismatching parameter or return types triggers `E0207` (`MethodOverrideMismatch`), while attempting to override a method sealed with `final` in an intermediate ancestor emits `E0267` (`FinalMethodOverridden`). During type checking in `pass3_type_checking.rs`, bodyless `abstract` methods skip the `MissingReturn` (`E0212`) check, and any `new AbstractClass(...)` allocation expression—including interfaces—is rejected with `E0217` (`CannotInstantiateAbstractType`).
+Every overriding implementation in a derived class must explicitly declare `override` and match the exact parameter types and return type of the `abstract` base declaration (`Type::FunctionPointer` equality). Omitting `override` or mismatching parameter or return types triggers `E0207` (`MethodOverrideMismatch`), while attempting to override a method sealed with `final` in an intermediate ancestor emits `E0267` (`FinalMethodOverridden`). During type checking in `pass3_type_checking.rs`, bodyless `abstract` methods skip the `MissingReturn` (`E0212`) check, and any `new AbstractClass(...)` allocation expression, including interfaces, is rejected with `E0217` (`CannotInstantiateAbstractType`).
 
 > [!IMPORTANT]
 > Variables, parameters, and return types may still have the static type of an `abstract` class (`Shape item = new Circle();`). Only direct object construction via `new` is prohibited (`E0217`), allowing polymorphic references to concrete subclasses under standard subtype widening.
@@ -152,17 +152,17 @@ Each violation fails deterministically before bytecode generation, ensuring abst
 ## References
 
 ### Uses / Redirects To
-- [Modifiers Index](README.md) — Parent overview of all 14 declaration and member modifiers in Solix.
-- [Virtual Modifier](virtual.md) — Companion dispatch modifier for base methods that provide a default overridable body.
-- [Override Modifier](override.md) — Subclass implementation modifier required to fulfill inherited `abstract` methods.
-- [Final Modifier](final.md) — Inheritance lock modifier that prevents further subclassing or overriding.
-- [Parser Errors](../../compilation/diagnostics/parser_errors.md) — Formal diagnostic definitions for `E0138`, `E0156`, `E0172`, `E0173`, `E0197`–`E0200`, and `E0130`.
-- [Binder Errors](../../compilation/diagnostics/binder_errors.md) — Formal diagnostic definitions for `E0206`, `E0207`, `E0217`, `E0264`, `E0267`, `E0274`, and `E0275`.
-- [Binder Type Hierarchy](../../compilation/pipeline/binder/type_hierarchy.md) — Topological class layout, vtable slot construction, and abstract completeness verification.
-- [Objects & Vtables](../../runtime/execution/objects_and_vtables.md) — Runtime vtable indexing and polymorphic call dispatch mechanics.
+- [Modifiers Index](README.md): Parent overview of all 14 declaration and member modifiers in Solix.
+- [Virtual Modifier](virtual.md): Companion dispatch modifier for base methods that provide a default overridable body.
+- [Override Modifier](override.md): Subclass implementation modifier required to fulfill inherited `abstract` methods.
+- [Final Modifier](final.md): Inheritance lock modifier that prevents further subclassing or overriding.
+- [Parser Errors](../../compilation/diagnostics/parser_errors.md): Formal diagnostic definitions for `E0138`, `E0156`, `E0172`, `E0173`, `E0197`–`E0200`, and `E0130`.
+- [Binder Errors](../../compilation/diagnostics/binder_errors.md): Formal diagnostic definitions for `E0206`, `E0207`, `E0217`, `E0264`, `E0267`, `E0274`, and `E0275`.
+- [Binder Type Hierarchy](../../compilation/pipeline/binder/type_hierarchy.md): Topological class layout, vtable slot construction, and abstract completeness verification.
+- [Objects & Vtables](../../runtime/execution/objects_and_vtables.md): Runtime vtable indexing and polymorphic call dispatch mechanics.
 
 ### Used By / Referenced From
-- [Modifiers Index](README.md) — Indexes `abstract` as the Inheritance Contract modifier across classes and class methods.
-- [Class Declaration](../statements/declarations/class.md) — References `abstract` as an allowed class declaration modifier.
-- [Method Declaration](../statements/declarations/method.md) — References `abstract` for bodyless abstract class method signatures.
-- [Classes & OOP Guide](../../../guide/08_classes_and_oop.md) — Introduces Solix inheritance and polymorphism patterns built on base classes and interfaces.
+- [Modifiers Index](README.md): Indexes `abstract` as the Inheritance Contract modifier across classes and class methods.
+- [Class Declaration](../statements/declarations/class.md): References `abstract` as an allowed class declaration modifier.
+- [Method Declaration](../statements/declarations/method.md): References `abstract` for bodyless abstract class method signatures.
+- [Classes & OOP Guide](../../../guide/08_classes_and_oop.md): Introduces Solix inheritance and polymorphism patterns built on base classes and interfaces.

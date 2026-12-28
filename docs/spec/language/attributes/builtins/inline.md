@@ -19,8 +19,8 @@ Controls function inlining across `ast_inliner.rs`, `bytecode_optimizer.rs`, and
 
 ## `InlineMode` Variants
 
-- `InlineMode::ON` (`1`, default) — forces inlining consideration where structurally legal.
-- `InlineMode::OFF` (`2`) — forbids inlining the annotated method or class methods.
+- `InlineMode::ON` (`1`, default) - forces inlining consideration where structurally legal.
+- `InlineMode::OFF` (`2`) - forbids inlining the annotated method or class methods.
 
 ---
 
@@ -30,4 +30,4 @@ Controls function inlining across `ast_inliner.rs`, `bytecode_optimizer.rs`, and
 - [Built-in Attributes Index](../builtins.md) · [Attributes Overview](../README.md)
 
 ### Used By / Referenced From
-- [Built-in Attributes Index](../builtins.md) — Indexes this built-in attribute.
+- [Built-in Attributes Index](../builtins.md): Indexes this built-in attribute.

@@ -41,7 +41,7 @@ Parser `validate_modifiers` restricts `Modifier::Override` exclusively to `"meth
 
 In `pass2_type_hierarchy.rs`, `override` undergoes strict modifier-compatibility and base-signature verification. If `override` appears on a non-method declaration such as a class or free function, the binder emits `E0277` (`OverrideOnNonMethod`); on a field, constructor, or interface method declaration, it emits `E0275` (`ModifierNotApplicableToDeclaration`).
 
-Within a class method, `override` cannot combine with `static`, `private`, or `native`—each combination triggers `E0274` (`ConflictingModifierCombination`). Static methods do not participate in instance vtable dispatch, `private` methods cannot serve polymorphic base contracts, and `native` stubs bind directly to host symbols in `NativeRegistry` rather than virtual method slots. Combining `override` with `final` is valid and locks that vtable slot against any deeper subclass overrides.
+Within a class method, `override` cannot combine with `static`, `private`, or `native`, each combination triggers `E0274` (`ConflictingModifierCombination`). Static methods do not participate in instance vtable dispatch, `private` methods cannot serve polymorphic base contracts, and `native` stubs bind directly to host symbols in `NativeRegistry` rather than virtual method slots. Combining `override` with `final` is valid and locks that vtable slot against any deeper subclass overrides.
 
 When `method_declaration.modifiers.contains(&Modifier::Override)`, `pass2_type_hierarchy.rs` invokes `find_base_method` along the superclass chain. If no ancestor class declares a method with the same name, the binder emits `E0282` (`OverrideWithoutBaseMethod`). If an ancestor method exists and carries `Modifier::Final`, the binder emits `E0267` (`FinalMethodOverridden`). Next, the binder checks whether the base method is marked `virtual` or `abstract`, or matches a method signature from any interface declared in the base class's `implements` list; if none of those conditions hold, the binder emits `E0283` (`OverrideNonVirtualMethod`).
 
@@ -131,15 +131,15 @@ Each invalid `override` declaration is rejected during type hierarchy binding wi
 ## References
 
 ### Uses / Redirects To
-- [Modifiers Index](README.md) — Parent overview of all 14 declaration and member modifiers in Solix.
-- [Virtual Modifier](virtual.md) — Base method modifier enabling dynamic vtable dispatch.
-- [Abstract Modifier](abstract.md) — Bodyless base contract modifier fulfilled by concrete `override` methods.
-- [Final Modifier](final.md) — Seals an `override` method (`final override`) against further subclass replacement.
-- [Binder Errors](../../compilation/diagnostics/binder_errors.md) — Diagnostic reference for `E0207`, `E0267`, `E0274`, `E0275`, `E0277`, `E0282`, `E0283`, and `E0320`.
-- [Binder Type Hierarchy](../../compilation/pipeline/binder/type_hierarchy.md) — Vtable slot replacement and `itable` propagation rules.
-- [Objects & Vtables](../../runtime/execution/objects_and_vtables.md) — Runtime `CallVirtual` and `CallInterface` table indexing.
+- [Modifiers Index](README.md): Parent overview of all 14 declaration and member modifiers in Solix.
+- [Virtual Modifier](virtual.md): Base method modifier enabling dynamic vtable dispatch.
+- [Abstract Modifier](abstract.md): Bodyless base contract modifier fulfilled by concrete `override` methods.
+- [Final Modifier](final.md): Seals an `override` method (`final override`) against further subclass replacement.
+- [Binder Errors](../../compilation/diagnostics/binder_errors.md): Diagnostic reference for `E0207`, `E0267`, `E0274`, `E0275`, `E0277`, `E0282`, `E0283`, and `E0320`.
+- [Binder Type Hierarchy](../../compilation/pipeline/binder/type_hierarchy.md): Vtable slot replacement and `itable` propagation rules.
+- [Objects & Vtables](../../runtime/execution/objects_and_vtables.md): Runtime `CallVirtual` and `CallInterface` table indexing.
 
 ### Used By / Referenced From
-- [Modifiers Index](README.md) — Indexes `override` under Dynamic Dispatch for instance methods.
-- [Method Declaration](../statements/declarations/method.md) — Documents `override` on class methods replacing inherited slots.
-- [Classes & OOP Guide](../../../guide/08_classes_and_oop.md) — Shows idiomatic `override` implementation syntax on subclasses and interfaces.
+- [Modifiers Index](README.md): Indexes `override` under Dynamic Dispatch for instance methods.
+- [Method Declaration](../statements/declarations/method.md): Documents `override` on class methods replacing inherited slots.
+- [Classes & OOP Guide](../../../guide/08_classes_and_oop.md): Shows idiomatic `override` implementation syntax on subclasses and interfaces.

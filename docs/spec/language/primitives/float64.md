@@ -12,7 +12,7 @@
 
 The `float64` primitive is Solix's double-precision IEEE 754 floating-point type (`binary64`), occupying **8 bytes** (`64` bits: 1 sign bit, 11 exponent bits, 52 explicit / 53 effective significand bits) and spanning approximately `±1.7976931348623157e308`. It is Solix's default inferred type for unannotated floating-point literals (`1.0`, `3.14159`, `1e-9`) and the primary numeric representation for scientific computing, geometry, statistics, timing deltas, and standard library math operations. Defined by `PrimitiveKind::Float64` in [the Static Type System](../types.md), `float64` is a non-nullable value scalar copied by value with zero heap allocation or ARC management.
 
-In the compiler pipeline, `float64` acts as the native target for floating-point literals and wide numeric promotions. During [lexical analysis](../../compilation/pipeline/lexer.md), the `float64` keyword produces `TokenKind::PrimitiveFloat64`, while fractional or scientific literals produce `TokenKind::Number`. The [parser](../../compilation/pipeline/parser.md) parses numeric literals containing `.`, `e`/`E`, or `f`/`F` via Rust `f64::from_str` into `LiteralValue::Float(f64)`. In Pass 3 of [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md), every uncoerced `LiteralValue::Float` evaluates directly to `float64`, and `float64` sits at the top of Solix's widening lattice—accepting implicit widening from `int8`..`int32`, `uint8`..`uint32`, and `float32`, while deliberately excluding `int64` and `uint64` to protect their full 64-bit integer precision.
+In the compiler pipeline, `float64` acts as the native target for floating-point literals and wide numeric promotions. During [lexical analysis](../../compilation/pipeline/lexer.md), the `float64` keyword produces `TokenKind::PrimitiveFloat64`, while fractional or scientific literals produce `TokenKind::Number`. The [parser](../../compilation/pipeline/parser.md) parses numeric literals containing `.`, `e`/`E`, or `f`/`F` via Rust `f64::from_str` into `LiteralValue::Float(f64)`. In Pass 3 of [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md), every uncoerced `LiteralValue::Float` evaluates directly to `float64`, and `float64` sits at the top of Solix's widening lattice, accepting implicit widening from `int8`..`int32`, `uint8`..`uint32`, and `float32`, while deliberately excluding `int64` and `uint64` to protect their full 64-bit integer precision.
 
 > [!IMPORTANT]
 > When `Value::F64` is serialized into Solix's 64-bit NaN-boxed raw memory slots (`Value::to_raw_u64`), any non-canonical `NaN` bit pattern is normalized to `CANONICAL_NAN` (`0x7FF8_0000_0000_0000`) so quiet NaNs never collide with `TAG_NULL` (`0x7FFC_...`), `TAG_BOOL` (`0x7FFD_...`), `TAG_I32` (`0x7FFE_...`), `TAG_REF` (`0x7FFF_...`), or `TAG_FNPTR` (`0x7FFB_...`) in the [Runtime Value Model](../../runtime/execution/value_model.md).
@@ -56,7 +56,7 @@ In [Object Layout](../../runtime/memory/object_layout.md), a `float64` class fie
 > [!TIP]
 > Because `float64` is the VM's native floating-point register representation (`Value::F64` and Cranelift JIT `RegType::F64`), `float64` field accesses (`GetFieldF64` / `SetFieldF64`), loop comparisons (`JumpIfLtF64` / `JumpIfLteF64`), and fused operations (`MulAddF64`, `AddF64Imm`–`MulF64Imm`) execute without precision conversions or slow-path field decoding.
 
-In [Bytecode Emitter](../../compilation/pipeline/emitter/bytecode_emitter.md), `float64` literals emit `LoadF64` pointing to `ConstantPoolValue::Float64` entries in the [Constant Pool](../../compilation/pipeline/emitter/constant_pool.md), `sizeof(float64)` emits `LoadI32` with `8`, and `default(float64)` emits `LoadConst` (`0.0`). Operations emit `AddF64`, `SubF64`, `MulF64`, `DivF64`, `NegF64`, `EqF64`, `NeqF64`, `LtF64`, `LteF64`, `GtF64`, and `GteF64`, with `ConvIToF` automatically bridging narrower integer operands and `ConvFToI` lowering explicit `cast(f64_val, IntType)`. During execution in [Interpreter Dispatch](../../runtime/execution/interpreter.md) and [Cranelift JIT](../../runtime/execution/jit/README.md), `DivF64` follows IEEE 754 division semantics (`left_val / right_val`)—returning `±Infinity` or `NaN` on `0.0` divisors instead of raising `R0003` (`DivideByZero`)—while IEEE `NaN` evaluates as falsy in `Value::is_truthy` and compares unequal (`false`) under `EqF64`, `LtF64`, `LteF64`, `GtF64`, and `GteF64`, and `true` under `NeqF64`.
+In [Bytecode Emitter](../../compilation/pipeline/emitter/bytecode_emitter.md), `float64` literals emit `LoadF64` pointing to `ConstantPoolValue::Float64` entries in the [Constant Pool](../../compilation/pipeline/emitter/constant_pool.md), `sizeof(float64)` emits `LoadI32` with `8`, and `default(float64)` emits `LoadConst` (`0.0`). Operations emit `AddF64`, `SubF64`, `MulF64`, `DivF64`, `NegF64`, `EqF64`, `NeqF64`, `LtF64`, `LteF64`, `GtF64`, and `GteF64`, with `ConvIToF` automatically bridging narrower integer operands and `ConvFToI` lowering explicit `cast(f64_val, IntType)`. During execution in [Interpreter Dispatch](../../runtime/execution/interpreter.md) and [Cranelift JIT](../../runtime/execution/jit/README.md), `DivF64` follows IEEE 754 division semantics (`left_val / right_val`), returning `±Infinity` or `NaN` on `0.0` divisors instead of raising `R0003` (`DivideByZero`), while IEEE `NaN` evaluates as falsy in `Value::is_truthy` and compares unequal (`false`) under `EqF64`, `LtF64`, `LteF64`, `GtF64`, and `GteF64`, and `true` under `NeqF64`.
 
 ## Verified Examples and Anti-Patterns
 
@@ -128,16 +128,16 @@ Every construct in the anti-pattern is caught statically: `weak float64` emits `
 ## References
 
 ### Uses / Redirects To
-- [Primitives Index](README.md) — Indexes `float64` as the default double-precision IEEE 754 scalar primitive.
-- [Static Type System](../types.md) — Defines `float64` widening sources (`int8..32`, `uint8..32`, `float32`) and explicit cast rules for `int64`/`uint64`.
-- [Lexical Grammar](../lexical.md) — Specifies decimal, fractional, and scientific-exponent literal syntax and `E0016`–`E0017` errors.
-- [Explicit Cast Expression](../expressions/cast.md) — Documents `cast(expr, TargetType)` for narrowing `float64` to `float32` or integer types.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Explains `LiteralValue::Float` default typing, mixed promotion, `E0250`–`E0251`, and `E0288`.
-- [Runtime Value Model](../../runtime/execution/value_model.md) — Details `Value::F64` and `CANONICAL_NAN` (`0x7FF8_0000_0000_0000`) NaN-boxing encoding.
-- [Cranelift JIT](../../runtime/execution/jit/README.md) — Describes native `RegType::F64` register lowering for `float64` hot loops.
+- [Primitives Index](README.md): Indexes `float64` as the default double-precision IEEE 754 scalar primitive.
+- [Static Type System](../types.md): Defines `float64` widening sources (`int8..32`, `uint8..32`, `float32`) and explicit cast rules for `int64`/`uint64`.
+- [Lexical Grammar](../lexical.md): Specifies decimal, fractional, and scientific-exponent literal syntax and `E0016`–`E0017` errors.
+- [Explicit Cast Expression](../expressions/cast.md): Documents `cast(expr, TargetType)` for narrowing `float64` to `float32` or integer types.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Explains `LiteralValue::Float` default typing, mixed promotion, `E0250`–`E0251`, and `E0288`.
+- [Runtime Value Model](../../runtime/execution/value_model.md): Details `Value::F64` and `CANONICAL_NAN` (`0x7FF8_0000_0000_0000`) NaN-boxing encoding.
+- [Cranelift JIT](../../runtime/execution/jit/README.md): Describes native `RegType::F64` register lowering for `float64` hot loops.
 
 ### Used By / Referenced From
-- [Primitives Index](README.md) — Indexes `float64` as the 8-byte double-precision floating-point primitive.
-- [Static Type System](../types.md) — References `float64` as the terminal widening target for `float32` and 8/16/32-bit integers.
-- [Literal Expression](../expressions/literal.md) — Uses `float64` as the default inferred type for unannotated floating-point literals.
-- [Binary Expressions](../expressions/binary.md) — Routes `float64` operations to `AddF64`–`DivF64`, `EqF64`–`GteF64`, and `ConvIToF`.
+- [Primitives Index](README.md): Indexes `float64` as the 8-byte double-precision floating-point primitive.
+- [Static Type System](../types.md): References `float64` as the terminal widening target for `float32` and 8/16/32-bit integers.
+- [Literal Expression](../expressions/literal.md): Uses `float64` as the default inferred type for unannotated floating-point literals.
+- [Binary Expressions](../expressions/binary.md): Routes `float64` operations to `AddF64`–`DivF64`, `EqF64`–`GteF64`, and `ConvIToF`.

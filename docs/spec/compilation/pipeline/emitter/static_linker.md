@@ -27,7 +27,7 @@ In addition to eliminating external `.slxb` runtime dependencies for standalone 
 `StaticLinker::discover_reachable` then runs a breadth-first traversal over `work_queue`, inspecting every instruction in each reachable function:
 
 - Local `OpCode::CallDirect` and `OpCode::LoadFnPtr` instructions enqueue their target function indices, while `OpCode::AllocObject`, `OpCode::Instanceof`, `OpCode::CastCheck`, `OpCode::TupleInstanceof`, `OpCode::AllocArray` (with reference-type flag `0x80`), and `OpCode::CallInterface` enqueue all methods, base classes, and interface `itable` implementations belonging to the referenced `vtable_id` via `enqueue_class_methods`.
-- `OpCode::CallExtern` instructions resolve the constant-pool symbol—honoring `<pkg>#<sha256_16>::` hash prefixes via `find_hash_matched_dep` before falling back to normalized name/arity matching—import the target dependency function into `program.functions` via `import_dep_function`, and record the `(func_idx, inst_pc) -> imported_func_idx` mapping in `call_extern_rewrites`.
+- `OpCode::CallExtern` instructions resolve the constant-pool symbol, honoring `<pkg>#<sha256_16>::` hash prefixes via `find_hash_matched_dep` before falling back to normalized name/arity matching, import the target dependency function into `program.functions` via `import_dep_function`, and record the `(func_idx, inst_pc) -> imported_func_idx` mapping in `call_extern_rewrites`.
 - `OpCode::AllocObjectExtern` instructions resolve and import the target dependency `CompiledClass` via `import_dep_class` (deduplicating canonical `solix::core::*` classes and interfaces by normalized symbol name only when `instance_size` and `field_types` match, backfilling any `u32::MAX` stub `vtable`/`itable` slots or missing `destructor_id` from the dependency's compiled implementation, and preserving SHA-256 digest isolation for versioned third-party package classes), enqueue its methods and constructors, and record the new `vtable_id` in `alloc_extern_rewrites`.
 - `OpCode::GetStaticGlobal` and `OpCode::SetStaticGlobal` instructions locate the owning dependency via `find_dep_static_owner` and call `ensure_dep_static_space`, which extends `program.static_space_size`, relocates `static_symbols_map` entries (adding both raw and `<pkg>#<sha256_16>::` mangled aliases), and imports the dependency's `@init` / `<module_init>` initializers so relocated static globals are initialized at startup.
 
@@ -47,12 +47,12 @@ Finally, `compact_program_vtables` collects all `vtable_id`, `base_vtable_id`, a
 ## References
 
 ### Uses / Redirects To
-- [External Mangler](external_mangler.md) — Produces `<pkg>#<sha256_16>::` operands that `StaticLinker` matches against dependency SHA-256 digests.
-- [Static Layout](static_layout.md) — Defines the `static_space_size` and `static_symbols_map` layout that `ensure_dep_static_space` relocates across statically linked dependencies.
-- [API Export](api_export.md) — Explains how `LinkMode::Static` clears `ExportManifest::dependencies` after static bundling.
-- [Emission Errors](../../diagnostics/emission_errors.md) — Documents `ContainerSerializationFailed` (`E0308`) raised when compacted VTable or interface IDs exceed opcode bit limits.
-- [Runtime VM ISA](../../../runtime/execution/isa.md) — Specifies the instruction encodings for `CallExtern`, `CallDirect`, `AllocObjectExtern`, `AllocObject`, `CallInterface`, and `TupleInstanceof`.
+- [External Mangler](external_mangler.md): Produces `<pkg>#<sha256_16>::` operands that `StaticLinker` matches against dependency SHA-256 digests.
+- [Static Layout](static_layout.md): Defines the `static_space_size` and `static_symbols_map` layout that `ensure_dep_static_space` relocates across statically linked dependencies.
+- [API Export](api_export.md): Explains how `LinkMode::Static` clears `ExportManifest::dependencies` after static bundling.
+- [Emission Errors](../../diagnostics/emission_errors.md): Documents `ContainerSerializationFailed` (`E0308`) raised when compacted VTable or interface IDs exceed opcode bit limits.
+- [Runtime VM ISA](../../../runtime/execution/isa.md): Specifies the instruction encodings for `CallExtern`, `CallDirect`, `AllocObjectExtern`, `AllocObject`, `CallInterface`, and `TupleInstanceof`.
 
 ### Used By / Referenced From
-- [Bytecode Emitter Index](README.md) — Indexes static dependency bundling and dead-code elimination within the emitter subsystem.
-- [Compilation Architecture](../../../../architecture/compilation.md) — Describes dual-mode `LinkMode::Static` vs `LinkMode::Dynamic` linking in the compiler architecture.
+- [Bytecode Emitter Index](README.md): Indexes static dependency bundling and dead-code elimination within the emitter subsystem.
+- [Compilation Architecture](../../../../architecture/compilation.md): Describes dual-mode `LinkMode::Static` vs `LinkMode::Dynamic` linking in the compiler architecture.

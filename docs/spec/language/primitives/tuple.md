@@ -10,7 +10,7 @@
 
 ## Summary
 
-The `tuple` built-in type represents a first-class, fixed-arity, heterogeneous aggregate allocated on the Solix heap under Automatic Reference Counting (ARC). Solix supports both strongly typed tuple signatures—written with either angled `tuple<FirstType, SecondType>` or parenthesized `(FirstType, SecondType)` syntax (`Type::Tuple(Vec<Type>)`)—and the untyped dynamic `tuple` handle (`Type::Primitive(PrimitiveKind::TuplePrimitive)`), allowing callers to pack mixed scalar and reference values without defining a nominal class.
+The `tuple` built-in type represents a first-class, fixed-arity, heterogeneous aggregate allocated on the Solix heap under Automatic Reference Counting (ARC). Solix supports both strongly typed tuple signatures, written with either angled `tuple<FirstType, SecondType>` or parenthesized `(FirstType, SecondType)` syntax (`Type::Tuple(Vec<Type>)`), and the untyped dynamic `tuple` handle (`Type::Primitive(PrimitiveKind::TuplePrimitive)`), allowing callers to pack mixed scalar and reference values without defining a nominal class.
 
 Syntactically, `lexer.rs` scans `tuple` as the reserved primitive keyword `TokenKind::PrimitiveTuple`. In `parser.rs`, tuple values are constructed with either parenthesized comma-separated expressions `(first_val, second_val)` or explicit `tuple(first_val, second_val)` syntax (`Expression::TupleCreation`), while type annotations parse `(FirstType, SecondType)`, `tuple<FirstType, SecondType>`, or bare `tuple` into `TypeAnnotation::Tuple` or `TypeAnnotation::Primitive { kind: PrimitiveTuple }`.
 
@@ -42,7 +42,7 @@ Both `Type::Tuple(Vec<Type>)` and `Type::Primitive(PrimitiveKind::TuplePrimitive
 
 Assignability in `Type::is_assignable_to()` follows three rules. First, a typed `Type::Tuple(source_elements)` and bare `PrimitiveKind::TuplePrimitive` (`tuple`) are bidirectionally assignable, and any `Type::Tuple` assigns into an empty `Type::Tuple([])`. Second, two typed tuples `Type::Tuple(source_elements)` and `Type::Tuple(target_elements)` are assignable when `source_elements.len() == target_elements.len()` and every pair `(source_item, target_item)` satisfies `source_item.is_assignable_to(target_item, is_subtype)`. Third, `Type::Null` is assignable to any tuple type.
 
-Element indexing (`pair[index]`) in `pass3_type_checking.rs` validates that `index` is an integer (`E0203` `TypeMismatch` otherwise). When `pair` has a concrete `Type::Tuple(elements)` type and `index` is an integer literal, Pass 3 verifies `index < elements.len()` at compile time—emitting `E0252` (`TupleIndexOutOfRange`) if out of bounds—and yields `elements[index]`. If `index` is a non-literal integer expression, Pass 3 falls back to `elements.first()` (or `int32` for bare `tuple` / empty tuple) and leaves exact bounds verification to the VM (`R0004`). Tuple `.length` evaluates to `int32` (`E0227` if accessed with `::`).
+Element indexing (`pair[index]`) in `pass3_type_checking.rs` validates that `index` is an integer (`E0203` `TypeMismatch` otherwise). When `pair` has a concrete `Type::Tuple(elements)` type and `index` is an integer literal, Pass 3 verifies `index < elements.len()` at compile time, emitting `E0252` (`TupleIndexOutOfRange`) if out of bounds, and yields `elements[index]`. If `index` is a non-literal integer expression, Pass 3 falls back to `elements.first()` (or `int32` for bare `tuple` / empty tuple) and leaves exact bounds verification to the VM (`R0004`). Tuple `.length` evaluates to `int32` (`E0227` if accessed with `::`).
 
 Tuples also participate in two structural control-flow and introspection constructs. First, `pass3_type_checking.rs` exempts tuple subscript targets (`pair[index] instanceof TargetType`) from the primitive restriction (`E0270`) on `instanceof`, enabling runtime type inspection on untyped `tuple` slots via `OpCode::TupleInstanceof`. Second, [`switch`](../statements/control_flow/switch.md) statements over a `Type::Tuple` discriminant accept tuple `case` patterns such as `case (200, "OK"):`, verifying exact arity parity (`E0296` `TupleArityMismatchInCase`) and element compatibility (`E0293` `IncompatibleSwitchCaseType`), as well as `case null:` checks.
 
@@ -121,18 +121,18 @@ The parser catches `tuple()` with `E0187`, while Pass 3 type checking reports `E
 ## References
 
 ### Uses / Redirects To
-- [Primitives Index](README.md) — Indexes `tuple` among Solix's ARC-managed reference primitives.
-- [Static Type System](../types.md) — Covers `Type::Tuple` and `PrimitiveKind::TuplePrimitive` assignability rules.
-- [Switch Statement](../statements/control_flow/switch.md) — Documents structural tuple pattern matching (`E0296`).
-- [Instanceof Expression](../expressions/instanceof.md) — Explains `pair[index] instanceof TargetType` runtime checks.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Verifies `E0252` bounds checks and tuple element types.
-- [Runtime Value Model](../../runtime/execution/value_model.md) — Details `Value::to_tagged_parts()` 16-byte slot encoding.
-- [Cycle Collector](../../runtime/memory/cycle_collector.md) — Explains `BlockTag::Tuple` outgoing reference traversal.
-- [Runtime Traps](../../runtime/errors/runtime_traps.md) — Documents `R0004` (`IndexOutOfBounds`) and `R0005` (`NullReferenceAccess`).
+- [Primitives Index](README.md): Indexes `tuple` among Solix's ARC-managed reference primitives.
+- [Static Type System](../types.md): Covers `Type::Tuple` and `PrimitiveKind::TuplePrimitive` assignability rules.
+- [Switch Statement](../statements/control_flow/switch.md): Documents structural tuple pattern matching (`E0296`).
+- [Instanceof Expression](../expressions/instanceof.md): Explains `pair[index] instanceof TargetType` runtime checks.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Verifies `E0252` bounds checks and tuple element types.
+- [Runtime Value Model](../../runtime/execution/value_model.md): Details `Value::to_tagged_parts()` 16-byte slot encoding.
+- [Cycle Collector](../../runtime/memory/cycle_collector.md): Explains `BlockTag::Tuple` outgoing reference traversal.
+- [Runtime Traps](../../runtime/errors/runtime_traps.md): Documents `R0004` (`IndexOutOfBounds`) and `R0005` (`NullReferenceAccess`).
 
 ### Used By / Referenced From
-- [Primitives Index](README.md) — Summarizes `tuple` as an 8-byte ARC handle to heterogeneous tagged slots.
-- [Static Type System](../types.md) — References `tuple<...>` and `(...)` type annotation forms.
-- [Literal Expression](../expressions/literal.md) — Contrasts atomic literals with tuple creation expressions.
-- [Array & String Indexing](../expressions/array_access.md) — Shares bracket indexing `[index]` syntax for tuple element reads.
-- [Switch Statement](../statements/control_flow/switch.md) — Uses `Type::Tuple` arity and element matching in `case` branches.
+- [Primitives Index](README.md): Summarizes `tuple` as an 8-byte ARC handle to heterogeneous tagged slots.
+- [Static Type System](../types.md): References `tuple<...>` and `(...)` type annotation forms.
+- [Literal Expression](../expressions/literal.md): Contrasts atomic literals with tuple creation expressions.
+- [Array & String Indexing](../expressions/array_access.md): Shares bracket indexing `[index]` syntax for tuple element reads.
+- [Switch Statement](../statements/control_flow/switch.md): Uses `Type::Tuple` arity and element matching in `case` branches.

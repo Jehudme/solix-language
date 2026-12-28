@@ -1,4 +1,4 @@
-# `solix doc` — API Documentation Generator
+# `solix doc` - API Documentation Generator
 
 | Field | Value |
 | :--- | :--- |
@@ -66,11 +66,11 @@ Generated API documentation for 9 types into 'build/docs/md'
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Lists `solix doc` alongside peer CLI subcommands in the toolchain command catalog.
-- [CLI Dispatcher](../cli/dispatcher.md) — Defines global CLI routing and clap argument parsing for `DocArgs`.
-- [Doc Generator Tool](../tools/doc_generator.md) — Specifies doc-comment parsing (`@param`, `@return`, `@throws`, `@deprecated`) and HTML/Markdown template generation.
-- [Build Profiles](../../compilation/project_config/profiles.md) — Explains how `manifest.yaml` profiles configure the `sources` directories scanned by `solix doc`.
+- [Commands Index](README.md): Lists `solix doc` alongside peer CLI subcommands in the toolchain command catalog.
+- [CLI Dispatcher](../cli/dispatcher.md): Defines global CLI routing and clap argument parsing for `DocArgs`.
+- [Doc Generator Tool](../tools/doc_generator.md): Specifies doc-comment parsing (`@param`, `@return`, `@throws`, `@deprecated`) and HTML/Markdown template generation.
+- [Build Profiles](../../compilation/project_config/profiles.md): Explains how `manifest.yaml` profiles configure the `sources` directories scanned by `solix doc`.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Indexes `solix doc` as the static API documentation generator.
-- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Introduces `solix doc` in the user-facing CLI walkthrough.
+- [Commands Index](README.md): Indexes `solix doc` as the static API documentation generator.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md): Introduces `solix doc` in the user-facing CLI walkthrough.

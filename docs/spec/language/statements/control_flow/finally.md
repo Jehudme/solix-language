@@ -36,7 +36,7 @@ During Pass 3 semantic analysis in `crates/solix-compilation/src/phases/binder/p
 
 ## Ownership, Lowering, and Runtime Behavior
 
-In `crates/solix-compilation/src/phases/emitter/exceptions.rs`, `emit_try_statement` allocates a dedicated temporary `pending_register` initialized with `OpCode::LoadNull` and tracked in `self.function.reference_registers` whenever `finally_block` is present. It pushes `finally_block` onto `self.finally_stack` while emitting `try_block` and again while emitting each `catch` clause. If code inside `try` or `catch` executes `return`, `crates/solix-compilation/src/phases/emitter/control_flow.rs` evaluates the return expression first—copying and emitting `OpCode::IncRef` into a fresh temporary when returning a local variable if `finally_stack` is non-empty so `finally` mutations or releases cannot corrupt or free the returned object—and then calls `emit_active_finally_blocks_up_to(0)` in `crates/solix-compilation/src/phases/emitter/emitter.rs`. Similarly, `break` and `continue` call `emit_active_finally_blocks_up_to(target_finally_depth)` to inline only the `finally` blocks enclosed within the exited loop or `switch`. Inside `emit_active_finally_blocks_up_to`, blocks are popped from `finally_stack` one at a time during recursive emission so nested `return`/`break`/`continue` statements inside an inner `finally` still unwind outer `finally` blocks without infinite recursion.
+In `crates/solix-compilation/src/phases/emitter/exceptions.rs`, `emit_try_statement` allocates a dedicated temporary `pending_register` initialized with `OpCode::LoadNull` and tracked in `self.function.reference_registers` whenever `finally_block` is present. It pushes `finally_block` onto `self.finally_stack` while emitting `try_block` and again while emitting each `catch` clause. If code inside `try` or `catch` executes `return`, `crates/solix-compilation/src/phases/emitter/control_flow.rs` evaluates the return expression first, copying and emitting `OpCode::IncRef` into a fresh temporary when returning a local variable if `finally_stack` is non-empty so `finally` mutations or releases cannot corrupt or free the returned object, and then calls `emit_active_finally_blocks_up_to(0)` in `crates/solix-compilation/src/phases/emitter/emitter.rs`. Similarly, `break` and `continue` call `emit_active_finally_blocks_up_to(target_finally_depth)` to inline only the `finally` blocks enclosed within the exited loop or `switch`. Inside `emit_active_finally_blocks_up_to`, blocks are popped from `finally_stack` one at a time during recursive emission so nested `return`/`break`/`continue` statements inside an inner `finally` still unwind outer `finally` blocks without infinite recursion.
 
 To handle uncaught exceptions thrown from `try` or propagated out of a `catch` block, `emit_try_statement` sets `finally_pc` on all `try` handlers and emits catch-all (`catch_type_symbol: None`, `catch_reg: pending_register`) `ExceptionHandlerEntry` records covering both `[try_start_pc, try_end_pc)` and each non-empty `[handler_pc, catch_end_pc)` targeting `finally_pc`. Normal completion jumps and `catch` completion jumps converge at `finally_pc`, execute `emit_block_statement(finally_block)`, and then test `pending_register` with `OpCode::JumpIfFalse` to skip rethrowing when `pending_register` is null, or execute `OpCode::Throw` on `pending_register` to resume stack unwinding toward enclosing handlers. See [Exception Tables Emitter](../../../compilation/pipeline/emitter/exception_tables.md) and [Runtime Unwinding](../../../runtime/memory/unwinding.md) for runtime unwinding behavior.
 
@@ -108,15 +108,15 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Control Flow Index](README.md) — Catalogs all Solix branching, looping, jump, and exception statements.
-- [Try Statement](try.md) — Defines the guarded `try` container that owns the optional `finally` block.
-- [Catch Clause](catch.md) — Precedes `finally` and routes thrown or rethrown exceptions through `finally_pc`.
-- [Return Statement](return.md) — Snapshots return values and invokes `emit_active_finally_blocks_up_to(0)` before returning.
-- [Break Statement](break.md) — Unwinds inner `finally` blocks in LIFO order when breaking out of a loop or `switch`.
-- [Continue Statement](continue.md) — Unwinds inner `finally` blocks in LIFO order before jumping to the next iteration.
-- [Runtime Unwinding](../../../runtime/memory/unwinding.md) — Details catch-all `finally_pc` dispatch and pending-exception rethrowing.
+- [Control Flow Index](README.md): Catalogs all Solix branching, looping, jump, and exception statements.
+- [Try Statement](try.md): Defines the guarded `try` container that owns the optional `finally` block.
+- [Catch Clause](catch.md): Precedes `finally` and routes thrown or rethrown exceptions through `finally_pc`.
+- [Return Statement](return.md): Snapshots return values and invokes `emit_active_finally_blocks_up_to(0)` before returning.
+- [Break Statement](break.md): Unwinds inner `finally` blocks in LIFO order when breaking out of a loop or `switch`.
+- [Continue Statement](continue.md): Unwinds inner `finally` blocks in LIFO order before jumping to the next iteration.
+- [Runtime Unwinding](../../../runtime/memory/unwinding.md): Details catch-all `finally_pc` dispatch and pending-exception rethrowing.
 
 ### Used By / Referenced From
-- [Control Flow Index](README.md) — Indexes `finally` as Solix's deterministic cleanup clause.
-- [Statements Index](../README.md) — Top-level statement specification hierarchy.
-- [Try Statement](try.md) — Delegates cleanup execution semantics across all exit paths to `finally`.
+- [Control Flow Index](README.md): Indexes `finally` as Solix's deterministic cleanup clause.
+- [Statements Index](../README.md): Top-level statement specification hierarchy.
+- [Try Statement](try.md): Delegates cleanup execution semantics across all exit paths to `finally`.

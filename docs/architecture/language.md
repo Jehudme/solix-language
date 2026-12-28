@@ -14,7 +14,7 @@ The Solix Language Architecture defines the complete surface syntax, lexical tok
 
 At its core, Solix combines single-inheritance classes and multi-interface polymorphism with unboxed machine-width scalars, first-class heterogeneous tuples, homogeneous multidimensional arrays, C-style typed function pointers, and lexical closures. Rather than permitting bare top-level scripts or implicit dynamic dispatch everywhere, every `.slx` compilation unit declares an optional `package` header, ordered `import` bindings, optional compile-time `alias` declarations, and top-level type or package-function definitions. Class methods opt explicitly into polymorphic dispatch through `virtual` and `override`, reference cycles in object graphs are broken deterministically using `weak` fields, and each class may declare at most one parameter-free, modifier-free `~ClassName()` destructor triggered immediately when its strong reference count drops to zero.
 
-Memory safety, determinism, and diagnostic clarity anchor the boundaries between language semantics, compiler lowering, and virtual machine execution. The entire front-end—tokenization, recursive-descent parsing, multi-pass semantic binding, and bytecode emission—executes inside `#![forbid(unsafe_code)]`, transforming UTF-8 source text into span-indexed `Token` streams, resilient `ProgramAst` trees, and verified `BindingArtifacts` containing symbol tables, vtable/itable `ClassLayout` descriptors, and monomorphized generic instantiations. Side-effect-free expression statements, uninitialized local variable reads, missing return paths, non-exhaustive enum switches, narrowing override visibility, and virtual calls inside destructors fail statically with structured `E0000`–`E0328` diagnostics before any bytecode container is emitted.
+Memory safety, determinism, and diagnostic clarity anchor the boundaries between language semantics, compiler lowering, and virtual machine execution. The entire front-end, tokenization, recursive-descent parsing, multi-pass semantic binding, and bytecode emission, executes inside `#![forbid(unsafe_code)]`, transforming UTF-8 source text into span-indexed `Token` streams, resilient `ProgramAst` trees, and verified `BindingArtifacts` containing symbol tables, vtable/itable `ClassLayout` descriptors, and monomorphized generic instantiations. Side-effect-free expression statements, uninitialized local variable reads, missing return paths, non-exhaustive enum switches, narrowing override visibility, and virtual calls inside destructors fail statically with structured `E0000`–`E0328` diagnostics before any bytecode container is emitted.
 
 Language semantics delegate cleanly across Solix's two downstream domain boundaries: the [Compilation Architecture](compilation.md) and the [Runtime VM Architecture](runtime.md). Compile-time passes normalize default and variadic arguments, monomorphize generic blueprints, insert lexical `IncRef` and `DecRef` ARC barriers, synthesize closure environments, and emit zero-cost `ExceptionHandlerEntry` unwind tables; the runtime VM then verifies container invariants and executes 64-bit tagged `Value` registers over a segregated `VirtualHeap` with deterministic ARC deallocation, bounded synchronous cycle collection, Cranelift JIT native codegen, and typed C/Rust FFI bridges.
 
@@ -99,7 +99,7 @@ Detailed type-resolution algorithms, subtyping predicates, and tagged runtime en
 
 ## Orthogonal Modifier Composition
 
-Declaration and member semantics compose across `14` orthogonal qualifiers defined in [`Modifier`](../../crates/solix-compilation/src/phases/parser/statements/declarations.rs) and parsed sequentially by `parse_modifiers()`. Rather than enforcing a rigid keyword order, the grammar groups modifiers along four independent axes—access visibility, storage and ownership, polymorphic dispatch, and optimization or external linkage—while `validate_modifiers()` in [`parser.rs`](../../crates/solix-compilation/src/phases/parser/parser.rs) and Pass 2 in [`pass2_type_hierarchy.rs`](../../crates/solix-compilation/src/phases/binder/passes/pass2_type_hierarchy.rs) reject duplicates (`E0172`), conflicting combinations (`E0173`, `E0274`), and invalid declaration contexts (`E0196`–`E0200`, `E0275`–`E0285`).
+Declaration and member semantics compose across `14` orthogonal qualifiers defined in [`Modifier`](../../crates/solix-compilation/src/phases/parser/statements/declarations.rs) and parsed sequentially by `parse_modifiers()`. Rather than enforcing a rigid keyword order, the grammar groups modifiers along four independent axes, access visibility, storage and ownership, polymorphic dispatch, and optimization or external linkage, while `validate_modifiers()` in [`parser.rs`](../../crates/solix-compilation/src/phases/parser/parser.rs) and Pass 2 in [`pass2_type_hierarchy.rs`](../../crates/solix-compilation/src/phases/binder/passes/pass2_type_hierarchy.rs) reject duplicates (`E0172`), conflicting combinations (`E0173`, `E0274`), and invalid declaration contexts (`E0196`–`E0200`, `E0275`–`E0285`).
 
 ```mermaid
 flowchart TD
@@ -197,7 +197,7 @@ Executable and declarative code in Solix separates into three AST statement fami
 
 The declaration family encompasses `13` constructs cataloged in the [Declarations Index](../spec/language/statements/declarations/README.md): the module directives (`package`, `import`, `alias`), the three nominal type definitions ([`class`](../spec/language/statements/declarations/class.md), [`interface`](../spec/language/statements/declarations/interface.md), [`enum`](../spec/language/statements/declarations/enum.md)), the five class/module members ([`field`](../spec/language/statements/declarations/field.md), [`method`](../spec/language/statements/declarations/method.md), [`constructor`](../spec/language/statements/declarations/constructor.md), [`destructor`](../spec/language/statements/declarations/destructor.md), [`operator`](../spec/language/statements/declarations/operator.md)), parameterized [`generic`](../spec/language/statements/declarations/generic.md) parameters (`<ParamType : BoundOne + BoundTwo>` plus variadic packs `...`), and block-scoped local [`variable`](../spec/language/statements/declarations/variable.md) declarations (`[const] Type name_one [= init_one], name_two [= init_two];`).
 
-The expression-statement family wraps an expression terminated by `;` ([Expression Statement](../spec/language/statements/expression_statement.md)). Rather than ignoring unused expressions silently, `is_valid_statement_expression` in `pass3_type_checking.rs` accepts standalone expression statements strictly when they carry side effects or allocate: `MethodCall`, `Assignment`, `NewInstance`, `ArrayCreation`, `Block`, prefix/postfix `++` and `--`, or `Ternary` expressions whose both arms have side effects. Pure standalone expressions—such as referencing a function without invoking it—fail statically with `E0324` (`InvalidExpressionStatement`) alongside a corrective call-site suggestion.
+The expression-statement family wraps an expression terminated by `;` ([Expression Statement](../spec/language/statements/expression_statement.md)). Rather than ignoring unused expressions silently, `is_valid_statement_expression` in `pass3_type_checking.rs` accepts standalone expression statements strictly when they carry side effects or allocate: `MethodCall`, `Assignment`, `NewInstance`, `ArrayCreation`, `Block`, prefix/postfix `++` and `--`, or `Ternary` expressions whose both arms have side effects. Pure standalone expressions, such as referencing a function without invoking it, fail statically with `E0324` (`InvalidExpressionStatement`) alongside a corrective call-site suggestion.
 
 The control-flow family spans `16` structured constructs documented in the [Control Flow Index](../spec/language/statements/control_flow/README.md). Compound [`block`](../spec/language/statements/control_flow/block.md) statements push a lexical scope frame, track definite assignment (`tracked_locals` vs `initialized_locals` catching uninitialized reads via `E0272`), and emit `DecRef` cleanup across every exit path. Conditional [`if`](../spec/language/statements/control_flow/if.md) and [`else`](../spec/language/statements/control_flow/else.md) statements require strict `bool` predicates (`E0203`), forbid unbraced single-statement variable declarations (`E0120`), and intersect initialized-local sets across converging branches.
 
@@ -243,7 +243,7 @@ public class Main {
 Function exits and runtime invariants complete the control-flow family. Non-`void`, non-`abstract`, non-`native`, non-`extern` bodies undergo recursive `block_definitely_returns` verification across `if`/`else`, `switch`, and `try`/`catch`/`finally` paths (`E0212` `MissingReturn`), while [`return`](../spec/language/statements/control_flow/return.md) checks return value compatibility (`E0213`). [`assert`](../spec/language/statements/control_flow/assertion.md) evaluates a `bool` predicate and optional `string` failure message (`E0317`), trapping with `RuntimeErrorCode::AssertionFailed` (`R0018`), and [`exit`](../spec/language/statements/control_flow/exit.md) terminates the VM cleanly with an integer exit status.
 
 > [!IMPORTANT]
-> Every lexical block exit—whether via normal fallthrough, `return`, `break`, `continue`, or an unwinding exception—deterministically decrements strong ARC reference counts for registers leaving scope and executes enclosing `finally` blocks exactly once before continuing control transfer. Consult [Control Flow Emitter](../spec/compilation/pipeline/emitter/control_flow.md), [ARC Insertion Spec](../spec/compilation/pipeline/emitter/arc_insertion.md), and [Exception Unwinding](../spec/runtime/memory/unwinding.md) for the exact instruction emission and unwind-table invariants.
+> Every lexical block exit, whether via normal fallthrough, `return`, `break`, `continue`, or an unwinding exception, deterministically decrements strong ARC reference counts for registers leaving scope and executes enclosing `finally` blocks exactly once before continuing control transfer. Consult [Control Flow Emitter](../spec/compilation/pipeline/emitter/control_flow.md), [ARC Insertion Spec](../spec/compilation/pipeline/emitter/arc_insertion.md), and [Exception Unwinding](../spec/runtime/memory/unwinding.md) for the exact instruction emission and unwind-table invariants.
 
 ---
 
@@ -298,13 +298,13 @@ public class Main {
 ```
 
 > [!TIP]
-> Lambdas that capture zero outer variables—and direct references to static or package functions—encode as allocation-free `Value::FnPtr(func_id)` values via `PackClosure` without allocating on `VirtualHeap`. Only lambdas capturing outer locals allocate closure objects and insert `IncRef` guards on reassigned reference captures. Consult [Closures Emission Spec](../spec/compilation/pipeline/emitter/closures.md) and the [Functions & Lambdas Tutorial](../guide/07_functions_and_lambdas.md).
+> Lambdas that capture zero outer variables, and direct references to static or package functions, encode as allocation-free `Value::FnPtr(func_id)` values via `PackClosure` without allocating on `VirtualHeap`. Only lambdas capturing outer locals allocate closure objects and insert `IncRef` guards on reassigned reference captures. Consult [Closures Emission Spec](../spec/compilation/pipeline/emitter/closures.md) and the [Functions & Lambdas Tutorial](../guide/07_functions_and_lambdas.md).
 
 ---
 
 ## Compile-Time & Runtime Cross-Domain Delegation
 
-The Language Architecture establishes an explicit contract separating high-level syntax and static semantics from compiler lowering and virtual machine execution. Source units cross three architectural domains so every language guarantee—type soundness, generic specialization, deterministic RAII cleanup, exception unwinding, and FFI safety—holds end-to-end without circular dependencies between front-end parsing and back-end execution.
+The Language Architecture establishes an explicit contract separating high-level syntax and static semantics from compiler lowering and virtual machine execution. Source units cross three architectural domains so every language guarantee, type soundness, generic specialization, deterministic RAII cleanup, exception unwinding, and FFI safety, holds end-to-end without circular dependencies between front-end parsing and back-end execution.
 
 ```mermaid
 sequenceDiagram
@@ -338,32 +338,32 @@ Solix models metadata with `abstract` subclasses of `solix.core.Attribute` suppo
 ## References
 
 ### Uses / Redirects To
-- [Language Specifications Index](../spec/language/README.md) — Serves as the normative entrypoint to all six language specification categories covering `lexical`, `types`, `primitives`, `modifiers`, `statements`, and `expressions`.
-- [Lexical Grammar](../spec/language/lexical.md) — Defines the formal character stream rules, `58` reserved keywords, numeric/string/character literals, and comment scanning tokens.
-- [Static Type System](../spec/language/types.md) — Specifies type annotations, nominal and structural subtyping variance, lossless widening chains, and explicit cast validation rules.
-- [Primitives Index](../spec/language/primitives/README.md) — Indexes the individual specifications for all `16` primitive scalar and built-in reference types.
-- [Modifiers Index](../spec/language/modifiers/README.md) — Documents individual constraints and compatibility matrices for all `14` declaration and member modifiers.
-- [Statements Index](../spec/language/statements/README.md) — Catalogs specifications for side-effecting expression statements, `14` declaration forms, and `16` structured control-flow statements.
-- [Expressions Index](../spec/language/expressions/README.md) — Details all `21` surface expression forms, operator precedence tiers, `::` versus `.` resolution, and lambda closures.
-- [Compilation Architecture](compilation.md) — Describes the multi-pass compiler pipeline, generic monomorphization, ARC lowering, `.slxb` binary layout, and `.slxp` packaging.
-- [Runtime VM Architecture](runtime.md) — Specifies bytecode verification, 64-bit register dispatch, Cranelift JIT execution, deterministic ARC heap collection, unwinding, and native FFI bridges.
-- [Toolchain Architecture](toolchain.md) — Details the CLI subcommands (`check`, `compile`, `build`, `run`, `fmt`), LSP server, and DAP debugger consuming front-end compiler artifacts.
-- [Hello World Tutorial](../guide/02_hello_world.md) — Introduces Solix `package` headers, `import` directives, `Main` entrypoints, and CLI execution step by step.
-- [Variables & Types Tutorial](../guide/05_variables_and_types.md) — Demonstrates primitive scalars, homogeneous arrays, tuples, `const` immutability, and explicit `cast` conversions.
-- [Control Flow Tutorial](../guide/06_control_flow.md) — Demonstrates structured `if`/`else` branching, `switch` dispatch, `for` loops, `while` loops, and `do..while` loops.
-- [Classes & OOP Tutorial](../guide/08_classes_and_oop.md) — Demonstrates classes, interfaces, enums, constructors, destructors, virtual overrides, and `::` versus `.` access.
-- [Memory & ARC Tutorial](../guide/11_memory_and_arc.md) — Demonstrates deterministic RAII destructors (`~ClassName()`) and `weak` cycle-breaking fields on reference graphs.
-- [Error Handling Tutorial](../guide/10_error_handling.md) — Demonstrates `Exception` subclasses, `throw`, `try`/`catch`/`finally` unwinding, and `assert` checks.
-- [Functions & Lambdas Tutorial](../guide/07_functions_and_lambdas.md) — Demonstrates static methods, `Ret(*)(Params)` function pointers, and lexical capture closures.
-- [Generics Tutorial](../guide/09_generics.md) — Demonstrates parameterized classes, type constraints, and compile-time monomorphization.
+- [Language Specifications Index](../spec/language/README.md): Serves as the normative entrypoint to all six language specification categories covering `lexical`, `types`, `primitives`, `modifiers`, `statements`, and `expressions`.
+- [Lexical Grammar](../spec/language/lexical.md): Defines the formal character stream rules, `58` reserved keywords, numeric/string/character literals, and comment scanning tokens.
+- [Static Type System](../spec/language/types.md): Specifies type annotations, nominal and structural subtyping variance, lossless widening chains, and explicit cast validation rules.
+- [Primitives Index](../spec/language/primitives/README.md): Indexes the individual specifications for all `16` primitive scalar and built-in reference types.
+- [Modifiers Index](../spec/language/modifiers/README.md): Documents individual constraints and compatibility matrices for all `14` declaration and member modifiers.
+- [Statements Index](../spec/language/statements/README.md): Catalogs specifications for side-effecting expression statements, `14` declaration forms, and `16` structured control-flow statements.
+- [Expressions Index](../spec/language/expressions/README.md): Details all `21` surface expression forms, operator precedence tiers, `::` versus `.` resolution, and lambda closures.
+- [Compilation Architecture](compilation.md): Describes the multi-pass compiler pipeline, generic monomorphization, ARC lowering, `.slxb` binary layout, and `.slxp` packaging.
+- [Runtime VM Architecture](runtime.md): Specifies bytecode verification, 64-bit register dispatch, Cranelift JIT execution, deterministic ARC heap collection, unwinding, and native FFI bridges.
+- [Toolchain Architecture](toolchain.md): Details the CLI subcommands (`check`, `compile`, `build`, `run`, `fmt`), LSP server, and DAP debugger consuming front-end compiler artifacts.
+- [Hello World Tutorial](../guide/02_hello_world.md): Introduces Solix `package` headers, `import` directives, `Main` entrypoints, and CLI execution step by step.
+- [Variables & Types Tutorial](../guide/05_variables_and_types.md): Demonstrates primitive scalars, homogeneous arrays, tuples, `const` immutability, and explicit `cast` conversions.
+- [Control Flow Tutorial](../guide/06_control_flow.md): Demonstrates structured `if`/`else` branching, `switch` dispatch, `for` loops, `while` loops, and `do..while` loops.
+- [Classes & OOP Tutorial](../guide/08_classes_and_oop.md): Demonstrates classes, interfaces, enums, constructors, destructors, virtual overrides, and `::` versus `.` access.
+- [Memory & ARC Tutorial](../guide/11_memory_and_arc.md): Demonstrates deterministic RAII destructors (`~ClassName()`) and `weak` cycle-breaking fields on reference graphs.
+- [Error Handling Tutorial](../guide/10_error_handling.md): Demonstrates `Exception` subclasses, `throw`, `try`/`catch`/`finally` unwinding, and `assert` checks.
+- [Functions & Lambdas Tutorial](../guide/07_functions_and_lambdas.md): Demonstrates static methods, `Ret(*)(Params)` function pointers, and lexical capture closures.
+- [Generics Tutorial](../guide/09_generics.md): Demonstrates parameterized classes, type constraints, and compile-time monomorphization.
 
 ### Used By / Referenced From
-- [Architectures Index](README.md) — Aggregates all six domain architecture monographs into a unified systems overview.
-- [Compilation Architecture](compilation.md) — Builds its lexing, recursive-descent parsing, semantic binding, and lowering stages directly atop this language specification.
-- [Runtime VM Architecture](runtime.md) — Executes the language semantics (`weak`, `~ClassName()`, `throw`, virtual dispatch, closures) emitted from these front-end contracts.
-- [Specifications Hub](../spec/README.md) — Maps the `docs/spec/language/` specification hierarchy back to this domain architecture monograph.
-- [Language Specifications Index](../spec/language/README.md) — Roots its six child language specification trees directly in this architecture document.
-- [Source Mapping Input Specification](../spec/compilation/inputs/source_mapping.md) — Maps `.slx` compilation units formatted by these grammar rules into indexed compiler input buffers.
-- [Toolchain Tools Index](../spec/toolchain/tools/README.md) — Catalogs formatter and documentation tools that inspect and link this language reference.
-- [Hello World Tutorial](../guide/02_hello_world.md) — Connects learners from their first `.slx` program directly to this language architecture reference.
-- [Repository Root README](../../README.md) — Links repository readers directly from the project overview to the Language Architecture monograph.
+- [Architectures Index](README.md): Aggregates all six domain architecture monographs into a unified systems overview.
+- [Compilation Architecture](compilation.md): Builds its lexing, recursive-descent parsing, semantic binding, and lowering stages directly atop this language specification.
+- [Runtime VM Architecture](runtime.md): Executes the language semantics (`weak`, `~ClassName()`, `throw`, virtual dispatch, closures) emitted from these front-end contracts.
+- [Specifications Hub](../spec/README.md): Maps the `docs/spec/language/` specification hierarchy back to this domain architecture monograph.
+- [Language Specifications Index](../spec/language/README.md): Roots its six child language specification trees directly in this architecture document.
+- [Source Mapping Input Specification](../spec/compilation/inputs/source_mapping.md): Maps `.slx` compilation units formatted by these grammar rules into indexed compiler input buffers.
+- [Toolchain Tools Index](../spec/toolchain/tools/README.md): Catalogs formatter and documentation tools that inspect and link this language reference.
+- [Hello World Tutorial](../guide/02_hello_world.md): Connects learners from their first `.slx` program directly to this language architecture reference.
+- [Repository Root README](../../README.md): Links repository readers directly from the project overview to the Language Architecture monograph.

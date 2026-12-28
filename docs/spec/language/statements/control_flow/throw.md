@@ -38,7 +38,7 @@ In `crates/solix-compilation/src/phases/binder/passes/pass3_type_checking.rs`, `
 
 In `emit_throw_statement` inside `crates/solix-compilation/src/phases/emitter/exceptions.rs`, the compiler emits the target expression into a temporary register `r_val`, emits `Instruction::format_a(OpCode::Throw, 0, r_val, 0, 0)`, and frees `r_val`. The AOT bytecode verifier in `crates/solix-runtime/src/verifier.rs` validates that `r_val` lies within the function's allocated `num_registers` window before execution begins.
 
-When the VM executes `OpCode::Throw`, `execute_throw` in `crates/solix-runtime/src/vm/fast.rs` synchronizes `caller_frame.pc` and safeguards the thrown object's ARC reference count: if `exc_reg` is an owned local (`func.reference_registers`) or temporary (`exc_reg >= func.param_count`), the VM clears that register slot to `Value::Null` to move ownership into flight; if `exc_reg` is a borrowed parameter, it calls `inc_ref` so popping the throwing frame will not drop the object. It then loops up the call stack, searching `func.exception_handlers` for intervals `[try_start_pc, try_end_pc)` enclosing `cur_pc`—selecting the narrowest span and preferring typed `catch` handlers over catch-all `finally` entries on equal spans. When a handler matches, the VM releases `try_ref_regs` (preserving `exc_val`), writes `exc_val` into `handler.catch_reg`, and jumps to `handler.handler_pc`. When no handler matches in a frame, the VM releases every register in `func.reference_registers` (invoking destructors as counts reach zero) and pops the `CallFrame`; if unwinding exhausts all frames down to `target_depth`, any retained flight reference is released and the VM returns `RuntimeError::UserException` (`R0014`). See [Runtime Unwinding](../../../runtime/memory/unwinding.md) and [Runtime Traps](../../../runtime/errors/runtime_traps.md) for trap codes.
+When the VM executes `OpCode::Throw`, `execute_throw` in `crates/solix-runtime/src/vm/fast.rs` synchronizes `caller_frame.pc` and safeguards the thrown object's ARC reference count: if `exc_reg` is an owned local (`func.reference_registers`) or temporary (`exc_reg >= func.param_count`), the VM clears that register slot to `Value::Null` to move ownership into flight; if `exc_reg` is a borrowed parameter, it calls `inc_ref` so popping the throwing frame will not drop the object. It then loops up the call stack, searching `func.exception_handlers` for intervals `[try_start_pc, try_end_pc)` enclosing `cur_pc`, selecting the narrowest span and preferring typed `catch` handlers over catch-all `finally` entries on equal spans. When a handler matches, the VM releases `try_ref_regs` (preserving `exc_val`), writes `exc_val` into `handler.catch_reg`, and jumps to `handler.handler_pc`. When no handler matches in a frame, the VM releases every register in `func.reference_registers` (invoking destructors as counts reach zero) and pops the `CallFrame`; if unwinding exhausts all frames down to `target_depth`, any retained flight reference is released and the VM returns `RuntimeError::UserException` (`R0014`). See [Runtime Unwinding](../../../runtime/memory/unwinding.md) and [Runtime Traps](../../../runtime/errors/runtime_traps.md) for trap codes.
 
 ## Verified Examples and Anti-Patterns
 
@@ -118,15 +118,15 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Control Flow Index](README.md) — Lists all branching, looping, jump, and exception-handling statements.
-- [Try Statement](try.md) — Establishes guarded PC intervals intercepted when `throw` unwinds.
-- [Catch Clause](catch.md) — Matches thrown exception instances by class hierarchy (`is_instance_of`).
-- [Finally Clause](finally.md) — Executes cleanup blocks along unwinding paths via `finally_pc` and pending rethrow.
-- [Exception Tables Emitter](../../../compilation/pipeline/emitter/exception_tables.md) — Explains `ExceptionHandlerEntry` generation consumed during `OpCode::Throw`.
-- [Runtime Unwinding](../../../runtime/memory/unwinding.md) — Specifies `execute_throw`, reference ownership transfer, and frame cleanup.
-- [Runtime Traps](../../../runtime/errors/runtime_traps.md) — Documents `R0014` (`UserException`) and `R0005` (`NullReferenceAccess`).
+- [Control Flow Index](README.md): Lists all branching, looping, jump, and exception-handling statements.
+- [Try Statement](try.md): Establishes guarded PC intervals intercepted when `throw` unwinds.
+- [Catch Clause](catch.md): Matches thrown exception instances by class hierarchy (`is_instance_of`).
+- [Finally Clause](finally.md): Executes cleanup blocks along unwinding paths via `finally_pc` and pending rethrow.
+- [Exception Tables Emitter](../../../compilation/pipeline/emitter/exception_tables.md): Explains `ExceptionHandlerEntry` generation consumed during `OpCode::Throw`.
+- [Runtime Unwinding](../../../runtime/memory/unwinding.md): Specifies `execute_throw`, reference ownership transfer, and frame cleanup.
+- [Runtime Traps](../../../runtime/errors/runtime_traps.md): Documents `R0014` (`UserException`) and `R0005` (`NullReferenceAccess`).
 
 ### Used By / Referenced From
-- [Control Flow Index](README.md) — Indexes `throw` as Solix's exception-raising statement.
-- [Statements Index](../README.md) — Top-level statement specification hierarchy.
-- [Error Handling Guide](../../../../guide/10_error_handling.md) — Introduces `throw` alongside `try`/`catch`/`finally`.
+- [Control Flow Index](README.md): Indexes `throw` as Solix's exception-raising statement.
+- [Statements Index](../README.md): Top-level statement specification hierarchy.
+- [Error Handling Guide](../../../../guide/10_error_handling.md): Introduces `throw` alongside `try`/`catch`/`finally`.

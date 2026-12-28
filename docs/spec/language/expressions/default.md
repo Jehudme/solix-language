@@ -15,7 +15,7 @@ The `default(Type)` expression produces the canonical zero-initialized or `null`
 Because the `default` keyword also introduces the fallback branch in [`switch`](../statements/control_flow/switch.md) statements (`default:`), `parse_primary` treats `TokenKind::KeywordDefault` as an expression start only inside expression positions, requiring parenthesized `type_annotation` syntax `(Type)` (`E0160` and `E0104` if parentheses are missing). Pass 3 in `pass3_type_checking.rs` resolves `target_type` directly via `resolve_type_annotation()` and assigns the expression that exact semantic [`Type`](../types.md).
 
 > [!NOTE]
-> For all reference types—including classes, interfaces, `string`, `ElementType[]` arrays, `tuple<...>`, and `RetType(*)(ParamType)` function pointers—`default(Type)` always evaluates to `Value::Null` without calling constructors or allocating on the `VirtualHeap`.
+> For all reference types, including classes, interfaces, `string`, `ElementType[]` arrays, `tuple<...>`, and `RetType(*)(ParamType)` function pointers, `default(Type)` always evaluates to `Value::Null` without calling constructors or allocating on the `VirtualHeap`.
 
 During bytecode lowering in `emitter.rs`, `Expression::Default` selects the minimal immediate instruction for the resolved or monomorphized type (`LoadBool` for `bool`, `LoadI32` for `char` and up to 32-bit integers, `LoadI64` for 64-bit integers, `LoadConst` with `0.0` for floats, and `LoadNull` for references), emitting zero heap allocations and requiring no reference-count increment.
 
@@ -27,7 +27,7 @@ During bytecode lowering in `emitter.rs`, `Expression::Default` selects the mini
 default_expr ::= "default" "(" type_annotation ")" ;
 ```
 
-In `parser.rs`, encountering `TokenKind::KeywordDefault` inside `parse_primary()` consumes `default` and requires an opening `(` (`E0160` `ExpectedOpenParen` if missing). It then invokes `parse_type_annotation()`—supporting primitives, `::`-qualified nominal paths (`E0157` if `.` is used), generic types, tuples, function pointers, and `[]` array brackets, while rejecting non-type tokens with `E0105` (`ExpectedTypeName`)—and closes with `consume_close_paren()` (`E0104` `ExpectedClosingDelimiter` in [Parser Errors](../../compilation/diagnostics/parser_errors.md)).
+In `parser.rs`, encountering `TokenKind::KeywordDefault` inside `parse_primary()` consumes `default` and requires an opening `(` (`E0160` `ExpectedOpenParen` if missing). It then invokes `parse_type_annotation()`, supporting primitives, `::`-qualified nominal paths (`E0157` if `.` is used), generic types, tuples, function pointers, and `[]` array brackets, while rejecting non-type tokens with `E0105` (`ExpectedTypeName`), and closes with `consume_close_paren()` (`E0104` `ExpectedClosingDelimiter` in [Parser Errors](../../compilation/diagnostics/parser_errors.md)).
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
@@ -120,14 +120,14 @@ Each invalid case is caught at parse or bind time before bytecode emission, ensu
 ## References
 
 ### Uses / Redirects To
-- [Static Type System](../types.md) — Defines `type_annotation` grammar, scalar widths, and reference nullability.
-- [`const` Modifier](../modifiers/const.md) — Explains `default(Type)` eligibility in constant initializers.
-- [Generic Declarations](../statements/declarations/generic.md) — Explains generic type parameter instantiation for `default(ValueType)`.
-- [Monomorphizer](../../compilation/pipeline/optimizer/monomorphizer.md) — Documents concrete specialization of generic `default(ValueType)` calls.
-- [Bytecode Emitter](../../compilation/pipeline/emitter/bytecode_emitter.md) — Details `LoadI32`, `LoadI64`, `LoadBool`, `LoadConst`, and `LoadNull` lowering.
-- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md) — Specifies `R0005` (`NullReferenceAccess`) when dereferencing null default references.
+- [Static Type System](../types.md): Defines `type_annotation` grammar, scalar widths, and reference nullability.
+- [`const` Modifier](../modifiers/const.md): Explains `default(Type)` eligibility in constant initializers.
+- [Generic Declarations](../statements/declarations/generic.md): Explains generic type parameter instantiation for `default(ValueType)`.
+- [Monomorphizer](../../compilation/pipeline/optimizer/monomorphizer.md): Documents concrete specialization of generic `default(ValueType)` calls.
+- [Bytecode Emitter](../../compilation/pipeline/emitter/bytecode_emitter.md): Details `LoadI32`, `LoadI64`, `LoadBool`, `LoadConst`, and `LoadNull` lowering.
+- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md): Specifies `R0005` (`NullReferenceAccess`) when dereferencing null default references.
 
 ### Used By / Referenced From
-- [Expressions Index](README.md) — Parent catalog of all Solix expression forms.
-- [Expression Statement](../statements/expression_statement.md) — Explains why bare `default(Type);` is rejected (`E0324`).
-- [Runtime ISA](../../runtime/execution/isa.md) — Documents the immediate-load and null-load opcodes generated by `default(Type)`.
+- [Expressions Index](README.md): Parent catalog of all Solix expression forms.
+- [Expression Statement](../statements/expression_statement.md): Explains why bare `default(Type);` is rejected (`E0324`).
+- [Runtime ISA](../../runtime/execution/isa.md): Documents the immediate-load and null-load opcodes generated by `default(Type)`.

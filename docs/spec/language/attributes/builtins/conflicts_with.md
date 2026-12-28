@@ -25,4 +25,4 @@ Generic meta-attribute (`@ConflictsWith<T : Attribute>`) declaring symmetric mut
 - [Built-in Attributes Index](../builtins.md) · [`@Requires`](requires.md) · [Attributes Overview](../README.md)
 
 ### Used By / Referenced From
-- [Built-in Attributes Index](../builtins.md) — Indexes this built-in attribute.
+- [Built-in Attributes Index](../builtins.md): Indexes this built-in attribute.

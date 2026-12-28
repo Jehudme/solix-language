@@ -1,4 +1,4 @@
-# `solix init` — Existing Directory Manifest Initialization
+# `solix init` - Existing Directory Manifest Initialization
 
 | Field | Value |
 | :--- | :--- |
@@ -64,10 +64,10 @@ Initialized 'manifest.yaml' for project 'legacy_cli' in '/path/to/legacy_tool'
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Parent CLI subcommand registry indexing all 19 `solix` commands.
-- [CLI Dispatcher](../cli/dispatcher.md) — Documents top-level `clap` parsing and command routing.
-- [Manifest Schema](../../compilation/project_config/manifest_schema.md) — Defines the `manifest.yaml` configuration and profile fields emitted by `solix init`.
+- [Commands Index](README.md): Parent CLI subcommand registry indexing all 19 `solix` commands.
+- [CLI Dispatcher](../cli/dispatcher.md): Documents top-level `clap` parsing and command routing.
+- [Manifest Schema](../../compilation/project_config/manifest_schema.md): Defines the `manifest.yaml` configuration and profile fields emitted by `solix init`.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Lists `solix init` as the existing-directory manifest initializer.
-- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Demonstrates `solix init` in the introductory CLI walkthrough.
+- [Commands Index](README.md): Lists `solix init` as the existing-directory manifest initializer.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md): Demonstrates `solix init` in the introductory CLI walkthrough.

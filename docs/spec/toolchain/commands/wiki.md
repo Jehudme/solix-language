@@ -1,4 +1,4 @@
-# `solix wiki` — Bundled Offline Documentation & Search Portal
+# `solix wiki` - Bundled Offline Documentation & Search Portal
 
 | Field | Value |
 | :--- | :--- |
@@ -30,7 +30,8 @@ Positional arguments:
 | :--- | :--- | :--- | :--- |
 | `--search` (`--topic`) | `<QUERY>` | `None` | Explicit search query flag; takes precedence over positional `[TOPIC]`. |
 | `--no-open` | flag | `false` | Print the resolved `index.html` path (and `Search target:` `file://` URI if queried) without launching a browser. |
-| `-o`, `--output` | `<DIR>` | `None` | Export a standalone copy of the offline HTML documentation portal into `<DIR>` and target it for subsequent flags. |
+| `-o`, `--output` | `<PATH>` | `None` | Export the offline documentation portal to directory `<PATH>`, or create a deflated `.zip` archive when `<PATH>` ends with `.zip` (with `--pkg`). |
+| `--raw` | flag | `false` | Export raw Markdown package docs instead of rendered HTML (use with `--pkg`; supports both directories and `.zip` outputs). |
 | `--path` | flag | `false` | Print only the raw canonical filesystem path to `index.html` with no banner and without opening a browser. |
 | `--pkg` | `<TARGET>` | `None` | Render offline HTML docs from bundled `docs/` for a project folder (`is_dir()`), `.slxp`/`.slxarc` archive (`is_file()`), or installed package `<name>[@<version>]`, including all direct dependencies and transitive `visibility: public` dependencies under `dependencies/<name>/`. |
 | `--pkg-dir` | `<DIR>` | `None` | Optional package store root directory override when resolving `--pkg` and dependencies. |
@@ -83,11 +84,11 @@ solix wiki --path
 ## References
 
 ### Uses / Redirects To
-- [Commands Index](README.md) — Lists `solix wiki` alongside peer CLI subcommands in the toolchain command catalog.
-- [CLI Dispatcher](../cli/dispatcher.md) — Defines global CLI routing, `--version`, and clap argument parsing for `WikiArgs`.
-- [Wiki Generator Tool](../tools/wiki_generator.md) — Documents the static HTML portal builder and `search_index.js` generation.
-- [Embedded Assets](../cli/embedded_assets.md) — Specifies how compile-time embedded documentation assets are extracted and cached on disk.
+- [Commands Index](README.md): Lists `solix wiki` alongside peer CLI subcommands in the toolchain command catalog.
+- [CLI Dispatcher](../cli/dispatcher.md): Defines global CLI routing, `--version`, and clap argument parsing for `WikiArgs`.
+- [Wiki Generator Tool](../tools/wiki_generator.md): Documents the static HTML portal builder and `search_index.js` generation.
+- [Embedded Assets](../cli/embedded_assets.md): Specifies how compile-time embedded documentation assets are extracted and cached on disk.
 
 ### Used By / Referenced From
-- [Commands Index](README.md) — Indexes `solix wiki` as the offline documentation portal command.
-- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Introduces `solix wiki` in the user-facing CLI walkthrough.
+- [Commands Index](README.md): Indexes `solix wiki` as the offline documentation portal command.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md): Introduces `solix wiki` in the user-facing CLI walkthrough.

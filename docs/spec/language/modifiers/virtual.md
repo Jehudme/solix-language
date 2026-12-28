@@ -10,7 +10,7 @@
 
 ## Summary
 
-The `virtual` modifier enables dynamic runtime polymorphism on concrete class instance methods. Unlike [`abstract`](abstract.md) methods—which omit a body and force subclasses to supply an implementation—a `virtual` method provides a complete default implementation in the declaring class while explicitly opting into subclass replacement via [`override`](override.md). Without `virtual`, concrete instance methods are non-overridable by default, protecting invariants against accidental shadowing or behavioral hijacking across deep class hierarchies.
+The `virtual` modifier enables dynamic runtime polymorphism on concrete class instance methods. Unlike [`abstract`](abstract.md) methods, which omit a body and force subclasses to supply an implementation, a `virtual` method provides a complete default implementation in the declaring class while explicitly opting into subclass replacement via [`override`](override.md). Without `virtual`, concrete instance methods are non-overridable by default, protecting invariants against accidental shadowing or behavioral hijacking across deep class hierarchies.
 
 Solix makes dynamic overriding opt-in rather than implicit so compiler phases and runtime engineers can tell directly from a class declaration which methods form stable extension points. Requiring `virtual` on the base method and `override` on the subclass implementation eliminates silent signature mismatches and makes vtable polymorphism explicit at every boundary. At the same time, the [AST Function & Method Inliner](../../compilation/pipeline/optimizer/ast_inliner.md) can safely inline non-virtual concrete methods when eligible while preserving dynamic vtable dispatch for `virtual` slots.
 
@@ -136,17 +136,17 @@ Every error above is caught deterministically during binder hierarchy and type-c
 ## References
 
 ### Uses / Redirects To
-- [Modifiers Index](README.md) — Parent overview of all 14 declaration and member modifiers in Solix.
-- [Override Modifier](override.md) — Required subclass modifier for replacing an inherited `virtual` method.
-- [Abstract Modifier](abstract.md) — Bodyless inheritance contract modifier for `abstract` classes and methods.
-- [Final Modifier](final.md) — Seals classes or overridden methods against further inheritance.
-- [Parser Errors](../../compilation/diagnostics/parser_errors.md) — Diagnostic reference for `E0117`, `E0130`, `E0172`, `E0173`, `E0185`, and `E0196`–`E0200`.
-- [Binder Errors](../../compilation/diagnostics/binder_errors.md) — Diagnostic reference for `E0207`, `E0267`, `E0274`, `E0275`, `E0276`, `E0283`, and `E0320`.
-- [Bytecode Quickening](../../runtime/execution/quickening.md) — Runtime monomorphic inline caching transforming `CallVirtual` into `CallVirtualDirect`.
-- [Objects & Vtables](../../runtime/execution/objects_and_vtables.md) — Memory layout of class vtables and dynamic slot resolution.
+- [Modifiers Index](README.md): Parent overview of all 14 declaration and member modifiers in Solix.
+- [Override Modifier](override.md): Required subclass modifier for replacing an inherited `virtual` method.
+- [Abstract Modifier](abstract.md): Bodyless inheritance contract modifier for `abstract` classes and methods.
+- [Final Modifier](final.md): Seals classes or overridden methods against further inheritance.
+- [Parser Errors](../../compilation/diagnostics/parser_errors.md): Diagnostic reference for `E0117`, `E0130`, `E0172`, `E0173`, `E0185`, and `E0196`–`E0200`.
+- [Binder Errors](../../compilation/diagnostics/binder_errors.md): Diagnostic reference for `E0207`, `E0267`, `E0274`, `E0275`, `E0276`, `E0283`, and `E0320`.
+- [Bytecode Quickening](../../runtime/execution/quickening.md): Runtime monomorphic inline caching transforming `CallVirtual` into `CallVirtualDirect`.
+- [Objects & Vtables](../../runtime/execution/objects_and_vtables.md): Memory layout of class vtables and dynamic slot resolution.
 
 ### Used By / Referenced From
-- [Modifiers Index](README.md) — Indexes `virtual` under Dynamic Dispatch for instance methods.
-- [Method Declaration](../statements/declarations/method.md) — Details `virtual` among allowed class method modifiers.
-- [Destructor Declaration](../statements/declarations/destructor.md) — References `E0320` prohibition against calling `virtual` methods on `this` during teardown.
-- [Classes & OOP Guide](../../../guide/08_classes_and_oop.md) — Demonstrates inheritance hierarchies and polymorphic dispatch.
+- [Modifiers Index](README.md): Indexes `virtual` under Dynamic Dispatch for instance methods.
+- [Method Declaration](../statements/declarations/method.md): Details `virtual` among allowed class method modifiers.
+- [Destructor Declaration](../statements/declarations/destructor.md): References `E0320` prohibition against calling `virtual` methods on `this` during teardown.
+- [Classes & OOP Guide](../../../guide/08_classes_and_oop.md): Demonstrates inheritance hierarchies and polymorphic dispatch.

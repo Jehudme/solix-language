@@ -12,7 +12,7 @@
 
 `CompilerTelemetry` and `PhaseMetric` record wall-clock stage latencies, source and token counts, emitted instruction counts, final binary container sizes, and overall compilation throughput for every run of `CompilationPipeline::execute`. Both structs live in `crates/solix-compilation/src/telemetry.rs` under `#![forbid(unsafe_code)]` and derive `serde::Serialize` and `serde::Deserialize` so CLI flags such as `--time` and automated benchmark harnesses can inspect or export structured build metrics directly.
 
-Mechanically, `CompilationPipeline::execute` starts a total wall-clock timer before the first phase and wraps each individual `phase.run(context)` call in a per-phase `std::time::Instant` timer. Each executed phase appends a `PhaseMetric { name, duration_us }` entry to a local vector, and once the phase loop finishes—whether by completion or early `PhaseDecision::Halt`—the pipeline aggregates `context.sources`, `context.tokens`, and `context.emission_artifacts` into `context.telemetry`.
+Mechanically, `CompilationPipeline::execute` starts a total wall-clock timer before the first phase and wraps each individual `phase.run(context)` call in a per-phase `std::time::Instant` timer. Each executed phase appends a `PhaseMetric { name, duration_us }` entry to a local vector, and once the phase loop finishes, whether by completion or early `PhaseDecision::Halt`, the pipeline aggregates `context.sources`, `context.tokens`, and `context.emission_artifacts` into `context.telemetry`.
 
 > [!NOTE]
 > When summing `source_bytes`, `CompilationPipeline::execute` explicitly excludes any entry whose `source_name` equals `"<inliner_synthetic>"` so AST inliner scratch buffers do not inflate reported input byte counts or throughput.
@@ -54,11 +54,11 @@ If `context.emission_artifacts` is `Some(artifacts)`, `total_instructions` sums 
 ## References
 
 ### Uses / Redirects To
-- [Inputs Index](README.md) — Parent category overview indexing all compiler input and context contracts.
-- [Pluggable Compilation Phases (`CompilationPhase`)](phase_plugins.md) — Defines `CompilationPhase::name()` and `PhaseDecision` flow control instrumented by `CompilationPipeline::execute`.
-- [Pipeline Index](../pipeline/README.md) — Documents the standard compilation stages whose timings appear in `CompilerTelemetry::phases`.
+- [Inputs Index](README.md): Parent category overview indexing all compiler input and context contracts.
+- [Pluggable Compilation Phases (`CompilationPhase`)](phase_plugins.md): Defines `CompilationPhase::name()` and `PhaseDecision` flow control instrumented by `CompilationPipeline::execute`.
+- [Pipeline Index](../pipeline/README.md): Documents the standard compilation stages whose timings appear in `CompilerTelemetry::phases`.
 
 ### Used By / Referenced From
-- [Inputs Index](README.md) — Indexes this specification as the normative reference for `CompilerTelemetry` and `PhaseMetric`.
-- [Toolchain Check Command](../../toolchain/commands/check.md) — Consumes `CompilerTelemetry` when reporting `--time` diagnostics on check runs.
-- [Toolchain Compile Command](../../toolchain/commands/compile.md) — Consumes `CompilerTelemetry` for `--time` reporting and binary size telemetry.
+- [Inputs Index](README.md): Indexes this specification as the normative reference for `CompilerTelemetry` and `PhaseMetric`.
+- [Toolchain Check Command](../../toolchain/commands/check.md): Consumes `CompilerTelemetry` when reporting `--time` diagnostics on check runs.
+- [Toolchain Compile Command](../../toolchain/commands/compile.md): Consumes `CompilerTelemetry` for `--time` reporting and binary size telemetry.

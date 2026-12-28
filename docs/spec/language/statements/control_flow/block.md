@@ -12,7 +12,7 @@
 
 A block statement (`{ ... }`) is a compound lexical scope enclosing an ordered sequence of zero or more executable statements. Represented by `BlockStatement` inside the `Statement::Block` AST variant, a block serves both as the mandatory body container for functions, methods, constructors, destructors, operator overloads, `try`/`catch`/`finally` handlers, and block-bodied lambdas, and as a composable lexical scoping unit inside `if`, `else`, loops, `switch` arms, or nested standalone `{ ... }` regions.
 
-Solix binds lexical block boundaries directly to name visibility, register allocation, and Automatic Reference Counting (ARC) reclamation so object lifetimes remain deterministic without garbage-collection pauses. Whenever execution leaves a block—whether by normal fallthrough past the closing brace `}` or by a non-local jump (`break`, `continue`, `return`, or `throw`)—all heap-allocated reference variables declared inside that block are decremented via `OpCode::DecRef`, and their virtual registers are returned to the function frame's free pool for reuse in subsequent sibling scopes.
+Solix binds lexical block boundaries directly to name visibility, register allocation, and Automatic Reference Counting (ARC) reclamation so object lifetimes remain deterministic without garbage-collection pauses. Whenever execution leaves a block, whether by normal fallthrough past the closing brace `}` or by a non-local jump (`break`, `continue`, `return`, or `throw`), all heap-allocated reference variables declared inside that block are decremented via `OpCode::DecRef`, and their virtual registers are returned to the function frame's free pool for reuse in subsequent sibling scopes.
 
 > [!NOTE]
 > User-written blocks are always statements (`BlockStatement`) that do not yield values. During optimization, the [AST Inliner](../../../compilation/pipeline/optimizer/ast_inliner.md) synthesizes an internal `Expression::Block` node to inline expression-producing callees into temporary registers while preserving the exact same lexical ARC scope cleanup rules.
@@ -25,7 +25,7 @@ Mechanically, a block statement flows cleanly through every compiler phase. Duri
 block ::= "{" { statement_in_block } "}" ;
 ```
 
-In `parser.rs`, `ParserState::parse_block` consumes a leading `PunctuationOpenBrace` (`{`), emitting `E0139` (`ExpectedBlock`) immediately if the opening brace is missing in a context that mandates a block—such as a callable body, `try`, `catch`, or `finally` clause. Once `{` is matched, the parser increments `self.scope_depth` (marking `inside_function()` as `true` for downstream `return` validation) and repeatedly calls `parse_statement_in_block()` until it encounters `PunctuationCloseBrace` (`}`) or end-of-file. If EOF is reached before a matching `}`, the parser records `E0161` (`ExpectedCloseBrace`) and returns the partially recovered `BlockStatement` spanning from `{` to the EOF coordinate.
+In `parser.rs`, `ParserState::parse_block` consumes a leading `PunctuationOpenBrace` (`{`), emitting `E0139` (`ExpectedBlock`) immediately if the opening brace is missing in a context that mandates a block, such as a callable body, `try`, `catch`, or `finally` clause. Once `{` is matched, the parser increments `self.scope_depth` (marking `inside_function()` as `true` for downstream `return` validation) and repeatedly calls `parse_statement_in_block()` until it encounters `PunctuationCloseBrace` (`}`) or end-of-file. If EOF is reached before a matching `}`, the parser records `E0161` (`ExpectedCloseBrace`) and returns the partially recovered `BlockStatement` spanning from `{` to the EOF coordinate.
 
 Inside a block, `parse_statement_in_block()` dispatches structured control-flow keywords, nested `{ ... }` blocks, `const` and typed [Local Variable Declarations](../declarations/variable.md), and side-effecting [Expression Statements](../expression_statement.md). Empty statements (`;`) are explicitly disallowed and emit `E0192` (`UnexpectedSemicolon`). When an individual inner statement raises a `ParsingError`, `parse_block` records the diagnostic and invokes `synchronize_in_block()`, which tracks an `inner_brace_depth` counter so it skips past any nested `{ ... }` sub-blocks and stops cleanly at a top-level `;` or the start of the next control-flow keyword (`if`, `while`, `do`, `for`, `switch`, `try`, `throw`, `return`, `break`, `continue`, `const`, `assert`, `exit`).
 
@@ -117,18 +117,18 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Control Flow Index](README.md) — Lists all sixteen Solix control-flow statements and clauses in this category.
-- [Local Variable Declaration](../declarations/variable.md) — Specifies block-scoped `[const] Type name [= expr];` binding rules and `E0202` duplicate checks.
-- [Expression Statement](../expression_statement.md) — Specifies valid side-effecting statements inside blocks and `E0192` empty-semicolon rejection.
-- [Register Allocator](../../../compilation/pipeline/emitter/register_allocator.md) — Documents `enter_scope()`, `exit_scope()`, `scopes_allocated_from()`, and register recycling.
-- [ARC Insertion](../../../compilation/pipeline/emitter/arc_insertion.md) — Explains compiler `OpCode::DecRef` insertion on block exits and non-local jumps.
-- [ARC Memory Model](../../../runtime/memory/arc.md) — Defines runtime reference-count decrements and zero-count object deallocation.
-- [Parser Errors](../../../compilation/diagnostics/parser_errors.md) — Catalogs `E0117`, `E0120`, `E0128`, `E0139`, `E0155`, `E0161`, `E0192`, and `E0195`.
-- [Binder Errors](../../../compilation/diagnostics/binder_errors.md) — Catalogs `E0202` (`DuplicateSymbol`) and `E0212` (`MissingReturn`).
+- [Control Flow Index](README.md): Lists all sixteen Solix control-flow statements and clauses in this category.
+- [Local Variable Declaration](../declarations/variable.md): Specifies block-scoped `[const] Type name [= expr];` binding rules and `E0202` duplicate checks.
+- [Expression Statement](../expression_statement.md): Specifies valid side-effecting statements inside blocks and `E0192` empty-semicolon rejection.
+- [Register Allocator](../../../compilation/pipeline/emitter/register_allocator.md): Documents `enter_scope()`, `exit_scope()`, `scopes_allocated_from()`, and register recycling.
+- [ARC Insertion](../../../compilation/pipeline/emitter/arc_insertion.md): Explains compiler `OpCode::DecRef` insertion on block exits and non-local jumps.
+- [ARC Memory Model](../../../runtime/memory/arc.md): Defines runtime reference-count decrements and zero-count object deallocation.
+- [Parser Errors](../../../compilation/diagnostics/parser_errors.md): Catalogs `E0117`, `E0120`, `E0128`, `E0139`, `E0155`, `E0161`, `E0192`, and `E0195`.
+- [Binder Errors](../../../compilation/diagnostics/binder_errors.md): Catalogs `E0202` (`DuplicateSymbol`) and `E0212` (`MissingReturn`).
 
 ### Used By / Referenced From
-- [Control Flow Index](README.md) — Indexes `BlockStatement` as the foundational lexical scope container for all control-flow bodies.
-- [Statements Index](../README.md) — Categorizes block-scoped statements as distinct from top-level and class-level declarations.
-- [Expression Statement](../expression_statement.md) — Executes sequentially inside `BlockStatement` scopes.
-- [If Branch Statement](if.md) — Uses `BlockStatement` bodies whenever a branch executes multiple statements or declares local variables.
-- [Switch Statement](switch.md) — Allows nested `BlockStatement` scopes inside `case` and `default` arms to isolate local lifetimes.
+- [Control Flow Index](README.md): Indexes `BlockStatement` as the foundational lexical scope container for all control-flow bodies.
+- [Statements Index](../README.md): Categorizes block-scoped statements as distinct from top-level and class-level declarations.
+- [Expression Statement](../expression_statement.md): Executes sequentially inside `BlockStatement` scopes.
+- [If Branch Statement](if.md): Uses `BlockStatement` bodies whenever a branch executes multiple statements or declares local variables.
+- [Switch Statement](switch.md): Allows nested `BlockStatement` scopes inside `case` and `default` arms to isolate local lifetimes.

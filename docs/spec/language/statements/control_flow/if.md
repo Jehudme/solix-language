@@ -28,18 +28,18 @@ branch_statement ::= block | statement_without_solitary_declaration ;
 
 In `parser.rs`, `ParserState::parse_if_statement` consumes `KeywordIf` and immediately requires `PunctuationOpenParen` (`(`), emitting `E0160` (`ExpectedOpenParen`) if missing. Before invoking `parse_expression()`, it checks whether the next token is `PunctuationCloseParen` (`)`), immediately rejecting empty headers like `if ()` with `E0189` (`ExpectedConditionInIf`). After parsing the arbitrary condition expression, the parser requires the closing `)` (`E0104` `ExpectedClosingDelimiter`), parses `then_branch` via `parse_branch_statement()`, and greedily checks for `KeywordElse`.
 
-Using `parse_branch_statement()` rather than raw `parse_statement()` enforces Solix's structural hygiene rule on single-statement branches: if the branch begins with `KeywordConst` or passes `is_declaration_start()` (indicating a typed local variable declaration without `{ ... }`), the parser records `E0120` (`SolitaryDeclarationInBranchOrLoop`) before continuing recovery. Single non-declaration statements—such as `return`, `break`, `continue`, `throw`, nested `if`, loops, or expression statements like `counter++;`—remain valid without braces, while multi-statement branches or branches declaring local variables must use `{ ... }`. If a developer misspells `if` immediately before `(...) { ... }`, `parse_statement_in_block` only applies Levenshtein typo detection (`E0158`) to identifiers of length 3 or more; for `if` specifically, misspelled 3-to-8-character identifiers within edit distance `2` (such as `iff` or `ifi`) emit `E0158` (`UnknownControlFlowKeyword`).
+Using `parse_branch_statement()` rather than raw `parse_statement()` enforces Solix's structural hygiene rule on single-statement branches: if the branch begins with `KeywordConst` or passes `is_declaration_start()` (indicating a typed local variable declaration without `{ ... }`), the parser records `E0120` (`SolitaryDeclarationInBranchOrLoop`) before continuing recovery. Single non-declaration statements, such as `return`, `break`, `continue`, `throw`, nested `if`, loops, or expression statements like `counter++;`, remain valid without braces, while multi-statement branches or branches declaring local variables must use `{ ... }`. If a developer misspells `if` immediately before `(...) { ... }`, `parse_statement_in_block` only applies Levenshtein typo detection (`E0158`) to identifiers of length 3 or more; for `if` specifically, misspelled 3-to-8-character identifiers within edit distance `2` (such as `iff` or `ifi`) emit `E0158` (`UnknownControlFlowKeyword`).
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
-`IfStatement` is valid solely inside executable statement contexts—callable bodies, nested blocks, loops, exception handlers, and `switch` clauses—and rejects file top-level (`E0195`), class body (`E0128`), and modifier-prefixed (`E0117`, `E0155`) placement. The statement itself accepts no modifiers.
+`IfStatement` is valid solely inside executable statement contexts, callable bodies, nested blocks, loops, exception handlers, and `switch` clauses, and rejects file top-level (`E0195`), class body (`E0128`), and modifier-prefixed (`E0117`, `E0155`) placement. The statement itself accepts no modifiers.
 
 Type checking in `visit_if_statement` evaluates `node.condition` via `evaluate_expression_type` (left-to-right operand evaluation for all subexpressions inside the condition, including short-circuit `&&` and `||` operators) and checks `cond_type != Type::Primitive(PrimitiveKind::Bool)`. Because no implicit numeric-to-`bool`, `char`-to-`bool`, or reference-nullability conversion exists in Solix ([Bool Primitive](../../primitives/bool.md)), expressions such as `if (item_count)` or `if (user_record)` emit `E0203` (`TypeMismatch`, expected `bool`). Callers must write explicit comparisons (`item_count != 0`, `user_record != null`, or `flag_value == true`).
 
 > [!IMPORTANT]
 > Pass 3 tracks flow-sensitive definite local initialization (`initialized_locals`) across `if` branches. Assignments performed exclusively inside a single-arm `if (cond) { local_var = 1; }` without an `else` branch do **not** leave `local_var` definitely initialized after the `if`, so reading `local_var` afterward still triggers `E0272` (`UninitializedVariable`).
 
-When `else_branch` is present, `visit_if_statement` snapshots `before_if`, visits `then_branch` to obtain `after_then` and `then_terminates = statement_definitely_returns(&node.then_branch)`, restores `before_if` before visiting `else_branch`, and computes the post-`if` state as follows: if neither arm definitely terminates (`return`, `throw`, or `exit`), `initialized_locals` becomes the intersection `after_then ∩ after_else`; if only `else_branch` definitely terminates, `after_then` survives; if only `then_branch` definitely terminates, `after_else` survives. Correspondingly, `statement_definitely_returns` reports `true` for an `IfStatement` if and only if `else_branch` is present and both `then_branch` and `else_branch` satisfy `statement_definitely_returns`—a requirement checked by `E0212` (`MissingReturn`) in non-void methods.
+When `else_branch` is present, `visit_if_statement` snapshots `before_if`, visits `then_branch` to obtain `after_then` and `then_terminates = statement_definitely_returns(&node.then_branch)`, restores `before_if` before visiting `else_branch`, and computes the post-`if` state as follows: if neither arm definitely terminates (`return`, `throw`, or `exit`), `initialized_locals` becomes the intersection `after_then ∩ after_else`; if only `else_branch` definitely terminates, `after_then` survives; if only `then_branch` definitely terminates, `after_else` survives. Correspondingly, `statement_definitely_returns` reports `true` for an `IfStatement` if and only if `else_branch` is present and both `then_branch` and `else_branch` satisfy `statement_definitely_returns`, a requirement checked by `E0212` (`MissingReturn`) in non-void methods.
 
 ## Ownership, Lowering, and Runtime Behavior
 
@@ -117,15 +117,15 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Else Branch Clause](else.md) — Specifies the optional `else` and `else if` fallback branch attached to `IfStatement`.
-- [Block Statement](block.md) — Specifies braced branch bodies required for multiple statements or local variable declarations (`E0120`).
-- [Bool Primitive](../../primitives/bool.md) — Defines the strict `bool` type required by `if` predicates (`E0203`).
-- [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md) — Details `JumpIfFalse` and `Jump` instruction emission and offset backpatching.
-- [Bytecode Optimizer](../../../compilation/pipeline/optimizer/bytecode_optimizer.md) — Documents compare-and-branch superinstruction fusion (`JumpIfLtI32`–`JumpIfNeqI32`, `JumpIfI32Imm`).
-- [Parser Errors](../../../compilation/diagnostics/parser_errors.md) — Catalogs `E0104`, `E0120`, `E0158`, `E0160`, and `E0189`.
-- [Binder Errors](../../../compilation/diagnostics/binder_errors.md) — Catalogs `E0203` (`TypeMismatch`), `E0212` (`MissingReturn`), and `E0272` (`UninitializedVariable`).
+- [Else Branch Clause](else.md): Specifies the optional `else` and `else if` fallback branch attached to `IfStatement`.
+- [Block Statement](block.md): Specifies braced branch bodies required for multiple statements or local variable declarations (`E0120`).
+- [Bool Primitive](../../primitives/bool.md): Defines the strict `bool` type required by `if` predicates (`E0203`).
+- [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md): Details `JumpIfFalse` and `Jump` instruction emission and offset backpatching.
+- [Bytecode Optimizer](../../../compilation/pipeline/optimizer/bytecode_optimizer.md): Documents compare-and-branch superinstruction fusion (`JumpIfLtI32`–`JumpIfNeqI32`, `JumpIfI32Imm`).
+- [Parser Errors](../../../compilation/diagnostics/parser_errors.md): Catalogs `E0104`, `E0120`, `E0158`, `E0160`, and `E0189`.
+- [Binder Errors](../../../compilation/diagnostics/binder_errors.md): Catalogs `E0203` (`TypeMismatch`), `E0212` (`MissingReturn`), and `E0272` (`UninitializedVariable`).
 
 ### Used By / Referenced From
-- [Control Flow Index](README.md) — Indexes `IfStatement` among Solix's conditional branching statements.
-- [Else Branch Clause](else.md) — Attaches strictly as the optional fallback arm of an `IfStatement`.
-- [Control Flow Guide](../../../../guide/06_control_flow.md) — Introduces `if` / `else if` / `else` syntax in user-facing tutorials.
+- [Control Flow Index](README.md): Indexes `IfStatement` among Solix's conditional branching statements.
+- [Else Branch Clause](else.md): Attaches strictly as the optional fallback arm of an `IfStatement`.
+- [Control Flow Guide](../../../../guide/06_control_flow.md): Introduces `if` / `else if` / `else` syntax in user-facing tutorials.

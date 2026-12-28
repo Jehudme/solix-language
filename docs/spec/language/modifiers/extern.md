@@ -135,15 +135,15 @@ Each invalid `extern` construct is caught immediately during parsing before bind
 ## References
 
 ### Uses / Redirects To
-- [Modifiers Index](README.md) — Parent overview of all 14 declaration and member modifiers in Solix.
-- [Native Modifier](native.md) — Distinct modifier for binding host Rust/C FFI functions rather than external Solix bytecode.
-- [Parser Errors](../../compilation/diagnostics/parser_errors.md) — Diagnostic reference for `E0130`, `E0137`, `E0154`–`E0156`, `E0172`, `E0173`, `E0185`, `E0198`, and `E0200`.
-- [Binder Errors](../../compilation/diagnostics/binder_errors.md) — Diagnostic reference for `E0274`, `E0275`, `E0289`–`E0291`, and `E0325`–`E0328`.
-- [Static Linker](../../compilation/pipeline/emitter/static_linker.md) — Whole-program reachability relocation rewriting `CallExtern` and `AllocObjectExtern` under `--link static`.
-- [External Mangler](../../compilation/pipeline/emitter/external_mangler.md) — Symbol mangling format for `CallExtern` constant-pool targets.
-- [Runtime Traps](../../runtime/errors/runtime_traps.md) — Documents trap `R0007` (`FunctionNotFound`) when dynamic external symbol lookup fails.
+- [Modifiers Index](README.md): Parent overview of all 14 declaration and member modifiers in Solix.
+- [Native Modifier](native.md): Distinct modifier for binding host Rust/C FFI functions rather than external Solix bytecode.
+- [Parser Errors](../../compilation/diagnostics/parser_errors.md): Diagnostic reference for `E0130`, `E0137`, `E0154`–`E0156`, `E0172`, `E0173`, `E0185`, `E0198`, and `E0200`.
+- [Binder Errors](../../compilation/diagnostics/binder_errors.md): Diagnostic reference for `E0274`, `E0275`, `E0289`–`E0291`, and `E0325`–`E0328`.
+- [Static Linker](../../compilation/pipeline/emitter/static_linker.md): Whole-program reachability relocation rewriting `CallExtern` and `AllocObjectExtern` under `--link static`.
+- [External Mangler](../../compilation/pipeline/emitter/external_mangler.md): Symbol mangling format for `CallExtern` constant-pool targets.
+- [Runtime Traps](../../runtime/errors/runtime_traps.md): Documents trap `R0007` (`FunctionNotFound`) when dynamic external symbol lookup fails.
 
 ### Used By / Referenced From
-- [Modifiers Index](README.md) — Indexes `extern` under External Linkage across types, fields, methods, and constructors.
-- [Class Declaration](../statements/declarations/class.md) — Documents `extern class` external type declarations.
-- [Method Declaration](../statements/declarations/method.md) — Documents `extern` method signature declarations.
+- [Modifiers Index](README.md): Indexes `extern` under External Linkage across types, fields, methods, and constructors.
+- [Class Declaration](../statements/declarations/class.md): Documents `extern class` external type declarations.
+- [Method Declaration](../statements/declarations/method.md): Documents `extern` method signature declarations.

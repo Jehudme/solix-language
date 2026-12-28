@@ -39,11 +39,11 @@ When an eligible call expression is encountered and `depth < MAX_INLINE_DEPTH` (
 ## References
 
 ### Uses / Redirects To
-- [Optimizer Index](README.md) — Places `AstInlinerPhase` as the pre-emission AST optimization stage.
-- [Optimization Presets](../../project_config/optimization_presets.md) — Defines `CompilationOptions::inline_threshold` across optimization levels `0..=3`.
-- [Bytecode Peephole Optimizer (`bytecode_optimizer.rs`)](bytecode_optimizer.md) — Documents post-emission leaf inlining and cleanup of AST-inlined code.
-- [ARC Escape Analysis (`escape_analysis.rs`)](escape_analysis.md) — Removes redundant `IncRef`/`DecRef` pairs introduced by local alias bindings during AST inlining.
+- [Optimizer Index](README.md): Places `AstInlinerPhase` as the pre-emission AST optimization stage.
+- [Optimization Presets](../../project_config/optimization_presets.md): Defines `CompilationOptions::inline_threshold` across optimization levels `0..=3`.
+- [Bytecode Peephole Optimizer (`bytecode_optimizer.rs`)](bytecode_optimizer.md): Documents post-emission leaf inlining and cleanup of AST-inlined code.
+- [ARC Escape Analysis (`escape_analysis.rs`)](escape_analysis.md): Removes redundant `IncRef`/`DecRef` pairs introduced by local alias bindings during AST inlining.
 
 ### Used By / Referenced From
-- [Optimizer Index](README.md) — Indexes `ast_inliner.rs` as the pre-emission AST inliner.
-- [Pipeline Index](../README.md) — Documents `AstInlinerPhase` execution prior to `EmitterPhase`.
+- [Optimizer Index](README.md): Indexes `ast_inliner.rs` as the pre-emission AST inliner.
+- [Pipeline Index](../README.md): Documents `AstInlinerPhase` execution prior to `EmitterPhase`.

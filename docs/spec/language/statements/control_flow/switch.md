@@ -29,9 +29,9 @@ default_clause ::= "default" ":" { statement_in_block } ;
 
 In `parser.rs`, `ParserState::parse_switch_statement` consumes `KeywordSwitch` and checks for `(` (`PunctuationOpenParen`), recording `E0142` (`MalformedSwitch`) if missing before continuing to parse the discriminant expression and requiring `)` (`E0104` `ExpectedClosingDelimiter`). It then mandates `{` (`E0183` `ExpectedSwitchBrace`) to open the switch body. Inside `{ ... }`, any statement encountered before the first `case` or `default` label triggers `E0122` (`StatementBeforeCaseInSwitch`), and encountering more than one `default:` clause aborts with `E0184` (`DuplicateDefaultInSwitch`). Every `case` and `default` label must terminate with `:` (`E0167` `ExpectedColonInCase`).
 
-For each `case` label, the parser checks first for `KeywordInstanceof` (`case instanceof Type:`), constructing an internal `Expression::Instanceof` wrapping the discriminant expression and parsed `TypeAnnotation`. Otherwise, it parses a general expression and requires its top-level AST form to be a syntactic constant or pattern: `Literal`, `MemberAccess` (such as `Status::Active`), `Identifier`, `TupleCreation`, `Instanceof`, or unary `+`/`-` applied directly to a `Literal` (such as `case -1:`). Any other expression—such as `case a + b:` or a function call—immediately records `E0121` (`CaseLabelNotConstant`).
+For each `case` label, the parser checks first for `KeywordInstanceof` (`case instanceof Type:`), constructing an internal `Expression::Instanceof` wrapping the discriminant expression and parsed `TypeAnnotation`. Otherwise, it parses a general expression and requires its top-level AST form to be a syntactic constant or pattern: `Literal`, `MemberAccess` (such as `Status::Active`), `Identifier`, `TupleCreation`, `Instanceof`, or unary `+`/`-` applied directly to a `Literal` (such as `case -1:`). Any other expression, such as `case a + b:` or a function call, immediately records `E0121` (`CaseLabelNotConstant`).
 
-Each `case` or `default` body collects zero or more statements via `parse_statement_in_block()` until the next `case`, `default`, or closing `}`. Because a `case` arm is a flat sequence of statements rather than a `BlockStatement`, local variables declared directly inside one `case` share the enclosing block's scope unless wrapped in an explicit `{ ... }` [Block Statement](block.md). Notice also that although the parser places `default:` statements into `default_case: Option<Vec<Statement>>` regardless of position, `emit_switch_statement` always emits all explicit `cases` first and emits `default_case` at the tail—meaning `default:` always acts as the fallback after every `case` has been tested.
+Each `case` or `default` body collects zero or more statements via `parse_statement_in_block()` until the next `case`, `default`, or closing `}`. Because a `case` arm is a flat sequence of statements rather than a `BlockStatement`, local variables declared directly inside one `case` share the enclosing block's scope unless wrapped in an explicit `{ ... }` [Block Statement](block.md). Notice also that although the parser places `default:` statements into `default_case: Option<Vec<Statement>>` regardless of position, `emit_switch_statement` always emits all explicit `cases` first and emits `default_case` at the tail, meaning `default:` always acts as the fallback after every `case` has been tested.
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
@@ -44,7 +44,7 @@ First, duplicate case detection trims the source slice of each `case_value` (fal
 Fifth, all remaining scalar, enum, string, and class `case` values undergo constantness and compatibility checking. When `discriminant_type` is numeric (`is_integer()` or `is_floating_point()`) or `bool`, passing a bare `Expression::Identifier` (such as a local variable) emits `E0225` (`NonConstantCaseValue`). When `discriminant_type` is a `Type::Class` other than `string`/`std::string`/`std.string`, `class_implements_equality_operator` verifies that the class declares `@op_==` (`operator ==`) or `@op_!=` (`operator !=`), emitting `E0292` (`SwitchClassMissingEqualityOperator`) otherwise ([Operator Declaration](../declarations/operator.md)). Each `case_type` must then match `discriminant_type` via integer-pair compatibility, floating-point-pair compatibility, or bidirectional assignability (`E0293`). Finally, if `discriminant_type` is `Type::Enum` and `default_case` is `None`, Pass 3 collects resolved member `SymbolId`s across `cases` and emits `E0322` (`InexhaustiveEnumSwitch`) unless every declared variant is covered.
 
 > [!WARNING]
-> Definite-assignment (`initialized_locals`) and definite-return (`statement_definitely_returns`) analyses require exhaustiveness. A `switch` satisfies `block_definitely_returns` for `E0212` (`MissingReturn`) **only** when `default_case` is present and every non-empty `case` (plus `default`) definitely terminates via `return`, `throw`, or `exit`—empty grouped `case` labels inherit the return status of the next non-empty `case` or `default`. Similarly, post-`switch` `initialized_locals` merges branch initializations only when the `switch` has `default:` or exhaustively covers an `enum` without a trailing empty `case`.
+> Definite-assignment (`initialized_locals`) and definite-return (`statement_definitely_returns`) analyses require exhaustiveness. A `switch` satisfies `block_definitely_returns` for `E0212` (`MissingReturn`) **only** when `default_case` is present and every non-empty `case` (plus `default`) definitely terminates via `return`, `throw`, or `exit`, empty grouped `case` labels inherit the return status of the next non-empty `case` or `default`. Similarly, post-`switch` `initialized_locals` merges branch initializations only when the `switch` has `default:` or exhaustively covers an `enum` without a trailing empty `case`.
 
 ## Ownership, Lowering, and Runtime Behavior
 
@@ -191,17 +191,17 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Enum Declaration](../declarations/enum.md) — Defines enum variants used as `case` constants and checked for `E0322` exhaustiveness.
-- [Tuple Primitive](../../primitives/tuple.md) — Specifies structural tuple `case (a, b):` matching (`E0296`) and `TupleInstanceof` slot inspection.
-- [Instanceof Expression](../../expressions/instanceof.md) — Defines runtime vtable and tuple subtype checks invoked by `case instanceof <Type>:`.
-- [Operator Declaration](../declarations/operator.md) — Specifies `operator ==` and `operator !=` required for value-based class `switch` dispatch (`E0292`).
-- [Break Statement](break.md) — Documents early switch exit, `LoopContext` patching, and inner block ARC cleanup.
-- [Parser Errors](../../../compilation/diagnostics/parser_errors.md) — Catalogs `E0104`, `E0121`, `E0122`, `E0142`, `E0167`, `E0183`, and `E0184`.
-- [Binder Errors](../../../compilation/diagnostics/binder_errors.md) — Catalogs `E0225`, `E0292`, `E0293`, `E0294`, `E0295`, `E0296`, and `E0322`.
-- [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md) — Details comparison opcode selection, grouped empty-label patching, and automatic exit jumps.
+- [Enum Declaration](../declarations/enum.md): Defines enum variants used as `case` constants and checked for `E0322` exhaustiveness.
+- [Tuple Primitive](../../primitives/tuple.md): Specifies structural tuple `case (a, b):` matching (`E0296`) and `TupleInstanceof` slot inspection.
+- [Instanceof Expression](../../expressions/instanceof.md): Defines runtime vtable and tuple subtype checks invoked by `case instanceof <Type>:`.
+- [Operator Declaration](../declarations/operator.md): Specifies `operator ==` and `operator !=` required for value-based class `switch` dispatch (`E0292`).
+- [Break Statement](break.md): Documents early switch exit, `LoopContext` patching, and inner block ARC cleanup.
+- [Parser Errors](../../../compilation/diagnostics/parser_errors.md): Catalogs `E0104`, `E0121`, `E0122`, `E0142`, `E0167`, `E0183`, and `E0184`.
+- [Binder Errors](../../../compilation/diagnostics/binder_errors.md): Catalogs `E0225`, `E0292`, `E0293`, `E0294`, `E0295`, `E0296`, and `E0322`.
+- [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md): Details comparison opcode selection, grouped empty-label patching, and automatic exit jumps.
 
 ### Used By / Referenced From
-- [Control Flow Index](README.md) — Indexes `SwitchStatement` among Solix's multi-way branching statements.
-- [Tuple Primitive](../../primitives/tuple.md) — Cross-references tuple `case` pattern matching and `E0296` diagnostics.
-- [String Primitive](../../primitives/string.md) — Documents `OpCode::EqString` comparison bypass for `string` switch discriminants.
-- [Control Flow Guide](../../../../guide/06_control_flow.md) — Introduces basic `switch` syntax in user-facing examples.
+- [Control Flow Index](README.md): Indexes `SwitchStatement` among Solix's multi-way branching statements.
+- [Tuple Primitive](../../primitives/tuple.md): Cross-references tuple `case` pattern matching and `E0296` diagnostics.
+- [String Primitive](../../primitives/string.md): Documents `OpCode::EqString` comparison bypass for `string` switch discriminants.
+- [Control Flow Guide](../../../../guide/06_control_flow.md): Introduces basic `switch` syntax in user-facing examples.

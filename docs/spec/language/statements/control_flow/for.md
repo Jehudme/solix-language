@@ -38,7 +38,7 @@ During Pass 3 semantic analysis in `crates/solix-compilation/src/phases/binder/p
 
 ## Ownership, Lowering, and Runtime Behavior
 
-In `emit_for_statement` inside `crates/solix-compilation/src/phases/emitter/control_flow.rs`, the emitter opens a register allocator scope via `self.allocator.enter_scope()` before emitting `initializer`, keeping header-allocated registers separate from surrounding block registers. It then records `header_pc`, pushes a `LoopContext` onto `loop_stack`, and—when `condition` is present—emits the predicate and a forward `OpCode::JumpIfFalse` (`exit_jump_pc`) before freeing the condition temporary. Next, it emits `body`, records `update_pc`, pops `LoopContext`, and patches every collected `continue` jump to `update_pc` so `continue;` always runs `update` prior to jumping back to `header_pc`. After emitting `update` via `emit_discarded_expression` and the backward `OpCode::Jump` to `header_pc`, it backpatches `exit_jump_pc` and all `break` jumps to `exit_pc` and closes the header scope.
+In `emit_for_statement` inside `crates/solix-compilation/src/phases/emitter/control_flow.rs`, the emitter opens a register allocator scope via `self.allocator.enter_scope()` before emitting `initializer`, keeping header-allocated registers separate from surrounding block registers. It then records `header_pc`, pushes a `LoopContext` onto `loop_stack`, and, when `condition` is present, emits the predicate and a forward `OpCode::JumpIfFalse` (`exit_jump_pc`) before freeing the condition temporary. Next, it emits `body`, records `update_pc`, pops `LoopContext`, and patches every collected `continue` jump to `update_pc` so `continue;` always runs `update` prior to jumping back to `header_pc`. After emitting `update` via `emit_discarded_expression` and the backward `OpCode::Jump` to `header_pc`, it backpatches `exit_jump_pc` and all `break` jumps to `exit_pc` and closes the header scope.
 
 In `crates/solix-compilation/src/phases/optimizer/bytecode_optimizer.rs`, `rotate_bottom_tested_loops` preserves the top entry guard when no internal `continue` jumps to `header_pc` and moves the inverted guard to the backedge, enabling Pattern 2c peephole fusion of `AddI32Imm(+1)` or `AddI32(step)` with `JumpIfLtI32` or `JumpIfLteI32` into `OpCode::ForLoopI32` (`0xDA`). In `crates/solix-runtime/src/verifier.rs` and `crates/solix-runtime/src/vm/fast.rs`, `ForLoopI32` encodes inclusive (`<=`) bounds in flag bit `0x40`, register-based step stride in bit `0x80` (with step register index `0..31` in bits `0x1F`), and batch array-fill acceleration in bit `0x20`, computing `i64::from(cur_idx) + i64::from(step)` against `i64::from(bound)` so inclusive loops ending at `i32::MAX` never wrap infinitely. Consult [Loop Optimization](../../../compilation/pipeline/optimizer/loop_optimization.md), [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md), and [Runtime VM ISA](../../../runtime/execution/isa.md) for instruction encodings.
 
@@ -94,15 +94,15 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Control Flow Index](README.md) — Indexes all imperative control-flow statements in Solix.
-- [While Loop Statement](while.md) — Specifies the pre-condition loop without header initializer or update clauses.
-- [Break Statement](break.md) — Documents immediate loop termination and header/body ARC register releases.
-- [Continue Statement](continue.md) — Explains jumping to `update_pc` so the `for` update expression executes before re-testing.
-- [Local Variable Declaration](../declarations/variable.md) — Defines local bindings permitted in the `for` initializer clause.
-- [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md) — Details `LoopContext` scopes and jump backpatching.
-- [Loop Optimization](../../../compilation/pipeline/optimizer/loop_optimization.md) — Explains bottom-tested loop rotation and `ForLoopI32` superinstruction fusion.
+- [Control Flow Index](README.md): Indexes all imperative control-flow statements in Solix.
+- [While Loop Statement](while.md): Specifies the pre-condition loop without header initializer or update clauses.
+- [Break Statement](break.md): Documents immediate loop termination and header/body ARC register releases.
+- [Continue Statement](continue.md): Explains jumping to `update_pc` so the `for` update expression executes before re-testing.
+- [Local Variable Declaration](../declarations/variable.md): Defines local bindings permitted in the `for` initializer clause.
+- [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md): Details `LoopContext` scopes and jump backpatching.
+- [Loop Optimization](../../../compilation/pipeline/optimizer/loop_optimization.md): Explains bottom-tested loop rotation and `ForLoopI32` superinstruction fusion.
 
 ### Used By / Referenced From
-- [Control Flow Index](README.md) — Indexes `for` among Solix's iteration constructs.
-- [Statements Index](../README.md) — Parent statements reference hierarchy.
-- [Control Flow Guide](../../../../guide/06_control_flow.md) — Walks through idiomatic counted `for` loops.
+- [Control Flow Index](README.md): Indexes `for` among Solix's iteration constructs.
+- [Statements Index](../README.md): Parent statements reference hierarchy.
+- [Control Flow Guide](../../../../guide/06_control_flow.md): Walks through idiomatic counted `for` loops.

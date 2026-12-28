@@ -145,15 +145,15 @@ Both `TamperedSubclass::clearance_level` and `ForgedToken` are rejected during t
 ## References
 
 ### Uses / Redirects To
-- [Modifiers Index](README.md) — Parent overview of all 14 declaration and member modifiers in Solix.
-- [Virtual Modifier](virtual.md) — Declares overridable base methods that can later be sealed with `final override`.
-- [Override Modifier](override.md) — Combines with `final` (`final override`) to implement and seal a base virtual slot.
-- [Const Modifier](const.md) — Distinct value-immutability modifier for fields and local bindings.
-- [Parser Errors](../../compilation/diagnostics/parser_errors.md) — Diagnostic reference for `E0130`, `E0172`, `E0173`, `E0185`, and `E0197`–`E0200`.
-- [Binder Errors](../../compilation/diagnostics/binder_errors.md) — Diagnostic reference for `E0235` (`CannotInheritFromFinalClass`) and `E0267` (`FinalMethodOverridden`).
-- [Binder Type Hierarchy](../../compilation/pipeline/binder/type_hierarchy.md) — Enforces class and method inheritance locks across modules.
+- [Modifiers Index](README.md): Parent overview of all 14 declaration and member modifiers in Solix.
+- [Virtual Modifier](virtual.md): Declares overridable base methods that can later be sealed with `final override`.
+- [Override Modifier](override.md): Combines with `final` (`final override`) to implement and seal a base virtual slot.
+- [Const Modifier](const.md): Distinct value-immutability modifier for fields and local bindings.
+- [Parser Errors](../../compilation/diagnostics/parser_errors.md): Diagnostic reference for `E0130`, `E0172`, `E0173`, `E0185`, and `E0197`–`E0200`.
+- [Binder Errors](../../compilation/diagnostics/binder_errors.md): Diagnostic reference for `E0235` (`CannotInheritFromFinalClass`) and `E0267` (`FinalMethodOverridden`).
+- [Binder Type Hierarchy](../../compilation/pipeline/binder/type_hierarchy.md): Enforces class and method inheritance locks across modules.
 
 ### Used By / Referenced From
-- [Modifiers Index](README.md) — Indexes `final` under Inheritance Lock for classes and instance methods.
-- [Class Declaration](../statements/declarations/class.md) — Lists `final` as a valid modifier sealing class inheritance.
-- [Method Declaration](../statements/declarations/method.md) — Lists `final` as a valid modifier sealing method overrides.
+- [Modifiers Index](README.md): Indexes `final` under Inheritance Lock for classes and instance methods.
+- [Class Declaration](../statements/declarations/class.md): Lists `final` as a valid modifier sealing class inheritance.
+- [Method Declaration](../statements/declarations/method.md): Lists `final` as a valid modifier sealing method overrides.

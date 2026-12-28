@@ -47,7 +47,7 @@ Modifier validation spans both parsing and semantic binding. At parse time, `val
 > [!IMPORTANT]
 > For library targets (`target_kind == TargetKind::Library`), `validate_library_public_api_visibility` inspects every `public` class's superclass, implemented interfaces, `public`/`protected` fields, and `public`/`protected` method signatures. Exposing a type imported from a `private` dependency emits `E0328` (`PrivateDependencyTypeLeak`); see [Visibility & Package Leak Audit](../../../compilation/pipeline/binder/visibility_audit.md).
 
-Pass 2 resolves inheritance and builds layouts in topological depth order so every base class's `ClassLayout` is complete before any derived class is processed. If an `extends` annotation resolves to an `interface`, an `enum`, or a non-class primitive, Pass 2 emits `E0205` (`InvalidBaseClass`), or `E0201` (`UndefinedSymbol`) if the name cannot be resolved. Walking the `class_inheritance_edges` graph detects self-referential or multi-hop inheritance loops and emits `E0204` (`CyclicInheritance`), breaking the cyclic edge so layout generation can continue safely. Every type listed in `implements` must resolve to an `interface` (`E0237` `ImplementedTypeMustBeInterface`), and any concrete (non-`abstract`) class that omits an implementation for a method required by its implemented interfaces—or fails to implement an inherited `abstract` base method—triggers `E0206` (`UnimplementedInterfaceMethod`).
+Pass 2 resolves inheritance and builds layouts in topological depth order so every base class's `ClassLayout` is complete before any derived class is processed. If an `extends` annotation resolves to an `interface`, an `enum`, or a non-class primitive, Pass 2 emits `E0205` (`InvalidBaseClass`), or `E0201` (`UndefinedSymbol`) if the name cannot be resolved. Walking the `class_inheritance_edges` graph detects self-referential or multi-hop inheritance loops and emits `E0204` (`CyclicInheritance`), breaking the cyclic edge so layout generation can continue safely. Every type listed in `implements` must resolve to an `interface` (`E0237` `ImplementedTypeMustBeInterface`), and any concrete (non-`abstract`) class that omits an implementation for a method required by its implemented interfaces, or fails to implement an inherited `abstract` base method, triggers `E0206` (`UnimplementedInterfaceMethod`).
 
 ## Ownership, Lowering, and Runtime Behavior
 
@@ -146,21 +146,21 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Declarations Index](README.md) — Categorizes `class` among Solix's fourteen top-level, member, and local declaration forms.
-- [Static Type System](../../types.md) — Defines type annotations accepted in `extends`, `implements`, generic bounds, and member signatures.
-- [Modifiers Index](../../modifiers/README.md) — Details `public`, `internal`, `abstract`, `final`, and `extern` class modifier semantics.
-- [Field Declaration](field.md) — Specifies instance and `static` fields laid out inside `ClassLayout`.
-- [Method & Function Declaration](method.md) — Specifies instance and `static` methods, `virtual`/`override` dispatch, and `abstract` signatures.
-- [Constructor Declaration](constructor.md) — Specifies `@ctor` initialization, `: super(...)` chaining, and default field initializer emission.
-- [Destructor Declaration](destructor.md) — Specifies deterministic `~ClassName()` cleanup invoked before memory deallocation.
-- [Operator Overload Declaration](operator.md) — Specifies class operator overloads allocated in VTable slots.
-- [Generic Type & Method Parameters](generic.md) — Specifies `<Param : Bound>` parameterization and `GenericBlueprintRegistry` specialization.
-- [Type Hierarchy Pass](../../../compilation/pipeline/binder/type_hierarchy.md) — Details cycle detection (`E0204`), VTable/ITable generation, and `ClassLayout` calculation.
-- [Object Layout](../../../runtime/memory/object_layout.md) — Specifies the 8-byte `BlockHeader` and `VirtualHeap` field offsets at runtime.
-- [Objects & VTables](../../../runtime/execution/objects_and_vtables.md) — Details runtime `CompiledClass` vtable/itable dispatch and `instanceof` checks.
+- [Declarations Index](README.md): Categorizes `class` among Solix's fourteen top-level, member, and local declaration forms.
+- [Static Type System](../../types.md): Defines type annotations accepted in `extends`, `implements`, generic bounds, and member signatures.
+- [Modifiers Index](../../modifiers/README.md): Details `public`, `internal`, `abstract`, `final`, and `extern` class modifier semantics.
+- [Field Declaration](field.md): Specifies instance and `static` fields laid out inside `ClassLayout`.
+- [Method & Function Declaration](method.md): Specifies instance and `static` methods, `virtual`/`override` dispatch, and `abstract` signatures.
+- [Constructor Declaration](constructor.md): Specifies `@ctor` initialization, `: super(...)` chaining, and default field initializer emission.
+- [Destructor Declaration](destructor.md): Specifies deterministic `~ClassName()` cleanup invoked before memory deallocation.
+- [Operator Overload Declaration](operator.md): Specifies class operator overloads allocated in VTable slots.
+- [Generic Type & Method Parameters](generic.md): Specifies `<Param : Bound>` parameterization and `GenericBlueprintRegistry` specialization.
+- [Type Hierarchy Pass](../../../compilation/pipeline/binder/type_hierarchy.md): Details cycle detection (`E0204`), VTable/ITable generation, and `ClassLayout` calculation.
+- [Object Layout](../../../runtime/memory/object_layout.md): Specifies the 8-byte `BlockHeader` and `VirtualHeap` field offsets at runtime.
+- [Objects & VTables](../../../runtime/execution/objects_and_vtables.md): Details runtime `CompiledClass` vtable/itable dispatch and `instanceof` checks.
 
 ### Used By / Referenced From
-- [Declarations Index](README.md) — Indexes `class` as a core nominal type declaration at file top level and nested class scope.
-- [Statements Index](../README.md) — Organizes `class` within the top-level declaration statement hierarchy.
-- [Interface Declaration](interface.md) — Relies on classes implementing interface contracts via `implements`.
-- [Field Declaration](field.md) — Relies on enclosing class layouts for instance field offsets and ARC reference tracking.
+- [Declarations Index](README.md): Indexes `class` as a core nominal type declaration at file top level and nested class scope.
+- [Statements Index](../README.md): Organizes `class` within the top-level declaration statement hierarchy.
+- [Interface Declaration](interface.md): Relies on classes implementing interface contracts via `implements`.
+- [Field Declaration](field.md): Relies on enclosing class layouts for instance field offsets and ARC reference tracking.

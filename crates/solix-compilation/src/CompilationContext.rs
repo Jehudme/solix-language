@@ -115,6 +115,8 @@ pub struct CompilationOptions {
     pub target_kind: solix_common::TargetKind,
     /// Whether unreachable local declarations are stripped prior to bytecode emission when an entrypoint exists.
     pub strip_dead_code: bool,
+    /// Whether package documentation (`docs/`) is enabled for bundling (default false).
+    pub docs: bool,
     /// Declared dynamic shared library dependencies required by this compilation.
     pub dynamic_libraries: Vec<String>,
     /// Whether `dependency_binaries` are treated as implicitly linked CLI packages (default true).
@@ -163,6 +165,7 @@ impl CompilationOptions {
             emit_export_metadata: true,
             target_kind: solix_common::TargetKind::Library,
             strip_dead_code: false,
+            docs: false,
             dynamic_libraries: Vec::new(),
             implicit_link_dependency_binaries: true,
             log_level: solix_common::LogLevel::Warn,
@@ -256,6 +259,13 @@ impl CompilationOptions {
     #[must_use]
     pub fn with_strip_dead_code(mut self, strip_dead_code: bool) -> Self {
         self.strip_dead_code = strip_dead_code;
+        self
+    }
+
+    /// Sets whether package documentation (`docs/`) is enabled for bundling.
+    #[must_use]
+    pub fn with_docs(mut self, docs: bool) -> Self {
+        self.docs = docs;
         self
     }
 

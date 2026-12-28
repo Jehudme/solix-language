@@ -12,7 +12,7 @@
 
 The Production Release workflow (`.github/workflows/release.yml`, named `Release`) is the unified, maintainer-dispatched pipeline that stages verified `dev` commits on a `release/vX.Y.Z` pre-release branch, validates all release builds in a Draft GitHub Release gate, and only then promotes `master` and publishes official Solix artifacts.
 
-Downstream jobs plan `cargo-dist` multi-platform binaries and installers, run same-host release benchmarks, upload all artifacts to a Draft GitHub Release (`stage-draft-release`), and—once 100% of jobs succeed—promote `release/vX.Y.Z` to `master`, tag `vX.Y.Z`, publish the Draft Release, publish all four crates to `crates.io`, mirror versioned docs to the GitHub Wiki, and sync `master` back into `dev`. Privileged mutations stay isolated behind `secrets.RELEASE_TOKEN` and `secrets.CARGO_REGISTRY_TOKEN`, while `dry_run: true` exercises builds and packaging on `dev` without mutating Git refs or publishing packages.
+Downstream jobs plan `cargo-dist` multi-platform binaries and installers, run same-host release benchmarks, upload all artifacts to a Draft GitHub Release (`stage-draft-release`), and, once 100% of jobs succeed, promote `release/vX.Y.Z` to `master`, tag `vX.Y.Z`, publish the Draft Release, publish all four crates to `crates.io`, mirror versioned docs to the GitHub Wiki, and sync `master` back into `dev`. Privileged mutations stay isolated behind `secrets.RELEASE_TOKEN` and `secrets.CARGO_REGISTRY_TOKEN`, while `dry_run: true` exercises builds and packaging on `dev` without mutating Git refs or publishing packages.
 
 > [!CAUTION]
 > Protected branch pushes to `master`, immutable `vX.Y.Z` tags, GitHub Wiki pushes, and `[skip ci]` sync PR merges back into `dev` require `secrets.RELEASE_TOKEN` (a maintainer PAT or app token with bypass/write authority), because GitHub's default `GITHUB_TOKEN` cannot push to protected branches or trigger downstream workflows.
@@ -83,7 +83,7 @@ flowchart LR
 
 | Job | Runner | Needs | Condition | Key Artifacts / Secrets |
 | :--- | :--- | :--- | :--- | :--- |
-| `prepare-release` | `ubuntu-latest` | — | Always | Uploads `staged-offline-docs`, `artifacts-release-notes`; pushes `release/vX.Y.Z` via `RELEASE_TOKEN` |
+| `prepare-release` | `ubuntu-latest` | - | Always | Uploads `staged-offline-docs`, `artifacts-release-notes`; pushes `release/vX.Y.Z` via `RELEASE_TOKEN` |
 | `plan` | `ubuntu-latest` | `prepare-release` | Always | Uploads `cargo-dist-cache`, `artifacts-plan-dist-manifest`; `GITHUB_TOKEN` |
 | `benchmark-release` | `ubuntu-latest` | `prepare-release`, `plan` | Always | Downloads `staged-offline-docs`; uploads `artifacts-benchmarks`; `GITHUB_TOKEN` |
 | `build-local-artifacts` | `${{ matrix.runner }}` | `prepare-release`, `plan` | `artifacts_matrix.include != null` | Downloads docs; uploads `artifacts-build-local-*` |
@@ -131,14 +131,14 @@ Because `sync-wiki` sets `continue-on-error: true` and exits cleanly when the `.
 ## References
 
 ### Uses / Redirects To
-- [Workflows Index](README.md) — Parent category index for all GitHub Actions workflows.
-- [Composite Setup Action (`solix-setup`)](solix_setup.md) — Provisions Rust, Cargo caches, Python, Node.js, and bundled library caches across release jobs.
-- [Continuous Integration Workflow (`ci.yml`)](ci.md) — Supplies the required `origin/dev` check runs verified by `prepare-release`.
-- [Release Train](../publishing/release_train.md) — Specifies `prepare_release_train.py` version bumping and changelog staging.
-- [Docs Site Builder](../publishing/docs_site_builder.md) — Generates the embedded offline HTML portal packaged into release binaries.
-- [Wiki Sync](../publishing/wiki_sync.md) — Mirrors versioned documentation to the GitHub Wiki in `sync-wiki`.
-- [Benchmark Comparison](../benchmarks/comparison.md) — Produces same-host A/B release comparison Markdown for `host`.
+- [Workflows Index](README.md): Parent category index for all GitHub Actions workflows.
+- [Composite Setup Action (`solix-setup`)](solix_setup.md): Provisions Rust, Cargo caches, Python, Node.js, and bundled library caches across release jobs.
+- [Continuous Integration Workflow (`ci.yml`)](ci.md): Supplies the required `origin/dev` check runs verified by `prepare-release`.
+- [Release Train](../publishing/release_train.md): Specifies `prepare_release_train.py` version bumping and changelog staging.
+- [Docs Site Builder](../publishing/docs_site_builder.md): Generates the embedded offline HTML portal packaged into release binaries.
+- [Wiki Sync](../publishing/wiki_sync.md): Mirrors versioned documentation to the GitHub Wiki in `sync-wiki`.
+- [Benchmark Comparison](../benchmarks/comparison.md): Produces same-host A/B release comparison Markdown for `host`.
 
 ### Used By / Referenced From
-- [Workflows Index](README.md) — Lists `release.yml` as the production release pipeline.
-- [Rolling Dev Pre-Release Workflow (`dev-release.yml`)](dev_release.md) — Publishes rolling `dev` snapshots between `release.yml` promotions.
+- [Workflows Index](README.md): Lists `release.yml` as the production release pipeline.
+- [Rolling Dev Pre-Release Workflow (`dev-release.yml`)](dev_release.md): Publishes rolling `dev` snapshots between `release.yml` promotions.

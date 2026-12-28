@@ -52,8 +52,8 @@ static SolixCValue host_add(
 ## References
 
 ### Uses / Redirects To
-- [ABI Contract](abi_contract.md) — Shared 16-byte `SolixCValue` layout and `SolixVmContext` ABI contract.
-- [C/C++ FFI SDK](c_sdk.md) — `solix_ffi.h` value constructors, extractors, and native callback helpers.
+- [ABI Contract](abi_contract.md): Shared 16-byte `SolixCValue` layout and `SolixVmContext` ABI contract.
+- [C/C++ FFI SDK](c_sdk.md): `solix_ffi.h` value constructors, extractors, and native callback helpers.
 
 ### Used By / Referenced From
-- [Native FFI Interoperability Index](README.md) — Category overview of Solix FFI and embedding interfaces.
+- [Native FFI Interoperability Index](README.md): Category overview of Solix FFI and embedding interfaces.

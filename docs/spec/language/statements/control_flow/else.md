@@ -10,7 +10,7 @@
 
 ## Summary
 
-The `else` clause attaches an optional fallback branch directly to a preceding [`if` statement](if.md), executing strictly when the `if` predicate evaluates to `false`. Modeling `else` as a clause on `if` keeps Solix's grammar compact—supporting `else if` ladders without a separate `elif` keyword—while deterministically resolving dangling-`else` ambiguity and enabling definite-assignment and return-completeness proofs across exhaustive branches.
+The `else` clause attaches an optional fallback branch directly to a preceding [`if` statement](if.md), executing strictly when the `if` predicate evaluates to `false`. Modeling `else` as a clause on `if` keeps Solix's grammar compact, supporting `else if` ladders without a separate `elif` keyword, while deterministically resolving dangling-`else` ambiguity and enabling definite-assignment and return-completeness proofs across exhaustive branches.
 
 ## Syntax, Dangling-`else` Binding & `else if` Chaining
 
@@ -82,8 +82,8 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [If Branch Statement](if.md) — Specifies the parent `if` construct, strict `bool` condition rule, and branch scoping.
-- [Block Statement](block.md) — Specifies `{ ... }` grouping for dangling-`else` disambiguation and local declarations (`E0120`).
-- [Return Statement](return.md) — Interacts with exhaustive `if`/`else` chains to satisfy `E0212`.
-- [Parser Errors](../../../compilation/diagnostics/parser_errors.md) — Catalogs `E0120` and branch syntax diagnostics.
-- [Binder Errors](../../../compilation/diagnostics/binder_errors.md) — Catalogs `E0203`, `E0212`, and `E0272`.
+- [If Branch Statement](if.md): Specifies the parent `if` construct, strict `bool` condition rule, and branch scoping.
+- [Block Statement](block.md): Specifies `{ ... }` grouping for dangling-`else` disambiguation and local declarations (`E0120`).
+- [Return Statement](return.md): Interacts with exhaustive `if`/`else` chains to satisfy `E0212`.
+- [Parser Errors](../../../compilation/diagnostics/parser_errors.md): Catalogs `E0120` and branch syntax diagnostics.
+- [Binder Errors](../../../compilation/diagnostics/binder_errors.md): Catalogs `E0203`, `E0212`, and `E0272`.

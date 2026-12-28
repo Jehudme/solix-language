@@ -29,4 +29,4 @@ Meta-attribute restricting which declaration or statement kinds may carry a cust
 - [Built-in Attributes Index](../builtins.md) · [Attributes Overview](../README.md)
 
 ### Used By / Referenced From
-- [Built-in Attributes Index](../builtins.md) — Indexes this built-in attribute.
+- [Built-in Attributes Index](../builtins.md): Indexes this built-in attribute.

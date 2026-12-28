@@ -30,4 +30,4 @@ Marks a method as a program entry point root for dead-code elimination and execu
 - [Built-in Attributes Index](../builtins.md) · [Entry Resolution](../../../runtime/loader/entry_resolution.md)
 
 ### Used By / Referenced From
-- [Built-in Attributes Index](../builtins.md) — Indexes this built-in attribute.
+- [Built-in Attributes Index](../builtins.md): Indexes this built-in attribute.

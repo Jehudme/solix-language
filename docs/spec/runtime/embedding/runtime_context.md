@@ -19,7 +19,7 @@ By performing all relocation, symbol hashing, acyclicity analysis, and bytecode 
 
 ## Multi-Binary Loading & Dependency Verification
 
-`RuntimeContext::new` begins by reading every path in `options.binary_paths` via `load_binary_file` and appending the deserialized `BinaryProgram` values to `options.binaries`. It then invokes `verify_and_resolve_runtime_dependencies(&mut options)`, which walks a breadth-first work queue of `export_manifest.dependencies` across all loaded binaries. Each dependency is checked for package name match, SemVer compatibility (`PackageVersion::is_compatible_with`), and—when `requirement.sha256` is non-empty and `verify_checksums` is enabled—exact 64-character SHA-256 digest equality. If a required dependency is missing and a `ModuleSolver` is configured, the context auto-mounts the resolved unit; otherwise it fails with [`R0023`](../errors/runtime_traps.md#r0023--dependencyerror) (`RuntimeError::DependencyError`), as detailed in [Dependency Verification](../loader/dependency_verification.md).
+`RuntimeContext::new` begins by reading every path in `options.binary_paths` via `load_binary_file` and appending the deserialized `BinaryProgram` values to `options.binaries`. It then invokes `verify_and_resolve_runtime_dependencies(&mut options)`, which walks a breadth-first work queue of `export_manifest.dependencies` across all loaded binaries. Each dependency is checked for package name match, SemVer compatibility (`PackageVersion::is_compatible_with`), and, when `requirement.sha256` is non-empty and `verify_checksums` is enabled, exact 64-character SHA-256 digest equality. If a required dependency is missing and a `ModuleSolver` is configured, the context auto-mounts the resolved unit; otherwise it fails with [`R0023`](../errors/runtime_traps.md#r0023--dependencyerror) (`RuntimeError::DependencyError`), as detailed in [Dependency Verification](../loader/dependency_verification.md).
 
 For each loaded binary, `RuntimeContext` computes the full lowercase SHA-256 digest (`LoadedBinary::sha256`) and derives a 16-character content-addressed prefix (`accepted_hash16_prefixes`). When `verify_checksums` is `false`, `RuntimeContext` also records compatible alias prefixes from dependency manifests so cross-package calls can still bind without exact hash matches.
 
@@ -42,14 +42,14 @@ At runtime, embedders and VM subsystems query `RuntimeContext` through `get_func
 ## References
 
 ### Uses / Redirects To
-- [Embedding Index](README.md) — Parent embedding group outlining the configuration-context-VM pipeline.
-- [Runtime Configuration (`RuntimeOptions`)](runtime_options.md) — Supplies the binaries, solver, native hooks, and checksum policy consumed by `RuntimeContext::new`.
-- [Binary Loader](../loader/binary_loader.md) — Specifies the `.slxb` binary format and `LoadedBinary` metadata fields.
-- [Dependency Verification](../loader/dependency_verification.md) — Details SemVer matching and SHA-256 dependency graph resolution.
-- [Bytecode Verifier](../loader/bytecode_verifier.md) — Specifies the Tier 1 AOT verification pass executed at the end of `RuntimeContext::new`.
-- [Static Initialization](../loader/static_initialization.md) — Details topological post-order `@init` scheduling (`init_function_ids`).
-- [Entry Resolution](../loader/entry_resolution.md) — Specifies how `resolve_entry_function_id` resolves exact, package-qualified, and fallback entry symbols.
+- [Embedding Index](README.md): Parent embedding group outlining the configuration-context-VM pipeline.
+- [Runtime Configuration (`RuntimeOptions`)](runtime_options.md): Supplies the binaries, solver, native hooks, and checksum policy consumed by `RuntimeContext::new`.
+- [Binary Loader](../loader/binary_loader.md): Specifies the `.slxb` binary format and `LoadedBinary` metadata fields.
+- [Dependency Verification](../loader/dependency_verification.md): Details SemVer matching and SHA-256 dependency graph resolution.
+- [Bytecode Verifier](../loader/bytecode_verifier.md): Specifies the Tier 1 AOT verification pass executed at the end of `RuntimeContext::new`.
+- [Static Initialization](../loader/static_initialization.md): Details topological post-order `@init` scheduling (`init_function_ids`).
+- [Entry Resolution](../loader/entry_resolution.md): Specifies how `resolve_entry_function_id` resolves exact, package-qualified, and fallback entry symbols.
 
 ### Used By / Referenced From
-- [Embedding Index](README.md) — Parent embedding group.
-- [Virtual Machine Lifecycle (`VirtualMachine`)](virtual_machine.md) — Owns `RuntimeContext` and reads `func_code`, `function_meta`, `flat_vtables`, and `init_function_ids` during execution.
+- [Embedding Index](README.md): Parent embedding group.
+- [Virtual Machine Lifecycle (`VirtualMachine`)](virtual_machine.md): Owns `RuntimeContext` and reads `func_code`, `function_meta`, `flat_vtables`, and `init_function_ids` during execution.

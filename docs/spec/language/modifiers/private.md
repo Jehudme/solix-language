@@ -116,19 +116,19 @@ In this invalid snippet, the parser catches `private class` with `E0196`, Pass 2
 ## References
 
 ### Uses / Redirects To
-- [Modifiers Index](README.md) — Parent modifiers overview comparing visibility qualifiers across declaration kinds.
-- [Modifier `public`](public.md) — Contrast with unrestricted cross-package visibility and public API export.
-- [Modifier `protected`](protected.md) — Subclass-accessible visibility modifier for extensible class members.
-- [Modifier `internal`](internal.md) — Package-scoped visibility modifier required for hiding top-level types and free functions.
-- [Modifier `weak`](weak.md) — Often paired with `private` on reference fields to prevent ARC retain cycles.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Explains Pass 3 member access enforcement (`E0208`).
-- [Binder Type Hierarchy](../../compilation/pipeline/binder/type_hierarchy.md) — Details Pass 2 conflicts between `private` and `virtual`/`override`/`abstract` (`E0274`).
-- [API Export Emitter](../../compilation/pipeline/emitter/api_export.md) — Documents how `private` methods are stripped while field layout offsets are preserved.
-- [Parser Diagnostics](../../compilation/diagnostics/parser_errors.md) — Catalogs `E0117`, `E0130`, `E0172`, `E0173`, and `E0196`–`E0200`.
-- [Binder Diagnostics](../../compilation/diagnostics/binder_errors.md) — Catalogs `E0208`, `E0274`, and `E0275`.
+- [Modifiers Index](README.md): Parent modifiers overview comparing visibility qualifiers across declaration kinds.
+- [Modifier `public`](public.md): Contrast with unrestricted cross-package visibility and public API export.
+- [Modifier `protected`](protected.md): Subclass-accessible visibility modifier for extensible class members.
+- [Modifier `internal`](internal.md): Package-scoped visibility modifier required for hiding top-level types and free functions.
+- [Modifier `weak`](weak.md): Often paired with `private` on reference fields to prevent ARC retain cycles.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Explains Pass 3 member access enforcement (`E0208`).
+- [Binder Type Hierarchy](../../compilation/pipeline/binder/type_hierarchy.md): Details Pass 2 conflicts between `private` and `virtual`/`override`/`abstract` (`E0274`).
+- [API Export Emitter](../../compilation/pipeline/emitter/api_export.md): Documents how `private` methods are stripped while field layout offsets are preserved.
+- [Parser Diagnostics](../../compilation/diagnostics/parser_errors.md): Catalogs `E0117`, `E0130`, `E0172`, `E0173`, and `E0196`–`E0200`.
+- [Binder Diagnostics](../../compilation/diagnostics/binder_errors.md): Catalogs `E0208`, `E0274`, and `E0275`.
 
 ### Used By / Referenced From
-- [Modifiers Index](README.md) — Lists `private` in the normative modifier matrix and navigation index.
-- [Field Declaration](../statements/declarations/field.md) — Documents `private` encapsulation of class state.
-- [Method & Function Declaration](../statements/declarations/method.md) — Documents `private` helper methods and `private static native` bindings.
-- [Constructor Declaration](../statements/declarations/constructor.md) — Documents `private` constructors for factory-only instantiation patterns.
+- [Modifiers Index](README.md): Lists `private` in the normative modifier matrix and navigation index.
+- [Field Declaration](../statements/declarations/field.md): Documents `private` encapsulation of class state.
+- [Method & Function Declaration](../statements/declarations/method.md): Documents `private` helper methods and `private static native` bindings.
+- [Constructor Declaration](../statements/declarations/constructor.md): Documents `private` constructors for factory-only instantiation patterns.

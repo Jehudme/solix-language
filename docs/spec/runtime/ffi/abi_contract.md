@@ -82,21 +82,21 @@ When native code allocates typed guest arrays via `alloc_array` (or reads array 
 
 To instantiate Solix objects from native code via `solix_vm_alloc_object`, the plugin first resolves the target class's runtime `vtable_id` using `solix_vm_get_class_vtable_id(ctx, class_name)`. Because multi-binary programs can load dependencies that define classes with identical simple or qualified names, `solix_vm_get_class_vtable_id` prioritizes the currently executing binary before falling back to the global class table.
 
-Specifically, it queries `vm_instance.current_frame()` to obtain `frame.binary_id` and searches `vm_instance.context.loaded_binaries[binary_id].classes` for an exact `class_descriptor.symbol == class_name` match or a `::{class_name}` suffix match. Only if no active frame exists or the active binary does not declare the requested class does it scan `vm_instance.context.all_classes`. If no match is found—or if `name_ptr` is null or invalid UTF-8—it returns `0`, which `solix_vm_alloc_object` rejects by returning `0`.
+Specifically, it queries `vm_instance.current_frame()` to obtain `frame.binary_id` and searches `vm_instance.context.loaded_binaries[binary_id].classes` for an exact `class_descriptor.symbol == class_name` match or a `::{class_name}` suffix match. Only if no active frame exists or the active binary does not declare the requested class does it scan `vm_instance.context.all_classes`. If no match is found, or if `name_ptr` is null or invalid UTF-8, it returns `0`, which `solix_vm_alloc_object` rejects by returning `0`.
 
 ---
 
 ## References
 
 ### Uses / Redirects To
-- [FFI Index](README.md) — Parent FFI specification index linking loader, callbacks, and language SDKs.
-- [Value Model](../execution/value_model.md) — Internal 64-bit VM `Value` representation that `SolixCValue` marshals to and from.
-- [Object Layout](../memory/object_layout.md) — `BlockTag::Object`, `BlockTag::String`, and `BlockTag::ArrayRef` heap header layouts accessed by `SolixVmContext`.
-- [Native Registry](../execution/native_registry.md) — Symbol resolution rules used to bind native callbacks to bytecode call sites.
-- [Runtime Traps](../errors/runtime_traps.md) — Documents `R0015`, `R0022`, and `R0025` traps raised on FFI failures.
+- [FFI Index](README.md): Parent FFI specification index linking loader, callbacks, and language SDKs.
+- [Value Model](../execution/value_model.md): Internal 64-bit VM `Value` representation that `SolixCValue` marshals to and from.
+- [Object Layout](../memory/object_layout.md): `BlockTag::Object`, `BlockTag::String`, and `BlockTag::ArrayRef` heap header layouts accessed by `SolixVmContext`.
+- [Native Registry](../execution/native_registry.md): Symbol resolution rules used to bind native callbacks to bytecode call sites.
+- [Runtime Traps](../errors/runtime_traps.md): Documents `R0015`, `R0022`, and `R0025` traps raised on FFI failures.
 
 ### Used By / Referenced From
-- [FFI Index](README.md) — Parent FFI group indexing this ABI contract.
-- [C/C++ FFI SDK](c_sdk.md) — Exposes `SolixCValue`, `SolixVmContext`, and `SOLIX_ARRAY_TAG_*` in C11/C++17.
-- [Rust FFI SDK](rust_sdk.md) — Mirrors `SolixCValue` and `SolixVmContext` in safe Rust wrappers.
-- [Host Callbacks](host_callbacks.md) — Uses `SolixCValue` and `SolixVmContext` inside `invoke_c_native` boundaries.
+- [FFI Index](README.md): Parent FFI group indexing this ABI contract.
+- [C/C++ FFI SDK](c_sdk.md): Exposes `SolixCValue`, `SolixVmContext`, and `SOLIX_ARRAY_TAG_*` in C11/C++17.
+- [Rust FFI SDK](rust_sdk.md): Mirrors `SolixCValue` and `SolixVmContext` in safe Rust wrappers.
+- [Host Callbacks](host_callbacks.md): Uses `SolixCValue` and `SolixVmContext` inside `invoke_c_native` boundaries.

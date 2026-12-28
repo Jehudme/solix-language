@@ -25,4 +25,4 @@ Generic meta-attribute (`@Requires<T : Attribute>`) requiring that any non-attri
 - [Built-in Attributes Index](../builtins.md) · [`@ConflictsWith`](conflicts_with.md) · [Attributes Overview](../README.md)
 
 ### Used By / Referenced From
-- [Built-in Attributes Index](../builtins.md) — Indexes this built-in attribute.
+- [Built-in Attributes Index](../builtins.md): Indexes this built-in attribute.

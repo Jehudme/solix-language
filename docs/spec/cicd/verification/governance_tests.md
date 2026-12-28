@@ -60,14 +60,14 @@ Documentation parity and hygiene assertions validate the live repository against
 ## References
 
 ### Uses / Redirects To
-- [Verification Index](README.md) — Indexes all verification and governance specifications in the CICD subsystem.
-- [Comprehensive Documentation Verifier (`verify_docs.py`)](doc_verification.md) — Documents the parity and hygiene gates exercised by `test_governance_and_docs.py`.
-- [Code-to-Doc Sync & `GL-0011` Gate (`doc_sync_check.py`)](doc_sync_gate.md) — Documents the Trigger Matrix and dependency-bump rules verified by this suite.
-- [Non-Blocking CODEOWNERS Risk Auditor (`pr_risk_audit.py`)](pr_risk_audit.md) — Documents the four-tier risk audit behavior tested by `PrRiskAuditTests`.
-- [Code Coverage Floor & Summary (`render_coverage_summary.py`)](coverage_gate.md) — Documents the coverage summary parser and PR delta formatter tested by `CoverageSummaryRendererTests`.
-- [CLI Lifecycle Test Matrix (`test_cli_lifecycle_matrix.py`, `test_scaffold.py`)](cli_lifecycle_runner.md) — Companion end-to-end CLI suite whose subcommand coverage is asserted by `test_governance_and_docs.py`.
+- [Verification Index](README.md): Indexes all verification and governance specifications in the CICD subsystem.
+- [Comprehensive Documentation Verifier (`verify_docs.py`)](doc_verification.md): Documents the parity and hygiene gates exercised by `test_governance_and_docs.py`.
+- [Code-to-Doc Sync & `GL-0011` Gate (`doc_sync_check.py`)](doc_sync_gate.md): Documents the Trigger Matrix and dependency-bump rules verified by this suite.
+- [Non-Blocking CODEOWNERS Risk Auditor (`pr_risk_audit.py`)](pr_risk_audit.md): Documents the four-tier risk audit behavior tested by `PrRiskAuditTests`.
+- [Code Coverage Floor & Summary (`render_coverage_summary.py`)](coverage_gate.md): Documents the coverage summary parser and PR delta formatter tested by `CoverageSummaryRendererTests`.
+- [CLI Lifecycle Test Matrix (`test_cli_lifecycle_matrix.py`, `test_scaffold.py`)](cli_lifecycle_runner.md): Companion end-to-end CLI suite whose subcommand coverage is asserted by `test_governance_and_docs.py`.
 
 ### Used By / Referenced From
-- [Verification Index](README.md) — Lists this specification as the normative reference for `test_governance_and_docs.py`.
-- [CI Workflow](../workflows/ci.md) — Executes `test_governance_and_docs.py` as part of continuous integration governance checks.
-- [CICD Architecture](../../../architecture/cicd.md) — Explains how governance unit tests safeguard CI scripts and release automation.
+- [Verification Index](README.md): Lists this specification as the normative reference for `test_governance_and_docs.py`.
+- [CI Workflow](../workflows/ci.md): Executes `test_governance_and_docs.py` as part of continuous integration governance checks.
+- [CICD Architecture](../../../architecture/cicd.md): Explains how governance unit tests safeguard CI scripts and release automation.

@@ -75,12 +75,12 @@ When a derived class overrides an inherited method whose `name` and `symbol_type
 ## References
 
 ### Uses / Redirects To
-- [Binder Index](README.md) — Parent overview of the semantic binder subsystem.
-- [Type Hierarchy](type_hierarchy.md) — Drives topological `ClassLayout` construction during Pass 2.
-- [Class Declaration](../../../language/statements/declarations/class.md) — Defines the language-level class, field, and method semantics lowered into `ClassLayout`.
-- [Binder Errors](../../diagnostics/binder_errors.md) — Documents `E0202` and `E0229` diagnostics emitted during field layout.
+- [Binder Index](README.md): Parent overview of the semantic binder subsystem.
+- [Type Hierarchy](type_hierarchy.md): Drives topological `ClassLayout` construction during Pass 2.
+- [Class Declaration](../../../language/statements/declarations/class.md): Defines the language-level class, field, and method semantics lowered into `ClassLayout`.
+- [Binder Errors](../../diagnostics/binder_errors.md): Documents `E0202` and `E0229` diagnostics emitted during field layout.
 
 ### Used By / Referenced From
-- [Binder Index](README.md) — Stores `layouts: HashMap<SymbolId, ClassLayout>` inside `BindingArtifacts`.
-- [Type Checking](type_checking.md) — Updates `layouts` when monomorphizing generic classes on demand in Pass 3.
-- [Emitter Index](../emitter/README.md) — Reads `instance_size_bytes`, `field_offsets`, `reference_field_offsets`, `vtable_methods`, and `itable_methods` when emitting bytecode.
+- [Binder Index](README.md): Stores `layouts: HashMap<SymbolId, ClassLayout>` inside `BindingArtifacts`.
+- [Type Checking](type_checking.md): Updates `layouts` when monomorphizing generic classes on demand in Pass 3.
+- [Emitter Index](../emitter/README.md): Reads `instance_size_bytes`, `field_offsets`, `reference_field_offsets`, `vtable_methods`, and `itable_methods` when emitting bytecode.

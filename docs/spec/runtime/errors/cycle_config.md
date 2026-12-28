@@ -10,7 +10,7 @@
 
 ## Summary
 
-Diagnostic `E0341` is a pre-execution CLI validation error emitted by `solix run` and `solix test` when the user supplies an invalid Bacon & Rajan (2001) ARC cycle-collector threshold (`--cycle-threshold 0`). Rather than allowing a zero threshold to trigger a synchronous cycle-collection scan on every single ARC reference decrement—which would degrade runtime throughput to quadratic behavior—the toolchain rejects `cycle_threshold == 0` before constructing [`RuntimeOptions`](../embedding/runtime_options.md) or instantiating [`VirtualMachine`](../embedding/virtual_machine.md).
+Diagnostic `E0341` is a pre-execution CLI validation error emitted by `solix run` and `solix test` when the user supplies an invalid Bacon & Rajan (2001) ARC cycle-collector threshold (`--cycle-threshold 0`). Rather than allowing a zero threshold to trigger a synchronous cycle-collection scan on every single ARC reference decrement, which would degrade runtime throughput to quadratic behavior, the toolchain rejects `cycle_threshold == 0` before constructing [`RuntimeOptions`](../embedding/runtime_options.md) or instantiating [`VirtualMachine`](../embedding/virtual_machine.md).
 
 Because [`RuntimeOptions`](../embedding/runtime_options.md) itself is a `#![forbid(unsafe_code)]` Rust API with a default `cycle_threshold` of `1024` and `cycle_budget_us: None`, `E0341` acts as the CLI boundary guard ensuring user-supplied flags remain within sane operational bounds. At the C-ABI boundary, [`solix_vm_set_cycle_threshold`](../ffi/abi_contract.md) enforces the same invariant defensively by clamping `threshold.max(1)` so native plugins cannot inadvertently set a zero threshold at runtime.
 
@@ -19,7 +19,7 @@ Because [`RuntimeOptions`](../embedding/runtime_options.md) itself is a `#![forb
 
 ## Configuration Validation & Flag Mechanics
 
-### `E0341` — Invalid Cycle Collector Configuration
+### `E0341` - Invalid Cycle Collector Configuration
 
 **Trigger Condition:** Raised by `crates/solix-toolchain/src/commands/run.rs` (and mirrored across `RunArgs`, `TestArgs`, and CLI flag parsing in `cli.rs`) when `--cycle-threshold` is parsed as `0`. The toolchain immediately aborts command execution with the formatted diagnostic message:
 
@@ -36,11 +36,11 @@ To resolve `E0341`, supply a strictly positive integer to `--cycle-threshold` (f
 ## References
 
 ### Uses / Redirects To
-- [Runtime Errors Index](README.md) — Parent runtime errors group indexing `R0000`–`R0027` and `E0341`.
-- [Runtime Configuration (`RuntimeOptions`)](../embedding/runtime_options.md) — Defines `cycle_collector`, `cycle_threshold`, and `cycle_budget_us` defaults.
-- [Cycle Collector](../memory/cycle_collector.md) — Specifies the Bacon–Rajan purple-buffer algorithm and `cycle_budget_us` root deferral.
+- [Runtime Errors Index](README.md): Parent runtime errors group indexing `R0000`–`R0027` and `E0341`.
+- [Runtime Configuration (`RuntimeOptions`)](../embedding/runtime_options.md): Defines `cycle_collector`, `cycle_threshold`, and `cycle_budget_us` defaults.
+- [Cycle Collector](../memory/cycle_collector.md): Specifies the Bacon–Rajan purple-buffer algorithm and `cycle_budget_us` root deferral.
 
 ### Used By / Referenced From
-- [Runtime Errors Index](README.md) — Parent runtime errors group.
-- [Toolchain Run Command](../../toolchain/commands/run.md) — Validates `--cycle-threshold` before building `RuntimeOptions`.
-- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) — Maps `E0341` to this specification anchor.
+- [Runtime Errors Index](README.md): Parent runtime errors group.
+- [Toolchain Run Command](../../toolchain/commands/run.md): Validates `--cycle-threshold` before building `RuntimeOptions`.
+- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md): Maps `E0341` to this specification anchor.

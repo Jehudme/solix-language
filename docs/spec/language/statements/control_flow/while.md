@@ -97,16 +97,16 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Control Flow Index](README.md) — Lists sibling branching, looping, jump, and exception-handling statements in Solix.
-- [Do-While Loop Statement](do_while.md) — Specifies the post-condition loop variant whose body always runs at least once.
-- [For Loop Statement](for.md) — Specifies the three-clause counter loop and `ForLoopI32` optimization eligibility.
-- [Break Statement](break.md) — Documents immediate loop exit semantics, `finally` unwinding, and ARC cleanup.
-- [Continue Statement](continue.md) — Documents jumping to the `while` condition header on the next iteration.
-- [Boolean Primitive](../../primitives/bool.md) — Defines the strict `bool` type required by `while` predicates.
-- [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md) — Explains bytecode backpatching and `LoopContext` management during lowering.
-- [Loop Optimization](../../../compilation/pipeline/optimizer/loop_optimization.md) — Covers bottom-tested loop rotation and superinstruction fusion.
+- [Control Flow Index](README.md): Lists sibling branching, looping, jump, and exception-handling statements in Solix.
+- [Do-While Loop Statement](do_while.md): Specifies the post-condition loop variant whose body always runs at least once.
+- [For Loop Statement](for.md): Specifies the three-clause counter loop and `ForLoopI32` optimization eligibility.
+- [Break Statement](break.md): Documents immediate loop exit semantics, `finally` unwinding, and ARC cleanup.
+- [Continue Statement](continue.md): Documents jumping to the `while` condition header on the next iteration.
+- [Boolean Primitive](../../primitives/bool.md): Defines the strict `bool` type required by `while` predicates.
+- [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md): Explains bytecode backpatching and `LoopContext` management during lowering.
+- [Loop Optimization](../../../compilation/pipeline/optimizer/loop_optimization.md): Covers bottom-tested loop rotation and superinstruction fusion.
 
 ### Used By / Referenced From
-- [Control Flow Index](README.md) — Categorizes `while` among imperative iteration statements.
-- [Statements Index](../README.md) — Indexes all statement categories within the language specification.
-- [Control Flow Guide](../../../../guide/06_control_flow.md) — Introduces `while` loops in a tutorial walkthrough.
+- [Control Flow Index](README.md): Categorizes `while` among imperative iteration statements.
+- [Statements Index](../README.md): Indexes all statement categories within the language specification.
+- [Control Flow Guide](../../../../guide/06_control_flow.md): Introduces `while` loops in a tutorial walkthrough.

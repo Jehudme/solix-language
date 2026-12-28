@@ -12,7 +12,7 @@
 
 An explicit cast expression (`cast(expression, TargetType)` or `(TargetType)unary_expression`) converts a value from its static source type to an explicit destination type, supporting narrowing numeric conversions (`float64` to `int32`, `int64` to `uint8`), signed/unsigned reinterpretation, explicit numeric widening, dynamic tuple element extraction, and checked nominal class/interface downcasting. Both syntactic spellings lower identically to `Expression::Cast` in the AST.
 
-Solix requires explicit casts for every narrowing or precision-losing conversion—including `int64` or `uint64` to `float64`—and pairs compile-time hierarchy pruning with runtime vtable verification so type safety is never silently subverted. During Pass 3, casting between two unrelated concrete classes fails immediately at compile time (`E0269` `InvalidCastType`), while valid downcasts from a superclass, interface, or untyped `tuple` element emit runtime verification instructions that trap cleanly with `R0006` (`InvalidCast`) if the runtime object's class does not inherit from or implement `TargetType`.
+Solix requires explicit casts for every narrowing or precision-losing conversion, including `int64` or `uint64` to `float64`, and pairs compile-time hierarchy pruning with runtime vtable verification so type safety is never silently subverted. During Pass 3, casting between two unrelated concrete classes fails immediately at compile time (`E0269` `InvalidCastType`), while valid downcasts from a superclass, interface, or untyped `tuple` element emit runtime verification instructions that trap cleanly with `R0006` (`InvalidCast`) if the runtime object's class does not inherit from or implement `TargetType`.
 
 > [!TIP]
 > Prefer the canonical `cast(expression, TargetType)` form across Solix codebases because it parses deterministically without parenthesized lookahead ambiguity and explicitly delineates arbitrarily complex operand expressions before the comma.
@@ -28,7 +28,7 @@ cast_expr ::= "cast" "(" expression "," type_annotation ")"
 
 In `parser.rs`, `parse_primary` recognizes both syntactic variants. For the canonical `cast(...)` form, when `Identifier` equals `"cast"` followed immediately by `(`, the parser consumes both tokens, parses the inner `expression`, requires a comma `,` (`E0169` `ExpectedCommaInCast` if missing), verifies `is_type_start` (`E0110` `ExpectedTypeInCast` if invalid), parses `parse_type_annotation()`, and consumes the closing `)` (`E0104`). Note that `cast` is a contextual identifier rather than a reserved keyword only when followed by `(`.
 
-For the C-style `(Type)expr` form, `parse_primary` checks `is_type_start` right after consuming `(`. It snapshots `cursor.position` and `errors.len()` and speculatively attempts to parse `parse_type_annotation()` followed by `)` and a token satisfying `is_expression_start` that is **not** a statement or delimiter boundary (`;`, `)`, `]`, `}`, `,`, `=>`), parsing the operand with `parse_unary()`. That `parse_unary()` bound matches C-style prefix precedence: `(int32)first + second` parses as `(cast(first, int32)) + second`, and `(Target)obj.method()` chains postfix `.method()` before the cast applies. If the speculative lookahead fails—for example on parenthesized identifiers `(total_count)` or tuple expressions `(first, second)`—the parser restores `cursor.position` and `errors` cleanly and falls through to grouping or tuple parsing.
+For the C-style `(Type)expr` form, `parse_primary` checks `is_type_start` right after consuming `(`. It snapshots `cursor.position` and `errors.len()` and speculatively attempts to parse `parse_type_annotation()` followed by `)` and a token satisfying `is_expression_start` that is **not** a statement or delimiter boundary (`;`, `)`, `]`, `}`, `,`, `=>`), parsing the operand with `parse_unary()`. That `parse_unary()` bound matches C-style prefix precedence: `(int32)first + second` parses as `(cast(first, int32)) + second`, and `(Target)obj.method()` chains postfix `.method()` before the cast applies. If the speculative lookahead fails, for example on parenthesized identifiers `(total_count)` or tuple expressions `(first, second)`, the parser restores `cursor.position` and `errors` cleanly and falls through to grouping or tuple parsing.
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
@@ -36,7 +36,7 @@ Cast expressions are valid in any value-producing context, including variable in
 
 Inside Pass 3 in `pass3_type_checking.rs`, `evaluate_expression_type_internal` evaluates `expression` (`src_type`) and resolves `target_type` (`tgt_type`), returning `tgt_type` as the expression's static type. When both `src_type` and `tgt_type` resolve to nominal `Type::Class` types, Pass 3 checks bidirectional subtyping across the Pass 2 class hierarchy: at least one of `check_is_subtype(src_cls, tgt_cls)` (upcast or same class) or `check_is_subtype(tgt_cls, src_cls)` (downcast) must hold. If neither class inherits from the other, Pass 3 emits `E0269` (`InvalidCastType`) in [Binder Errors](../../compilation/diagnostics/binder_errors.md).
 
-Because `Type::Interface` targets can be implemented by subclasses or sibling classes dynamically at runtime, casts involving an interface source or target pass static compilation and defer subtype verification to runtime `CastCheck` against the object's vtable/itable. Likewise, scalar casts—including `float64` to `int32` (truncating toward zero), `int64` to `int8`/`uint8` (wrapping/truncating to target bit width), `uint32` to `int32`, `char` to `int32`, and `int64` to `float64`—are permitted explicitly via `cast`, as are casts extracting typed values out of untyped `tuple` elements or generic parameters. Note that casting a `null` reference to a class or interface type is valid and preserves `null` at runtime without trapping.
+Because `Type::Interface` targets can be implemented by subclasses or sibling classes dynamically at runtime, casts involving an interface source or target pass static compilation and defer subtype verification to runtime `CastCheck` against the object's vtable/itable. Likewise, scalar casts, including `float64` to `int32` (truncating toward zero), `int64` to `int8`/`uint8` (wrapping/truncating to target bit width), `uint32` to `int32`, `char` to `int32`, and `int64` to `float64`, are permitted explicitly via `cast`, as are casts extracting typed values out of untyped `tuple` elements or generic parameters. Note that casting a `null` reference to a class or interface type is valid and preserves `null` at runtime without trapping.
 
 > [!WARNING]
 > Before relying on a class downcast `cast(base_ref, SubClass)` at runtime, guard the reference with [`instanceof`](instanceof.md) whenever the dynamic subclass is uncertain; an invalid runtime downcast traps immediately with `R0006` (`InvalidCast`), unwinding the call stack unless caught.
@@ -153,18 +153,18 @@ Uncommenting the commented lines raises `E0269` for cross-hierarchy class casts,
 ## References
 
 ### Uses / Redirects To
-- [Expressions Index](README.md) — Indexes `cast(expr, TargetType)` and `(TargetType)expr` among Solix expressions.
-- [Instanceof Expression](instanceof.md) — Provides safe runtime subtype guards before executing class or interface downcasts.
-- [Static Type System](../types.md) — Defines implicit widening boundaries versus conversions requiring explicit `cast`.
-- [Class Declaration](../statements/declarations/class.md) — Defines single-inheritance hierarchies checked by `E0269` and runtime `CastCheck`.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Implements Pass 3 `E0269` hierarchy validation and `is_constant_expression` checks.
-- [Parser Errors](../../compilation/diagnostics/parser_errors.md) — Catalogs `E0110` (`ExpectedTypeInCast`) and `E0169` (`ExpectedCommaInCast`).
-- [64-Bit Register VM ISA](../../runtime/execution/isa.md) — Specifies `ConvFToI`, `ConvIToF`, and `CastCheck` opcodes.
-- [Object VTables & ITables](../../runtime/execution/objects_and_vtables.md) — Explains `is_instance_of` vtable/itable subtype traversal executed by `CastCheck`.
-- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md) — Documents `R0006` (`InvalidCast`) raised when a dynamic cast check fails.
+- [Expressions Index](README.md): Indexes `cast(expr, TargetType)` and `(TargetType)expr` among Solix expressions.
+- [Instanceof Expression](instanceof.md): Provides safe runtime subtype guards before executing class or interface downcasts.
+- [Static Type System](../types.md): Defines implicit widening boundaries versus conversions requiring explicit `cast`.
+- [Class Declaration](../statements/declarations/class.md): Defines single-inheritance hierarchies checked by `E0269` and runtime `CastCheck`.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md): Implements Pass 3 `E0269` hierarchy validation and `is_constant_expression` checks.
+- [Parser Errors](../../compilation/diagnostics/parser_errors.md): Catalogs `E0110` (`ExpectedTypeInCast`) and `E0169` (`ExpectedCommaInCast`).
+- [64-Bit Register VM ISA](../../runtime/execution/isa.md): Specifies `ConvFToI`, `ConvIToF`, and `CastCheck` opcodes.
+- [Object VTables & ITables](../../runtime/execution/objects_and_vtables.md): Explains `is_instance_of` vtable/itable subtype traversal executed by `CastCheck`.
+- [Runtime Trap Codes](../../runtime/errors/runtime_traps.md): Documents `R0006` (`InvalidCast`) raised when a dynamic cast check fails.
 
 ### Used By / Referenced From
-- [Expressions Index](README.md) — Indexes explicit cast conversions within the expressions reference.
-- [Expression Statement](../statements/expression_statement.md) — Rejects standalone cast statements (`E0324`) because casting produces no side effect.
-- [Static Type System](../types.md) — Delegates narrowing numeric conversions and checked downcasts to `cast(...)`.
-- [Variables & Types Guide](../../../guide/05_variables_and_types.md) — Demonstrates scalar narrowing and explicit type conversions in tutorials.
+- [Expressions Index](README.md): Indexes explicit cast conversions within the expressions reference.
+- [Expression Statement](../statements/expression_statement.md): Rejects standalone cast statements (`E0324`) because casting produces no side effect.
+- [Static Type System](../types.md): Delegates narrowing numeric conversions and checked downcasts to `cast(...)`.
+- [Variables & Types Guide](../../../guide/05_variables_and_types.md): Demonstrates scalar narrowing and explicit type conversions in tutorials.

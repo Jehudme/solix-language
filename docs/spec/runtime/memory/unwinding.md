@@ -12,7 +12,7 @@
 
 Solix implements zero-cost, table-driven exception unwinding so `try` blocks incur zero runtime instructions along the non-throwing execution path. Every compiled function stores a static `exception_handlers: Vec<ExceptionHandlerEntry>` table describing protected instruction-PC intervals, optional typed `catch` filters, `finally` targets, and register-level ARC cleanup sets. When a [`throw`](../../language/statements/control_flow/throw.md) instruction executes, the VM suspends normal dispatch and walks active call frames to locate the innermost matching handler.
 
-Unwinding integrates directly with [deterministic ARC](arc.md) so no heap object, `try`-scoped local, or in-flight exception payload is leaked or prematurely freed when control jumps out of nested calls. Before transferring control to a `catch` or `finally` handler—and whenever popping an unmatched frame—the unwinder invokes `Vm::release_reference` on scoped reference registers, triggering `~ClassName()` destructors deterministically in reverse stack order. If unwinding reaches the bottom of the call stack without a matching handler, the VM releases the in-flight exception reference and traps with `RuntimeError::UserException` ([`R0014`](../errors/runtime_traps.md)).
+Unwinding integrates directly with [deterministic ARC](arc.md) so no heap object, `try`-scoped local, or in-flight exception payload is leaked or prematurely freed when control jumps out of nested calls. Before transferring control to a `catch` or `finally` handler, and whenever popping an unmatched frame, the unwinder invokes `Vm::release_reference` on scoped reference registers, triggering `~ClassName()` destructors deterministically in reverse stack order. If unwinding reaches the bottom of the call stack without a matching handler, the VM releases the in-flight exception reference and traps with `RuntimeError::UserException` ([`R0014`](../errors/runtime_traps.md)).
 
 > [!IMPORTANT]
 > `crates/solix-runtime/src/exceptions/unwinder.rs` compiles under `#![forbid(unsafe_code)]`, and native C-ABI calls are wrapped in `std::panic::catch_unwind` at the FFI boundary so host panics never unwind across guest VM frames unsafely.
@@ -43,11 +43,11 @@ Once a handler matches in the current frame, the unwinder releases every non-`ca
 ## References
 
 ### Uses / Redirects To
-- [Deterministic Automatic Reference Counting (ARC)](arc.md) — Provides `inc_ref` for in-flight exception retention and `Vm::release_reference` for `try_ref_regs` and popped frame cleanup.
-- [8-Byte `BlockHeader` & Object Memory Layout](object_layout.md) — Defines `BlockTag::String` and `BlockTag::Object` inspected during typed `catch` resolution.
-- [Throw Statement](../../language/statements/control_flow/throw.md) — Specifies the Solix `throw` statement semantics that initiate table-driven stack unwinding.
-- [Runtime Traps](../errors/runtime_traps.md) — Documents `UserException` (`R0014`) raised when an exception unwinds past the top-level frame uncaught.
+- [Deterministic Automatic Reference Counting (ARC)](arc.md): Provides `inc_ref` for in-flight exception retention and `Vm::release_reference` for `try_ref_regs` and popped frame cleanup.
+- [8-Byte `BlockHeader` & Object Memory Layout](object_layout.md): Defines `BlockTag::String` and `BlockTag::Object` inspected during typed `catch` resolution.
+- [Throw Statement](../../language/statements/control_flow/throw.md): Specifies the Solix `throw` statement semantics that initiate table-driven stack unwinding.
+- [Runtime Traps](../errors/runtime_traps.md): Documents `UserException` (`R0014`) raised when an exception unwinds past the top-level frame uncaught.
 
 ### Used By / Referenced From
-- [Memory & ARC Management Index](README.md) — Indexes table-driven exception unwinding alongside ARC and heap management.
-- [Call Frames](../execution/call_frames.md) — Describes the `CallFrame` register window popped and cleaned up during frame unwinding.
+- [Memory & ARC Management Index](README.md): Indexes table-driven exception unwinding alongside ARC and heap management.
+- [Call Frames](../execution/call_frames.md): Describes the `CallFrame` register window popped and cleaned up during frame unwinding.

@@ -103,14 +103,14 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Expressions Index](README.md) — Surveys expression forms and postfix operator precedence.
-- [Instance Member Access (`.`)](member_access.md) — Specifies the companion `.` operator for runtime instance fields, methods, and `.length`.
-- [Static Modifier](../modifiers/static.md) — Defines `static` fields and methods accessed through `::`.
-- [Enum Declaration](../statements/declarations/enum.md) — Specifies enumerated types and variant resolution via `Enum::Variant`.
-- [External Symbol Mangling](../../compilation/pipeline/emitter/external_mangler.md) — Details `<pkg>#<sha256_16>::symbol` hashing for cross-package `::` calls.
-- [Binder Errors](../../compilation/diagnostics/binder_errors.md) — Catalogs `E0227`, `E0263`, and `E0157` scope-operator diagnostics.
+- [Expressions Index](README.md): Surveys expression forms and postfix operator precedence.
+- [Instance Member Access (`.`)](member_access.md): Specifies the companion `.` operator for runtime instance fields, methods, and `.length`.
+- [Static Modifier](../modifiers/static.md): Defines `static` fields and methods accessed through `::`.
+- [Enum Declaration](../statements/declarations/enum.md): Specifies enumerated types and variant resolution via `Enum::Variant`.
+- [External Symbol Mangling](../../compilation/pipeline/emitter/external_mangler.md): Details `<pkg>#<sha256_16>::symbol` hashing for cross-package `::` calls.
+- [Binder Errors](../../compilation/diagnostics/binder_errors.md): Catalogs `E0227`, `E0263`, and `E0157` scope-operator diagnostics.
 
 ### Used By / Referenced From
-- [Expressions Index](README.md) — Indexes scope resolution among primary/postfix lookup expressions.
-- [Static Type System](../types.md) — Uses `::` as the canonical separator in qualified type annotations.
-- [Language Architecture](../../../architecture/language.md) — Establishes the `.` vs `::` separation invariant.
+- [Expressions Index](README.md): Indexes scope resolution among primary/postfix lookup expressions.
+- [Static Type System](../types.md): Uses `::` as the canonical separator in qualified type annotations.
+- [Language Architecture](../../../architecture/language.md): Establishes the `.` vs `::` separation invariant.

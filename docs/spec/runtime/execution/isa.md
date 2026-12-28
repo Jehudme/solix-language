@@ -53,7 +53,7 @@ Format Call (Windowed Function, Virtual, Interface & Closure Calls):
 +-------+--------------+--------------+--------------+--------+
 ```
 
-**Format A** (`format_a`) encodes a 16-bit destination register (`dst()`, bits `16..=31`), a 16-bit first source register (`src1()`, bits `32..=47`), and a 16-bit second source register (`src2()`, bits `48..=63`), alongside an 8-bit `Flags` field (`flags()`, bits `8..=15`). Two fused 4-register superinstructions—`AddBandI32` and `MulAddF64`—repurpose the `Flags` byte (`bits 8..=15`) as an additional 8-bit register index (`r_dst, r_flags, r_src1, r_src2`) so four register operands fit within a single 64-bit word.
+**Format A** (`format_a`) encodes a 16-bit destination register (`dst()`, bits `16..=31`), a 16-bit first source register (`src1()`, bits `32..=47`), and a 16-bit second source register (`src2()`, bits `48..=63`), alongside an 8-bit `Flags` field (`flags()`, bits `8..=15`). Two fused 4-register superinstructions, `AddBandI32` and `MulAddF64`, repurpose the `Flags` byte (`bits 8..=15`) as an additional 8-bit register index (`r_dst, r_flags, r_src1, r_src2`) so four register operands fit within a single 64-bit word.
 
 **Format B** (`format_b` and `format_b_signed`) pairs a 16-bit destination register (`dst()`) with a 32-bit payload (`imm32()` or `imm32_signed()`, bits `32..=63`). It is used for inline integer/boolean immediates (`LoadI32`, `LoadBool`), constant-pool indices (`LoadI64`, `LoadF64`, `LoadConst`, `AllocObjectExtern`), and static storage offsets (`GetStatic`, `SetStatic`, `GetStaticGlobal`, `GetStaticDirect`, `SetStaticGlobal`, `SetStaticDirect`).
 
@@ -230,15 +230,15 @@ Control-flow opcodes (`0x50`–`0x53`) manage intra-function jumps and switch di
 ## References
 
 ### Uses / Redirects To
-- [Execution Index](README.md) — Parent execution subsystem overview.
-- [Value Model](value_model.md) — Runtime value variants and NaN-boxing stored in ISA registers.
-- [Call Frames](call_frames.md) — Sliding register windows addressed by 16-bit instruction operands.
-- [Interpreter Dispatch](interpreter.md) — Executes encoded 64-bit instruction words in `run_fast_trap`.
-- [Inline Quickening](quickening.md) — Rewrites symbolic, extern, and virtual instructions in place.
-- [Runtime Traps](../errors/runtime_traps.md) — Instruction and operand traps (`R0003`, `R0010`, `R0026`).
+- [Execution Index](README.md): Parent execution subsystem overview.
+- [Value Model](value_model.md): Runtime value variants and NaN-boxing stored in ISA registers.
+- [Call Frames](call_frames.md): Sliding register windows addressed by 16-bit instruction operands.
+- [Interpreter Dispatch](interpreter.md): Executes encoded 64-bit instruction words in `run_fast_trap`.
+- [Inline Quickening](quickening.md): Rewrites symbolic, extern, and virtual instructions in place.
+- [Runtime Traps](../errors/runtime_traps.md): Instruction and operand traps (`R0003`, `R0010`, `R0026`).
 
 ### Used By / Referenced From
-- [Execution Index](README.md) — Parent execution group.
-- [Bytecode Emitter](../../compilation/pipeline/emitter/bytecode_emitter.md) — Instruction emitter producing 64-bit words.
-- [SLXB Format](../../compilation/outputs/slxb_format.md) — Section 5 instruction stream container.
-- [SLXASM Disassembly](../../compilation/outputs/slxasm_disassembly.md) — Human-readable mnemonic disassembly.
+- [Execution Index](README.md): Parent execution group.
+- [Bytecode Emitter](../../compilation/pipeline/emitter/bytecode_emitter.md): Instruction emitter producing 64-bit words.
+- [SLXB Format](../../compilation/outputs/slxb_format.md): Section 5 instruction stream container.
+- [SLXASM Disassembly](../../compilation/outputs/slxasm_disassembly.md): Human-readable mnemonic disassembly.

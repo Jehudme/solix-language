@@ -34,7 +34,7 @@ python3 scripts/tests/run_ffi_suite.py \
 | :--- | :--- | :--- |
 | `--solix-binary <path>` | Auto-resolved | Explicit path to the `solix` CLI binary to invoke. |
 | `--standalone-only` | `false` | Runs CTest, `cargo test`, and standalone native scaffold tests without Docker-backed plugin builds. |
-| Exit `0` / non-zero | — | Exits `0` when all enabled stages pass; exits immediately with the failing subprocess return code (`FAIL [<label>] exited with code <N>`). |
+| Exit `0` / non-zero | - | Exits `0` when all enabled stages pass; exits immediately with the failing subprocess return code (`FAIL [<label>] exited with code <N>`). |
 
 ## Cross-Language FFI Pipeline
 
@@ -48,12 +48,12 @@ Stage 3 invokes `verify_new_native_smoke` to scaffold a fresh `smoke_polyglot_ap
 ## References
 
 ### Uses / Redirects To
-- [Verification Index](README.md) — Indexes all CI verification gates and test suites.
-- [ABI Contract](../../runtime/ffi/abi_contract.md) — Defines the binary C-ABI and `C-unwind` expectations verified by `run_ffi_suite.py` and `test_raylib_bindgen.py`.
-- [C SDK Specification](../../runtime/ffi/c_sdk.md) — Documents `solix_ffi.h` and the C/C++ CTest targets built in Stage 1.
-- [Rust SDK Specification](../../runtime/ffi/rust_sdk.md) — Documents `solix-ffi`, `SolixCValue`, `SolixVmContext`, and `solix_export!` verified in Stage 2 and by `test_raylib_bindgen.py`.
-- [CI Workflow](../workflows/ci.md) — Runs `run_ffi_suite.py` and `test_raylib_bindgen.py` across CI host platforms.
+- [Verification Index](README.md): Indexes all CI verification gates and test suites.
+- [ABI Contract](../../runtime/ffi/abi_contract.md): Defines the binary C-ABI and `C-unwind` expectations verified by `run_ffi_suite.py` and `test_raylib_bindgen.py`.
+- [C SDK Specification](../../runtime/ffi/c_sdk.md): Documents `solix_ffi.h` and the C/C++ CTest targets built in Stage 1.
+- [Rust SDK Specification](../../runtime/ffi/rust_sdk.md): Documents `solix-ffi`, `SolixCValue`, `SolixVmContext`, and `solix_export!` verified in Stage 2 and by `test_raylib_bindgen.py`.
+- [CI Workflow](../workflows/ci.md): Runs `run_ffi_suite.py` and `test_raylib_bindgen.py` across CI host platforms.
 
 ### Used By / Referenced From
-- [Verification Index](README.md) — Lists this specification as the normative reference for `run_ffi_suite.py`.
-- [CICD Architecture](../../../architecture/cicd.md) — Explains how cross-language FFI verification integrates into continuous integration.
+- [Verification Index](README.md): Lists this specification as the normative reference for `run_ffi_suite.py`.
+- [CICD Architecture](../../../architecture/cicd.md): Explains how cross-language FFI verification integrates into continuous integration.

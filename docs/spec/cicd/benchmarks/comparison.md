@@ -71,7 +71,7 @@ When two or more positional baselines (or `--baselines`) are supplied without `-
 
 In `.github/workflows/ci.yml`, `pr-benchmark` activates on PRs targeting `dev` when `benchmarks_needed == 'true'`. It builds the PR head release binary, restores or builds the `origin/dev` release binary via a temporary `git worktree`, runs `solix_bench.py run --pin-cpu --warmup 2 --iterations 5 --solix-only` on both binaries back-to-back, and invokes `compare --same-host --min-delta-ms 0.5`.
 
-The workflow appends the **CI Benchmark Hardware Variance Notice**, writes to `$GITHUB_STEP_SUMMARY`, and—for same-repo PRs—upserts a sticky PR comment keyed by `<!-- solix-pr-benchmark -->` via `gh api`.
+The workflow appends the **CI Benchmark Hardware Variance Notice**, writes to `$GITHUB_STEP_SUMMARY`, and, for same-repo PRs, upserts a sticky PR comment keyed by `<!-- solix-pr-benchmark -->` via `gh api`.
 
 In `.github/workflows/release.yml`, the `benchmark-release` job downloads the previous non-draft release's Linux tarball (`solix-toolchain-x86_64-unknown-linux-gnu.tar.xz` or `.tar.gz`), runs `solix_bench.py run --pin-cpu --solix-only` on the previous binary followed by a full cross-language `run --pin-cpu` on the new release binary, and generates `staging-benchmarks/benchmark_comparison.md` using `compare --same-host --cross-language --min-delta-ms 0.5` (falling back to `--download-previous` if the previous Linux tarball is unavailable). That file is uploaded as `artifacts-benchmarks` and appended to the final GitHub Release notes alongside the hardware variance warning.
 
@@ -83,13 +83,13 @@ In `.github/workflows/release.yml`, the `benchmark-release` job downloads the pr
 ## References
 
 ### Uses / Redirects To
-- [Performance Benchmarks Index](README.md) — Parent category overview summarizing the benchmark subsystem and workflow entrypoints.
-- [Benchmark Runner Harness (`solix_bench.py`)](harness.md) — Specifies how `run` collects the JSON baselines, `compile_ms`, `median_ms`, `rss_kb`, and host telemetry consumed by `compare`.
-- [Benchmark Workloads & Scenarios](workloads.md) — Defines the sixteen standardized workloads evaluated in comparison and cross-language tables.
+- [Performance Benchmarks Index](README.md): Parent category overview summarizing the benchmark subsystem and workflow entrypoints.
+- [Benchmark Runner Harness (`solix_bench.py`)](harness.md): Specifies how `run` collects the JSON baselines, `compile_ms`, `median_ms`, `rss_kb`, and host telemetry consumed by `compare`.
+- [Benchmark Workloads & Scenarios](workloads.md): Defines the sixteen standardized workloads evaluated in comparison and cross-language tables.
 
 ### Used By / Referenced From
-- [Performance Benchmarks Index](README.md) — Indexes this specification as the reporting and regression-gate contract.
-- [CICD Architecture](../../../architecture/cicd.md) — Summarizes PR benchmark gating, sticky comments, and release comparison generation.
-- [CI Workflow](../workflows/ci.md) — Executes `pr-benchmark` and posts sticky `<!-- solix-pr-benchmark -->` pull-request comments.
-- [Dev Release Workflow](../workflows/dev_release.md) — Embeds `solix_bench.py` comparison reports into rolling `dev` pre-release notes.
-- [Production Release Workflow](../workflows/production_release.md) — Executes `benchmark-release` same-host A/B comparisons and appends `benchmark_comparison.md` to release notes.
+- [Performance Benchmarks Index](README.md): Indexes this specification as the reporting and regression-gate contract.
+- [CICD Architecture](../../../architecture/cicd.md): Summarizes PR benchmark gating, sticky comments, and release comparison generation.
+- [CI Workflow](../workflows/ci.md): Executes `pr-benchmark` and posts sticky `<!-- solix-pr-benchmark -->` pull-request comments.
+- [Dev Release Workflow](../workflows/dev_release.md): Embeds `solix_bench.py` comparison reports into rolling `dev` pre-release notes.
+- [Production Release Workflow](../workflows/production_release.md): Executes `benchmark-release` same-host A/B comparisons and appends `benchmark_comparison.md` to release notes.

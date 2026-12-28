@@ -28,9 +28,9 @@ Environment fallback `SOLIX_LOG` overrides the manifest profile level when `--lo
 ## References
 
 ### Uses / Redirects To
-- [Compiler Warning Diagnostics](../../compilation/diagnostics/warning_codes.md) — Warning catalog controlled by `--deny-warnings`.
-- [CLI Argument Dispatcher](dispatcher.md) — Passes parsed log flags into `SolixLogSubscriber`.
+- [Compiler Warning Diagnostics](../../compilation/diagnostics/warning_codes.md): Warning catalog controlled by `--deny-warnings`.
+- [CLI Argument Dispatcher](dispatcher.md): Passes parsed log flags into `SolixLogSubscriber`.
 
 ### Used By / Referenced From
-- [CLI Core Index](README.md) — Indexes `logging.rs` alongside dispatcher, process runner, telemetry, and embedded assets.
-- [Toolchain Architecture](../../../architecture/toolchain.md) — Integrates structured logging into the CLI architecture.
+- [CLI Core Index](README.md): Indexes `logging.rs` alongside dispatcher, process runner, telemetry, and embedded assets.
+- [Toolchain Architecture](../../../architecture/toolchain.md): Integrates structured logging into the CLI architecture.

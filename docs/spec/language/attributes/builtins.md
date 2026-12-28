@@ -37,9 +37,9 @@ All 15 built-in attributes live in `solix.core` (automatically available from `p
 ## References
 
 ### Uses / Redirects To
-- [Attribute Annotations Overview](README.md) — Defines attribute syntax, generics, marker bounds, retention, reflection builtins, and `E0340`–`E0353`.
-- [Compiler Warning Diagnostics](../../compilation/diagnostics/warning_codes.md) — Full `W01xx`–`W05xx` warning code catalog.
+- [Attribute Annotations Overview](README.md): Defines attribute syntax, generics, marker bounds, retention, reflection builtins, and `E0340`–`E0353`.
+- [Compiler Warning Diagnostics](../../compilation/diagnostics/warning_codes.md): Full `W01xx`–`W05xx` warning code catalog.
 
 ### Used By / Referenced From
-- [Attribute Annotations Overview](README.md) — Links here as the built-in attribute index.
-- [Attributes Guide](../../../guide/12_attributes.md) — Walks through practical usage of these built-ins.
+- [Attribute Annotations Overview](README.md): Links here as the built-in attribute index.
+- [Attributes Guide](../../../guide/12_attributes.md): Walks through practical usage of these built-ins.

@@ -111,15 +111,15 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [Control Flow Index](README.md) — Catalogs all branching, looping, jump, and exception-handling statements.
-- [Catch Clause](catch.md) — Specifies typed exception parameter matching, `const` binding, and ordering rules.
-- [Finally Clause](finally.md) — Details guaranteed cleanup across normal exit, `return`, `break`, `continue`, and unwinding.
-- [Throw Statement](throw.md) — Explains exception raising, type constraints, and runtime unwinding initiation.
-- [Block Statement](block.md) — Defines the mandatory braced scope grammar required by `try`, `catch`, and `finally`.
-- [Exception Tables Emitter](../../../compilation/pipeline/emitter/exception_tables.md) — Explains `ExceptionHandlerEntry` emission and `try_ref_regs` reservation.
-- [Runtime Unwinding](../../../runtime/memory/unwinding.md) — Covers `execute_throw`, span resolution, and ARC frame cleanup.
+- [Control Flow Index](README.md): Catalogs all branching, looping, jump, and exception-handling statements.
+- [Catch Clause](catch.md): Specifies typed exception parameter matching, `const` binding, and ordering rules.
+- [Finally Clause](finally.md): Details guaranteed cleanup across normal exit, `return`, `break`, `continue`, and unwinding.
+- [Throw Statement](throw.md): Explains exception raising, type constraints, and runtime unwinding initiation.
+- [Block Statement](block.md): Defines the mandatory braced scope grammar required by `try`, `catch`, and `finally`.
+- [Exception Tables Emitter](../../../compilation/pipeline/emitter/exception_tables.md): Explains `ExceptionHandlerEntry` emission and `try_ref_regs` reservation.
+- [Runtime Unwinding](../../../runtime/memory/unwinding.md): Covers `execute_throw`, span resolution, and ARC frame cleanup.
 
 ### Used By / Referenced From
-- [Control Flow Index](README.md) — Lists `try` as the root structured exception-handling statement.
-- [Statements Index](../README.md) — Parent statement taxonomy in the language specification.
-- [Error Handling Guide](../../../../guide/10_error_handling.md) — Demonstrates idiomatic `try`/`catch`/`finally` usage.
+- [Control Flow Index](README.md): Lists `try` as the root structured exception-handling statement.
+- [Statements Index](../README.md): Parent statement taxonomy in the language specification.
+- [Error Handling Guide](../../../../guide/10_error_handling.md): Demonstrates idiomatic `try`/`catch`/`finally` usage.

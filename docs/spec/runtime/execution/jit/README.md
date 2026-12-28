@@ -32,12 +32,12 @@ At runtime, the JIT subsystem is divided into three tightly coordinated layers. 
 ## References
 
 ### Uses / Redirects To
-- [JIT Compilation Eligibility & Modes](eligibility.md) — Specifies target/feature gating, `JitMode::{Off, Tiered, Eager}` thresholds, and `infer_signature_and_types` rules.
-- [Cranelift `0.138` IR Translation & Optimizations](codegen.md) — Details Cranelift `0.138` `FunctionBuilder` lowering, inline bump allocation, ARC fast paths, and optimization passes.
-- [JIT Slow-Path C-ABI Bridge (`JitContext`)](slow_path_bridge.md) — Defines `JitContext`, `solix_rt_*` runtime trampolines, trap propagation, and telemetry counters.
-- [Memory Model](../../memory/README.md) — Defines `BlockHeader`, `BlockTag`, `MAX_REF_COUNT`, and cycle-collector invariants relied upon by JIT inline paths.
+- [JIT Compilation Eligibility & Modes](eligibility.md): Specifies target/feature gating, `JitMode::{Off, Tiered, Eager}` thresholds, and `infer_signature_and_types` rules.
+- [Cranelift `0.138` IR Translation & Optimizations](codegen.md): Details Cranelift `0.138` `FunctionBuilder` lowering, inline bump allocation, ARC fast paths, and optimization passes.
+- [JIT Slow-Path C-ABI Bridge (`JitContext`)](slow_path_bridge.md): Defines `JitContext`, `solix_rt_*` runtime trampolines, trap propagation, and telemetry counters.
+- [Memory Model](../../memory/README.md): Defines `BlockHeader`, `BlockTag`, `MAX_REF_COUNT`, and cycle-collector invariants relied upon by JIT inline paths.
 
 ### Used By / Referenced From
-- [Execution Index](../README.md) — Invokes `try_invoke_jit` and `try_run_entry_jit` from the VM execution pipeline.
-- [Interpreter Dispatch](../interpreter.md) — Calls into the JIT engine at call boundaries and resumes interpretation on fallback.
-- [DAP Launch](../../../toolchain/services/dap/session_and_launch.md) — Forces `JitMode::Off` when attaching the Debug Adapter Protocol controller.
+- [Execution Index](../README.md): Invokes `try_invoke_jit` and `try_run_entry_jit` from the VM execution pipeline.
+- [Interpreter Dispatch](../interpreter.md): Calls into the JIT engine at call boundaries and resumes interpretation on fallback.
+- [DAP Launch](../../../toolchain/services/dap/session_and_launch.md): Forces `JitMode::Off` when attaching the Debug Adapter Protocol controller.
