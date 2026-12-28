@@ -55,6 +55,7 @@ struct SharedAllocatorState {
     total_deallocations_count: u64,
     active_live_objects: isize,
     weak_tracker: Option<Box<WeakTracker>>,
+    in_flight_mt_destructors: Option<Box<std::collections::HashSet<u32>>>,
     unsplit_block_sizes: HashMap<u32, usize>,
     has_unsplit_or_weak: bool,
     active_tlabs: HashMap<u64, (usize, usize)>,
@@ -72,6 +73,7 @@ impl SharedAllocatorState {
             total_deallocations_count: 0,
             active_live_objects: 0,
             weak_tracker: None,
+            in_flight_mt_destructors: None,
             unsplit_block_sizes: HashMap::new(),
             has_unsplit_or_weak: false,
             active_tlabs: HashMap::new(),
@@ -102,6 +104,14 @@ impl SharedAllocatorState {
             self.peak_allocated_bytes = non_negative_bytes;
         }
     }
+}
+
+/// Outcome of attempting to claim MT last-reference destructor teardown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MtDtorClaim {
+    Claimed(u32, BlockTag),
+    Retry,
+    AlreadyInFlight,
 }
 
 /// Byte-addressed virtual memory buffer partitioned into static and dynamic regions.
@@ -157,7 +167,8 @@ impl VirtualHeap {
     #[must_use]
     pub fn new(static_slots: u32, dynamic_capacity: usize) -> Self {
         let static_size = align_up(static_slots as usize * 8);
-        let dynamic_capacity = align_up(dynamic_capacity);
+        let max_dynamic = (u32::MAX as usize).saturating_sub(static_size) & !7;
+        let dynamic_capacity = align_up(dynamic_capacity).min(max_dynamic);
         let total_size = static_size + dynamic_capacity;
         let initial_tlab = dynamic_capacity.min(TLAB_SLAB_BYTES);
         let mut shared_state = SharedAllocatorState::new(dynamic_capacity);
@@ -235,6 +246,48 @@ impl VirtualHeap {
     #[inline(always)]
     pub(crate) fn multithreaded_flag_ptr(&self) -> *const u8 {
         self.is_multithreaded.as_ptr().cast::<u8>()
+    }
+
+    /// Claims ownership of the last (`ref_count == 1`) destructor transition for `payload_addr`
+    /// in MT mode, keeping `ref_count == 1` as a resurrection shield while the destructor executes.
+    #[cold]
+    #[inline(never)]
+    pub fn try_claim_mt_destructor(
+        &mut self,
+        payload_addr: u32,
+    ) -> Result<MtDtorClaim, RuntimeError> {
+        let buffer = self.buffer.clone();
+        let static_size = self.static_size;
+        let mut meta = self.lock_meta();
+        let Some(header) = Self::read_header_from_buffer(&buffer, static_size, payload_addr) else {
+            return Err(Self::null_reference_error());
+        };
+        if header.ref_count == 0 {
+            return Ok(MtDtorClaim::AlreadyInFlight);
+        }
+        if header.ref_count > 1 {
+            return Ok(MtDtorClaim::Retry);
+        }
+        let set = meta
+            .in_flight_mt_destructors
+            .get_or_insert_with(|| Box::new(std::collections::HashSet::new()));
+        if !set.insert(payload_addr) {
+            return Ok(MtDtorClaim::AlreadyInFlight);
+        }
+        Ok(MtDtorClaim::Claimed(header.size, header.tag))
+    }
+
+    /// Releases the MT destructor claim and decrements the temporary `1` resurrection shield.
+    /// Returns `true` if the object was resurrected (`new_rc > 0`) and must stay alive.
+    #[cold]
+    #[inline(never)]
+    pub fn finish_mt_destructor_and_dec_ref(&mut self, payload_addr: u32) -> bool {
+        let buffer = self.buffer.clone();
+        let mut meta = self.lock_meta();
+        if let Some(set) = meta.in_flight_mt_destructors.as_deref_mut() {
+            set.remove(&payload_addr);
+        }
+        matches!(buffer.atomic_dec_ref(payload_addr, false), Ok((new_rc, _, _, _)) if new_rc > 0)
     }
 
     fn lock_meta(&self) -> std::sync::MutexGuard<'_, SharedAllocatorState> {
@@ -452,6 +505,117 @@ impl VirtualHeap {
             // Target is already dead; bind an invalid generation token so reads yield null.
             tracker.slot_generations.insert(slot_addr, (target_addr, 0));
         }
+    }
+
+    /// Atomically swaps a weak field slot in MT mode and updates `WeakTracker` under `shared_meta`
+    /// so concurrent `validate_weak_slot` readers cannot observe a new pointer before its generation
+    /// is recorded.
+    #[cold]
+    #[inline(never)]
+    pub fn write_weak_slot_mt(
+        &mut self,
+        owner_addr: u32,
+        slot_addr: u32,
+        target_addr: u32,
+        raw_val: u64,
+    ) -> Result<u64, RuntimeError> {
+        let buffer = self.buffer.clone();
+        let static_size = self.static_size;
+        let mut meta = self.lock_meta();
+        let old_raw = buffer.atomic_swap_u64(slot_addr as usize, raw_val)?;
+        if target_addr == 0 {
+            if let Some(tracker) = meta.weak_tracker.as_deref_mut() {
+                tracker.slot_generations.remove(&slot_addr);
+            }
+            return Ok(old_raw);
+        }
+        let target_is_live = !buffer.is_freed(target_addr)
+            && Self::read_header_from_buffer(&buffer, static_size, target_addr)
+                .is_some_and(|header| header.tag != BlockTag::Raw && header.ref_count > 0);
+        if !meta.has_unsplit_or_weak {
+            meta.has_unsplit_or_weak = true;
+            self.weak_or_unsplit_count.fetch_add(1, Ordering::Release);
+        }
+        let tracker = meta.weak_tracker.get_or_insert_with(|| {
+            Box::new(WeakTracker {
+                next_generation: 1,
+                live_targets: HashMap::new(),
+                slot_generations: HashMap::new(),
+                slots_by_owner: HashMap::new(),
+            })
+        });
+        let owner_slots = tracker.slots_by_owner.entry(owner_addr).or_default();
+        if !owner_slots.contains(&slot_addr) {
+            owner_slots.push(slot_addr);
+        }
+        if target_is_live {
+            let target_generation = *tracker.live_targets.entry(target_addr).or_insert_with(|| {
+                let assigned = tracker.next_generation;
+                tracker.next_generation = tracker.next_generation.wrapping_add(1).max(1);
+                assigned
+            });
+            tracker
+                .slot_generations
+                .insert(slot_addr, (target_addr, target_generation));
+        } else {
+            tracker.slot_generations.insert(slot_addr, (target_addr, 0));
+        }
+        Ok(old_raw)
+    }
+
+    /// Atomically validates a weak slot target and retains it while holding `shared_meta`,
+    /// eliminating the TOCTOU window between validation and caller retention.
+    #[cold]
+    #[inline(never)]
+    pub fn validate_and_retain_weak_slot(&mut self, slot_addr: u32, raw_target_addr: u32) -> bool {
+        let mut buffer = self.buffer.clone();
+        let static_size = self.static_size;
+        let mut meta = self.lock_meta();
+        let Some((recorded_target, recorded_gen)) = meta
+            .weak_tracker
+            .as_deref()
+            .and_then(|tracker| tracker.slot_generations.get(&slot_addr).copied())
+        else {
+            return false;
+        };
+        if recorded_target != raw_target_addr || recorded_gen == 0 {
+            if let Some(tracker) = meta.weak_tracker.as_deref_mut() {
+                tracker.slot_generations.remove(&slot_addr);
+            }
+            return false;
+        }
+        let matching_gen = meta
+            .weak_tracker
+            .as_deref()
+            .and_then(|tracker| tracker.live_targets.get(&raw_target_addr).copied())
+            == Some(recorded_gen);
+        let is_live = matching_gen
+            && !buffer.is_freed(raw_target_addr)
+            && Self::read_header_from_buffer(&buffer, static_size, raw_target_addr)
+                .is_some_and(|header| header.tag != BlockTag::Raw && header.ref_count > 0);
+        if is_live {
+            if self.is_multithreaded() {
+                if buffer.atomic_inc_ref(raw_target_addr).is_err() {
+                    if let Some(tracker) = meta.weak_tracker.as_deref_mut() {
+                        tracker.slot_generations.remove(&slot_addr);
+                    }
+                    return false;
+                }
+            } else if let Some(mut header) =
+                Self::read_header_from_buffer(&buffer, static_size, raw_target_addr)
+                && header.ref_count < crate::memory::layout::MAX_REF_COUNT
+            {
+                header.ref_count += 1;
+                let header_start = raw_target_addr as usize - HEADER_SIZE;
+                let bytes = header.to_bytes();
+                let _ = buffer.write_at(header_start, &bytes);
+            }
+            return true;
+        }
+        if let Some(tracker) = meta.weak_tracker.as_deref_mut() {
+            tracker.slot_generations.remove(&slot_addr);
+        }
+        false
     }
 
     /// Returns `true` if `slot_addr` points to a still-live weak target with matching generation.
@@ -925,7 +1089,7 @@ impl VirtualHeap {
         }
 
         let header = self.read_header(payload_addr)?;
-        if header.tag == BlockTag::Raw {
+        if header.tag == BlockTag::Raw && header.ref_count == 0 {
             return Ok(());
         }
         let default_block_size = HEADER_SIZE + align_up(header.size as usize).max(ALIGNMENT);
@@ -1866,5 +2030,46 @@ mod tests {
         hdr.ref_count = 1;
         heap.write_header(addr, hdr).expect("reset header");
         heap.deallocate(addr).expect("dealloc");
+    }
+
+    #[test]
+    fn test_force_deallocate_frees_live_raw_block_and_skips_dead_raw() {
+        let mut heap = VirtualHeap::new(0, 64 * 1024);
+        let addr = heap.allocate(32, BlockTag::Raw).expect("alloc raw");
+        let hdr = heap.read_header(addr).expect("read header");
+        assert_eq!(hdr.tag, BlockTag::Raw);
+        assert_eq!(hdr.ref_count, 1);
+        heap.force_deallocate(addr).expect("force_deallocate live raw");
+        assert_eq!(heap.lock_meta().active_live_objects, 0);
+        // Second call sees Raw with ref_count == 0 and cleanly no-ops.
+        heap.force_deallocate(addr).expect("force_deallocate dead raw");
+        assert_eq!(heap.lock_meta().active_live_objects, 0);
+    }
+
+    #[test]
+    fn test_mt_destructor_claim_and_resurrection_shield() {
+        let mut heap = VirtualHeap::new(0, 64 * 1024);
+        heap.enable_multithreading();
+        let addr = heap.allocate(32, BlockTag::Object).expect("alloc obj");
+        assert_eq!(
+            heap.try_claim_mt_destructor(addr).expect("claim 1"),
+            MtDtorClaim::Claimed(32, BlockTag::Object)
+        );
+        // Duplicate claim while destructor is in flight is rejected.
+        assert_eq!(
+            heap.try_claim_mt_destructor(addr).expect("claim 2"),
+            MtDtorClaim::AlreadyInFlight
+        );
+        // Simulate resurrection (1 -> 2) inside destructor.
+        heap.buffer.atomic_inc_ref(addr).expect("resurrect");
+        assert!(heap.finish_mt_destructor_and_dec_ref(addr));
+        assert_eq!(heap.read_header(addr).expect("hdr").ref_count, 1);
+        // Final release now claims cleanly and drops to 0.
+        assert_eq!(
+            heap.try_claim_mt_destructor(addr).expect("claim 3"),
+            MtDtorClaim::Claimed(32, BlockTag::Object)
+        );
+        assert!(!heap.finish_mt_destructor_and_dec_ref(addr));
+        heap.force_deallocate(addr).expect("dealloc");
     }
 }

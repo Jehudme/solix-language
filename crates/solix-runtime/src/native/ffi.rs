@@ -1935,10 +1935,19 @@ fn write_field_u64_impl(
                 .get_class_by_vtable_id(vtable_id)
                 .is_some_and(|cls| cls.weak_field_offsets.contains(&(actual_offset as usize)));
             if is_weak {
-                let _ = vm_instance.heap.write_u64(field_addr, tagged_word);
-                vm_instance
-                    .heap
-                    .record_weak_slot(object_address, field_addr, new_addr);
+                if vm_instance.heap.is_multithreaded() {
+                    let _ = vm_instance.heap.write_weak_slot_mt(
+                        object_address,
+                        field_addr,
+                        new_addr,
+                        tagged_word,
+                    );
+                } else {
+                    let _ = vm_instance.heap.write_u64(field_addr, tagged_word);
+                    vm_instance
+                        .heap
+                        .record_weak_slot(object_address, field_addr, new_addr);
+                }
                 return;
             }
             let old_raw = vm_instance.heap.read_u64(field_addr).unwrap_or(0);

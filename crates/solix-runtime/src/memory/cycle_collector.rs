@@ -164,6 +164,7 @@ pub fn mark_gray(
         context,
         start_address,
         &mut unused_log,
+        None,
         &mut worklist,
         &mut outgoing,
     )
@@ -174,19 +175,33 @@ fn mark_gray_tracked(
     context: &RuntimeContext,
     start_address: u32,
     trial_decrements: &mut std::collections::HashMap<(u32, u32), u32>,
+    active_destructors: Option<&HashSet<u32>>,
     worklist: &mut Vec<u32>,
     outgoing: &mut Vec<u32>,
 ) -> Result<(), RuntimeError> {
     worklist.clear();
     worklist.push(start_address);
     while let Some(current_address) = worklist.pop() {
-        let mut header = heap.read_header(current_address)?;
+        if heap.buffer.is_freed(current_address)
+            || active_destructors.is_some_and(|active_set| active_set.contains(&current_address))
+        {
+            continue;
+        }
+        let Ok(mut header) = heap.read_header(current_address) else {
+            continue;
+        };
         if header.color != GcColor::Gray {
             header.color = GcColor::Gray;
             heap.write_header(current_address, header)?;
 
             get_outgoing_references_into(heap, context, current_address, outgoing);
             for &child_address in outgoing.iter() {
+                if heap.buffer.is_freed(child_address)
+                    || active_destructors
+                        .is_some_and(|active_set| active_set.contains(&child_address))
+                {
+                    continue;
+                }
                 let Ok(mut child_header) = heap.read_header(child_address) else {
                     continue;
                 };
@@ -241,6 +256,7 @@ fn scan_tracked(
     context: &RuntimeContext,
     start_address: u32,
     trial_decrements: &mut std::collections::HashMap<(u32, u32), u32>,
+    active_destructors: Option<&HashSet<u32>>,
     worklist: &mut Vec<u32>,
     sub_worklist: &mut Vec<u32>,
     outgoing: &mut Vec<u32>,
@@ -248,7 +264,14 @@ fn scan_tracked(
     worklist.clear();
     worklist.push(start_address);
     while let Some(current_address) = worklist.pop() {
-        let mut header = heap.read_header(current_address)?;
+        if heap.buffer.is_freed(current_address)
+            || active_destructors.is_some_and(|active_set| active_set.contains(&current_address))
+        {
+            continue;
+        }
+        let Ok(mut header) = heap.read_header(current_address) else {
+            continue;
+        };
         if header.color == GcColor::Gray {
             if header.ref_count > 0 {
                 scan_black_tracked(
@@ -256,6 +279,7 @@ fn scan_tracked(
                     context,
                     current_address,
                     trial_decrements,
+                    active_destructors,
                     sub_worklist,
                     outgoing,
                 )?;
@@ -311,18 +335,31 @@ fn scan_black_tracked(
     context: &RuntimeContext,
     start_address: u32,
     trial_decrements: &mut std::collections::HashMap<(u32, u32), u32>,
+    active_destructors: Option<&HashSet<u32>>,
     worklist: &mut Vec<u32>,
     outgoing: &mut Vec<u32>,
 ) -> Result<(), RuntimeError> {
+    if heap.buffer.is_freed(start_address)
+        || active_destructors.is_some_and(|active_set| active_set.contains(&start_address))
+    {
+        return Ok(());
+    }
     worklist.clear();
     worklist.push(start_address);
-    let mut header = heap.read_header(start_address)?;
+    let Ok(mut header) = heap.read_header(start_address) else {
+        return Ok(());
+    };
     header.color = GcColor::Black;
     heap.write_header(start_address, header)?;
 
     while let Some(current_address) = worklist.pop() {
         get_outgoing_references_into(heap, context, current_address, outgoing);
         for &child_address in outgoing.iter() {
+            if heap.buffer.is_freed(child_address)
+                || active_destructors.is_some_and(|active_set| active_set.contains(&child_address))
+            {
+                continue;
+            }
             let Ok(mut child_header) = heap.read_header(child_address) else {
                 continue;
             };
@@ -367,6 +404,7 @@ pub fn collect_white(
         context,
         start_address,
         freed_addresses,
+        None,
         &mut to_deallocate,
         &mut worklist,
         &mut outgoing,
@@ -385,6 +423,7 @@ fn collect_white_addresses(
     context: &RuntimeContext,
     start_address: u32,
     freed_addresses: &mut HashSet<u32>,
+    active_destructors: Option<&HashSet<u32>>,
     to_deallocate: &mut Vec<u32>,
     worklist: &mut Vec<u32>,
     outgoing: &mut Vec<u32>,
@@ -393,7 +432,10 @@ fn collect_white_addresses(
     worklist.push(start_address);
 
     while let Some(current_address) = worklist.pop() {
-        if freed_addresses.contains(&current_address) {
+        if freed_addresses.contains(&current_address)
+            || heap.buffer.is_freed(current_address)
+            || active_destructors.is_some_and(|active_set| active_set.contains(&current_address))
+        {
             continue;
         }
         let Ok(mut header) = heap.read_header(current_address) else {
@@ -530,6 +572,7 @@ pub(crate) fn collect_cycles_deferred_with_scratch(
                 context,
                 *root_address,
                 &mut trial_decrements,
+                active_destructors,
                 &mut scratch.worklist,
                 &mut scratch.outgoing,
             )?;
@@ -546,6 +589,7 @@ pub(crate) fn collect_cycles_deferred_with_scratch(
             context,
             *root_address,
             &mut trial_decrements,
+            active_destructors,
             &mut scratch.worklist,
             &mut scratch.sub_worklist,
             &mut scratch.outgoing,
@@ -559,6 +603,7 @@ pub(crate) fn collect_cycles_deferred_with_scratch(
             context,
             *root_address,
             &mut scratch.freed_addresses,
+            active_destructors,
             &mut reclaimed_addresses,
             &mut scratch.worklist,
             &mut scratch.outgoing,

@@ -421,6 +421,14 @@ fn read_nonnull_ref_slow(val_ref: &Value) -> Result<u32, VmTrap> {
 }
 
 #[inline(always)]
+fn tuple_slot_lock(byte_offset: usize) -> &'static std::sync::Mutex<()> {
+    static TUPLE_SLOT_LOCKS: std::sync::OnceLock<[std::sync::Mutex<()>; 64]> =
+        std::sync::OnceLock::new();
+    let locks = TUPLE_SLOT_LOCKS.get_or_init(|| std::array::from_fn(|_| std::sync::Mutex::new(())));
+    &locks[(byte_offset >> 4) & 63]
+}
+
+#[inline(always)]
 fn read_nonnull_ref_fast(val_ref: &Value) -> Result<u32, VmTrap> {
     if let Value::Ref(heap_addr) = *val_ref
         && heap_addr != 0
@@ -2479,31 +2487,71 @@ impl VirtualMachine {
             }));
         }
 
-        let tuple_len = u32::from_le_bytes(
-            self.heap.buffer[arr_offset..arr_offset + 4]
-                .try_into()
-                .unwrap_or([0; 4]),
-        ) as usize;
-        if (index_i64 as u64) >= (tuple_len as u64) {
-            return Err(VmTrap::index_out_of_bounds(index_i64, tuple_len));
-        }
-        let elem_offset = (index_i64 as usize)
-            .checked_mul(16)
-            .and_then(|offset| arr_offset.checked_add(8)?.checked_add(offset))
-            .ok_or_else(VmTrap::null_reference)?;
-        if elem_offset.checked_add(16).is_none() || elem_offset + 16 > self.heap.buffer.len() {
-            return Err(VmTrap::null_reference());
-        }
-        let tag_raw = u64::from_le_bytes(
-            self.heap.buffer[elem_offset..elem_offset + 8]
-                .try_into()
-                .unwrap_or([0; 8]),
-        );
-        let payload_raw = u64::from_le_bytes(
-            self.heap.buffer[elem_offset + 8..elem_offset + 16]
-                .try_into()
-                .unwrap_or([0; 8]),
-        );
+        let is_multithreaded = self.heap.is_multithreaded();
+        let (tuple_len, tag_raw, payload_raw) = if is_multithreaded {
+            let stripe_lock = tuple_slot_lock(arr_offset);
+            let _tuple_guard = stripe_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let tuple_len = u32::from_le_bytes(
+                self.heap.buffer[arr_offset..arr_offset + 4]
+                    .try_into()
+                    .unwrap_or([0; 4]),
+            ) as usize;
+            if (index_i64 as u64) >= (tuple_len as u64) {
+                return Err(VmTrap::index_out_of_bounds(index_i64, tuple_len));
+            }
+            let elem_offset = (index_i64 as usize)
+                .checked_mul(16)
+                .and_then(|offset| arr_offset.checked_add(8)?.checked_add(offset))
+                .ok_or_else(VmTrap::null_reference)?;
+            if elem_offset.checked_add(16).is_none() || elem_offset + 16 > self.heap.buffer.len() {
+                return Err(VmTrap::null_reference());
+            }
+            drop(_tuple_guard);
+            let _slot_guard = tuple_slot_lock(elem_offset)
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let tag_raw = u64::from_le_bytes(
+                self.heap.buffer[elem_offset..elem_offset + 8]
+                    .try_into()
+                    .unwrap_or([0; 8]),
+            );
+            let payload_raw = u64::from_le_bytes(
+                self.heap.buffer[elem_offset + 8..elem_offset + 16]
+                    .try_into()
+                    .unwrap_or([0; 8]),
+            );
+            (tuple_len, tag_raw, payload_raw)
+        } else {
+            let tuple_len = u32::from_le_bytes(
+                self.heap.buffer[arr_offset..arr_offset + 4]
+                    .try_into()
+                    .unwrap_or([0; 4]),
+            ) as usize;
+            if (index_i64 as u64) >= (tuple_len as u64) {
+                return Err(VmTrap::index_out_of_bounds(index_i64, tuple_len));
+            }
+            let elem_offset = (index_i64 as usize)
+                .checked_mul(16)
+                .and_then(|offset| arr_offset.checked_add(8)?.checked_add(offset))
+                .ok_or_else(VmTrap::null_reference)?;
+            if elem_offset.checked_add(16).is_none() || elem_offset + 16 > self.heap.buffer.len() {
+                return Err(VmTrap::null_reference());
+            }
+            let tag_raw = u64::from_le_bytes(
+                self.heap.buffer[elem_offset..elem_offset + 8]
+                    .try_into()
+                    .unwrap_or([0; 8]),
+            );
+            let payload_raw = u64::from_le_bytes(
+                self.heap.buffer[elem_offset + 8..elem_offset + 16]
+                    .try_into()
+                    .unwrap_or([0; 8]),
+            );
+            (tuple_len, tag_raw, payload_raw)
+        };
+        let _ = tuple_len;
         Ok(Value::from_tagged_parts(tag_raw, payload_raw))
     }
 
@@ -2516,22 +2564,37 @@ impl VirtualMachine {
         val: Value,
         is_move: bool,
     ) -> Result<bool, VmTrap> {
-        let tuple_len = self
-            .heap
-            .read_u32(arr_offset as u32)
-            .map_err(VmTrap::from_error)? as usize;
+        let release_moved = |vm: &mut Self| {
+            if is_move
+                && let Value::Ref(child_addr) = val
+                && child_addr > 0
+            {
+                let _ = vm.release_reference_cold(child_addr);
+            }
+        };
+        let tuple_len = match self.heap.read_u32(arr_offset as u32) {
+            Ok(len) => len as usize,
+            Err(err) => {
+                release_moved(self);
+                return Err(VmTrap::from_error(err));
+            }
+        };
         if index_usize >= tuple_len {
+            release_moved(self);
             return Err(VmTrap::index_out_of_bounds(index_usize as i64, tuple_len));
         }
-        let elem_offset = arr_offset + 8 + (index_usize * 16);
-        if elem_offset + 16 > self.heap.buffer.len() {
-            return Err(VmTrap::null_reference());
-        }
-        let _old_tag = u64::from_le_bytes(
-            self.heap.buffer[elem_offset..elem_offset + 8]
-                .try_into()
-                .unwrap_or([0; 8]),
-        );
+        let elem_offset = match index_usize
+            .checked_mul(16)
+            .and_then(|off| arr_offset.checked_add(8)?.checked_add(off))
+        {
+            Some(off) if off.checked_add(16).is_some_and(|end| end <= self.heap.buffer.len()) => {
+                off
+            }
+            _ => {
+                release_moved(self);
+                return Err(VmTrap::null_reference());
+            }
+        };
         if !is_move
             && let Value::Ref(child_addr) = val
             && child_addr > 0
@@ -2542,12 +2605,7 @@ impl VirtualMachine {
         let (new_tag, new_payload) = val.to_tagged_parts();
         let old_val = if self.heap.is_multithreaded() {
             // Serialize 16-byte (tag, payload) updates via a striped mutex to prevent torn pairs.
-            static TUPLE_SLOT_LOCKS: std::sync::OnceLock<[std::sync::Mutex<()>; 64]> =
-                std::sync::OnceLock::new();
-            let locks = TUPLE_SLOT_LOCKS
-                .get_or_init(|| std::array::from_fn(|_| std::sync::Mutex::new(())));
-            let stripe = (elem_offset >> 4) & 63;
-            let _slot_guard = locks[stripe]
+            let _slot_guard = tuple_slot_lock(elem_offset)
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let old_tag = u64::from_le_bytes(
@@ -2687,7 +2745,18 @@ impl VirtualMachine {
             if is_weak_field
                 && (target_addr == 0 || !self.heap.validate_weak_slot(field_addr, target_addr))
             {
-                let _ = self.heap.write_u64(field_addr, Value::TAG_NULL);
+                if self.heap.is_multithreaded() {
+                    if let Ok(slot_atomic) = self.heap.buffer.atomic_u64_ref(field_addr as usize) {
+                        let _ = slot_atomic.compare_exchange(
+                            val.to_raw_u64(),
+                            Value::TAG_NULL,
+                            std::sync::atomic::Ordering::AcqRel,
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
+                    }
+                } else {
+                    let _ = self.heap.write_u64(field_addr, Value::TAG_NULL);
+                }
                 return Ok(Value::Null);
             }
         }
@@ -2752,7 +2821,15 @@ impl VirtualMachine {
                 {
                     crate::memory::arc::inc_ref(&mut self.heap, child_addr)?;
                 }
-                let old_raw = if self.heap.is_multithreaded() {
+                let old_raw = if is_weak && self.heap.is_multithreaded() {
+                    let target_addr = if let Value::Ref(addr) = val { addr } else { 0 };
+                    self.heap.write_weak_slot_mt(
+                        obj_addr,
+                        field_addr,
+                        target_addr,
+                        val.to_raw_u64(),
+                    )?
+                } else if self.heap.is_multithreaded() {
                     self.heap
                         .buffer
                         .atomic_swap_u64(field_addr as usize, val.to_raw_u64())?
@@ -2762,7 +2839,7 @@ impl VirtualMachine {
                     prev
                 };
                 let old_val = Value::from_raw_u64(old_raw);
-                if is_weak {
+                if is_weak && !self.heap.is_multithreaded() {
                     let target_addr = if let Value::Ref(addr) = val { addr } else { 0 };
                     self.heap
                         .record_weak_slot(obj_addr, field_addr, target_addr);
@@ -3363,8 +3440,20 @@ impl VirtualMachine {
             .checked_add(8)
             .and_then(|base_addr| base_addr.checked_add(elem_offset))
             .ok_or_else(VmTrap::null_reference)?;
-        let tag_raw = self.heap.read_u64(elem_addr).unwrap_or(0);
-        let payload_raw = self.heap.read_u64(elem_addr + 8).unwrap_or(0);
+        let (tag_raw, payload_raw) = if self.heap.is_multithreaded() {
+            let _slot_guard = tuple_slot_lock(elem_addr as usize)
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (
+                self.heap.read_u64(elem_addr).unwrap_or(0),
+                self.heap.read_u64(elem_addr + 8).unwrap_or(0),
+            )
+        } else {
+            (
+                self.heap.read_u64(elem_addr).unwrap_or(0),
+                self.heap.read_u64(elem_addr + 8).unwrap_or(0),
+            )
+        };
         Ok(Value::from_tagged_parts(tag_raw, payload_raw))
     }
 
@@ -3392,8 +3481,20 @@ impl VirtualMachine {
             .checked_add(8)
             .and_then(|base_addr| base_addr.checked_add(elem_offset))
             .ok_or_else(VmTrap::null_reference)?;
-        let tag_raw = self.heap.read_u64(elem_addr).unwrap_or(0);
-        let payload_raw = self.heap.read_u64(elem_addr + 8).unwrap_or(0);
+        let (tag_raw, payload_raw) = if self.heap.is_multithreaded() {
+            let _slot_guard = tuple_slot_lock(elem_addr as usize)
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (
+                self.heap.read_u64(elem_addr).unwrap_or(0),
+                self.heap.read_u64(elem_addr + 8).unwrap_or(0),
+            )
+        } else {
+            (
+                self.heap.read_u64(elem_addr).unwrap_or(0),
+                self.heap.read_u64(elem_addr + 8).unwrap_or(0),
+            )
+        };
         let val = Value::from_tagged_parts(tag_raw, payload_raw);
         let is_match = match tag {
             1..=8 => matches!(val, Value::I32(_) | Value::I64(_)),
@@ -3439,12 +3540,14 @@ impl VirtualMachine {
             .heap
             .allocate(payload_size, BlockTag::Closure)
             .map_err(VmTrap::from_error)?;
-        self.heap
+        if let Err(err) = self
+            .heap
             .write_u32(payload_addr, target_lambda_id)
-            .map_err(VmTrap::from_error)?;
-        self.heap
-            .write_u32(payload_addr + 4, cap_count as u32)
-            .map_err(VmTrap::from_error)?;
+            .and_then(|()| self.heap.write_u32(payload_addr + 4, cap_count as u32))
+        {
+            let _ = self.heap.force_deallocate(payload_addr);
+            return Err(VmTrap::from_error(err));
+        }
 
         for index in 0..cap_count {
             let cell_addr = payload_addr + 8 + (index * 16) as u32;
@@ -4275,15 +4378,19 @@ impl VirtualMachine {
                         self.register_stack[curr_reg_base + reg_idx as usize] = Value::Null;
                     }
                 }
-                let prev_catch_val =
-                    self.register_stack[curr_reg_base + handler.catch_reg as usize];
-                if let Value::Ref(prev_addr) = prev_catch_val
-                    && prev_addr > 0
-                    && prev_addr != exception_address
-                {
-                    let _ = self.release_reference(prev_addr);
+                if exc_reg != Some(handler.catch_reg) {
+                    let prev_catch_val =
+                        self.register_stack[curr_reg_base + handler.catch_reg as usize];
+                    if let Value::Ref(prev_addr) = prev_catch_val
+                        && prev_addr > 0
+                        && prev_addr != exception_address
+                    {
+                        let _ = self.release_reference(prev_addr);
+                    }
+                    self.register_stack[curr_reg_base + handler.catch_reg as usize] = exc_val;
+                } else {
+                    self.register_stack[curr_reg_base + handler.catch_reg as usize] = exc_val;
                 }
-                self.register_stack[curr_reg_base + handler.catch_reg as usize] = exc_val;
                 let frame = self.current_frame_mut_fast()?;
                 frame.pc = handler.handler_pc;
                 return Ok(());
@@ -4938,7 +5045,7 @@ impl VirtualMachine {
             return Err(VmTrap::index_out_of_bounds(index_i64, arr_len));
         }
         let elem_size = match self.heap.read_u8(arr_addr + 4) {
-            Ok(size) => size as usize,
+            Ok(size) => (size as usize).max(1),
             Err(error) => {
                 release_moved(self);
                 return Err(VmTrap::from_error(error));
@@ -4951,7 +5058,16 @@ impl VirtualMachine {
                 return Err(VmTrap::from_error(error));
             }
         };
-        let elem_addr = arr_addr + 8 + ((index_i64 as usize) * elem_size) as u32;
+        let elem_addr = match (index_i64 as usize)
+            .checked_mul(elem_size)
+            .and_then(|off| arr_addr.checked_add(8)?.checked_add(off as u32))
+        {
+            Some(addr) => addr,
+            None => {
+                release_moved(self);
+                return Err(VmTrap::null_reference());
+            }
+        };
         let is_reference_element = type_tag == 13 || type_tag >= 0x80;
         if is_reference_element && elem_size == 8 {
             if (type_tag & 0x80) != 0
@@ -5007,6 +5123,7 @@ impl VirtualMachine {
             let new_raw = match val {
                 Value::Null => 0,
                 Value::Ref(addr) => u64::from(addr),
+                Value::FnPtr(_) => val.to_raw_u64(),
                 _ => {
                     release_moved(self);
                     return Err(VmTrap::type_mismatch("ref", &val));
@@ -5043,7 +5160,7 @@ impl VirtualMachine {
                     return Err(VmTrap::from_error(error));
                 }
             };
-            if old_raw != 0 && old_raw != Value::TAG_NULL {
+            if old_raw != 0 && old_raw != Value::TAG_NULL && (old_raw >> 48) != 0x7FFB {
                 let old_addr = old_raw as u32;
                 if old_addr > 0 {
                     if self.heap.is_multithreaded() {
@@ -7320,15 +7437,17 @@ impl VirtualMachine {
                                 & solix_common::bytecode::instruction::FLAG_MOVE)
                                 != 0;
                             let val = unsafe { *reg_base.add(val_idx) };
-                            let needs_reload = trap_try!(
-                                self.execute_set_tuple(arr_offset, index_usize, val, is_move),
-                                'dispatch_loop
-                            );
                             if is_move {
+                                // Clear the source register BEFORE calling execute_set_tuple because
+                                // releasing the displaced tuple element can reallocate register_stack.
                                 unsafe {
                                     *reg_base.add(val_idx) = Value::Null;
                                 }
                             }
+                            let needs_reload = trap_try!(
+                                self.execute_set_tuple(arr_offset, index_usize, val, is_move),
+                                'dispatch_loop
+                            );
                             if needs_reload {
                                 let caller_frame = self.current_frame_mut_fast()?;
                                 caller_frame.pc = pc as u32;

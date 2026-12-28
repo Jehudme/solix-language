@@ -635,6 +635,87 @@ impl SharedHeapBuffer {
             }
         }
     }
+
+    /// Atomically decrements an object's refcount, but leaves `ref_count == 1` intact if it is
+    /// already 1 so the caller can acquire the MT destructor claim lock and finalize safely.
+    ///
+    /// Returns:
+    /// - `Ok(Some((new_rc, payload_size, tag, became_purple)))` if decremented from `>= 2` (or immortal).
+    /// - `Ok(None)` if `ref_count` was observed as `1` (caller must invoke `claim_mt_destructor`).
+    #[inline]
+    pub fn atomic_dec_ref_if_gt_one(
+        &self,
+        payload_addr: u32,
+        mark_purple_if_gc: bool,
+    ) -> Result<Option<(u32, u32, BlockTag, bool)>, RuntimeError> {
+        let addr_usize = payload_addr as usize;
+        if addr_usize < HEADER_SIZE || addr_usize > self.length {
+            return Err(RuntimeError::InvalidOperand {
+                operation: "atomic_dec_ref_if_gt_one",
+                reason: format!(
+                    "heap address {payload_addr} out of bounds (buffer len {})",
+                    self.length
+                ),
+            });
+        }
+        let header_offset = addr_usize - HEADER_SIZE;
+        let header_word_offset = addr_usize - 4;
+        if !header_word_offset.is_multiple_of(4) {
+            return Err(RuntimeError::InvalidOperand {
+                operation: "atomic_dec_ref_if_gt_one",
+                reason: format!("unaligned block header at {header_word_offset}"),
+            });
+        }
+
+        // SAFETY: `header_offset..header_offset + 8` is within `0..self.length` and 4-byte aligned.
+        let (payload_size, atomic_word) = unsafe {
+            let decoded_size =
+                std::ptr::read_unaligned(self.as_ptr().add(header_offset).cast::<u32>()).to_le();
+            let word_ref = &*(self.as_ptr().add(header_word_offset).cast::<AtomicU32>());
+            (decoded_size, word_ref)
+        };
+
+        let mut current = atomic_word.load(Ordering::Acquire);
+        loop {
+            let tag = BlockTag::from_nibble(((current >> 28) & 0x0F) as u8);
+            let ref_count = current & MAX_REF_COUNT;
+            if ref_count == MAX_REF_COUNT {
+                return Ok(Some((MAX_REF_COUNT, payload_size, tag, false)));
+            }
+            if ref_count == 0 {
+                return Err(RuntimeError::InvalidOperand {
+                    operation: "atomic_dec_ref_if_gt_one",
+                    reason: format!(
+                        "attempted atomic_dec_ref on zero-refcount object at {payload_addr}"
+                    ),
+                });
+            }
+            if ref_count == 1 {
+                return Ok(None);
+            }
+
+            let next_rc = ref_count - 1;
+            let mut updated = (current & !MAX_REF_COUNT) | next_rc;
+            let mut became_purple = false;
+            if mark_purple_if_gc && crate::memory::layout::can_contain_references(tag) {
+                let old_color = GcColor::from_bits(((current >> 26) & 0x03) as u8);
+                if old_color != GcColor::Purple {
+                    updated = (updated & !(0x03 << 26)) | ((GcColor::Purple.to_u8() as u32) << 26);
+                    became_purple = true;
+                }
+            }
+
+            match atomic_word.compare_exchange_weak(
+                current,
+                updated,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(Some((next_rc, payload_size, tag, became_purple))),
+                Err(observed) => current = observed,
+            }
+        }
+    }
 }
 
 impl Deref for SharedHeapBuffer {

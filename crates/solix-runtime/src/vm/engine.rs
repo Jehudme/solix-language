@@ -1398,16 +1398,65 @@ impl VirtualMachine {
             }
 
             let (header_tag, header_size, kept_dtor_shield) = if self.heap.is_multithreaded() {
-                let can_cycle = if self.cycle_collector_enabled {
-                    match self.heap.read_header(current_addr) {
-                        Ok(pre_header) => {
-                            if pre_header.tag == BlockTag::Object {
-                                let vtable_id = self.heap.read_u32(current_addr).unwrap_or(0);
-                                !self.context.is_class_acyclic(vtable_id)
-                            } else {
-                                crate::memory::layout::can_contain_references(pre_header.tag)
-                            }
+                let pre_header_opt = match self.heap.read_header(current_addr) {
+                    Ok(pre_header) => Some(pre_header),
+                    Err(err) => {
+                        if deferred_error.is_none() {
+                            deferred_error = Some(err);
                         }
+                        continue;
+                    }
+                };
+                let (can_cycle, has_dtor) = if let Some(pre_header) = pre_header_opt {
+                    if pre_header.tag == BlockTag::Object {
+                        let vtable_id = self.heap.read_u32(current_addr).unwrap_or(0);
+                        let is_acyclic = self.context.is_class_acyclic(vtable_id);
+                        let has_dtor = self
+                            .context
+                            .get_class_by_vtable_id(vtable_id)
+                            .and_then(|cls| cls.destructor_id)
+                            .is_some();
+                        (self.cycle_collector_enabled && !is_acyclic, has_dtor)
+                    } else {
+                        (
+                            self.cycle_collector_enabled
+                                && crate::memory::layout::can_contain_references(pre_header.tag),
+                            false,
+                        )
+                    }
+                } else {
+                    (false, false)
+                };
+                let (new_rc, payload_size, block_tag, became_purple, dtor_shield) = if has_dtor {
+                    loop {
+                        match self
+                            .heap
+                            .buffer
+                            .atomic_dec_ref_if_gt_one(current_addr, can_cycle)
+                        {
+                            Ok(Some((rc, sz, tag, purple))) => break Ok((rc, sz, tag, purple, false)),
+                            Ok(None) => match self.heap.try_claim_mt_destructor(current_addr) {
+                                Ok(crate::memory::heap::MtDtorClaim::Claimed(sz, tag)) => {
+                                    break Ok((0, sz, tag, false, true));
+                                }
+                                Ok(crate::memory::heap::MtDtorClaim::Retry) => continue,
+                                Ok(crate::memory::heap::MtDtorClaim::AlreadyInFlight) => {
+                                    break Ok((1, 0, BlockTag::Object, false, false));
+                                }
+                                Err(err) => break Err(err),
+                            },
+                            Err(err) => break Err(err),
+                        }
+                    }
+                    .unwrap_or_else(|err| {
+                        if deferred_error.is_none() {
+                            deferred_error = Some(err);
+                        }
+                        (crate::memory::layout::MAX_REF_COUNT, 0, BlockTag::Object, false, false)
+                    })
+                } else {
+                    match self.heap.buffer.atomic_dec_ref(current_addr, can_cycle) {
+                        Ok((rc, sz, tag, purple)) => (rc, sz, tag, purple, false),
                         Err(err) => {
                             if deferred_error.is_none() {
                                 deferred_error = Some(err);
@@ -1415,19 +1464,7 @@ impl VirtualMachine {
                             continue;
                         }
                     }
-                } else {
-                    false
                 };
-                let (new_rc, payload_size, block_tag, became_purple) =
-                    match self.heap.buffer.atomic_dec_ref(current_addr, can_cycle) {
-                        Ok(res) => res,
-                        Err(err) => {
-                            if deferred_error.is_none() {
-                                deferred_error = Some(err);
-                            }
-                            continue;
-                        }
-                    };
                 if new_rc == crate::memory::layout::MAX_REF_COUNT {
                     continue;
                 }
@@ -1445,7 +1482,7 @@ impl VirtualMachine {
                     }
                     continue;
                 }
-                (block_tag, payload_size, false)
+                (block_tag, payload_size, dtor_shield)
             } else {
                 let header = match self.heap.read_header(current_addr) {
                     Ok(hdr) => hdr,
@@ -1535,7 +1572,11 @@ impl VirtualMachine {
                     // If the guest destructor resurrected `this` (e.g. stored it in a global),
                     // decrement the destructor's own ref and keep the object alive.
                     if self.heap.is_multithreaded() {
-                        if let Ok((new_rc, _, _, _)) =
+                        if kept_dtor_shield {
+                            if self.heap.finish_mt_destructor_and_dec_ref(current_addr) {
+                                continue;
+                            }
+                        } else if let Ok((new_rc, _, _, _)) =
                             self.heap.buffer.atomic_dec_ref(current_addr, false)
                             && new_rc > 0
                         {
@@ -1617,7 +1658,8 @@ impl VirtualMachine {
                     }
                 }
             } else if header_tag == BlockTag::Tuple {
-                let count = self.heap.read_u32(current_addr).unwrap_or(0);
+                let max_count = (header_size.saturating_sub(8)) / 16;
+                let count = self.heap.read_u32(current_addr).unwrap_or(0).min(max_count);
                 for index in 0..count {
                     let elem_addr = current_addr + 8 + (index as usize * 16) as u32;
                     let tag_raw = self.heap.read_u64(elem_addr).unwrap_or(0);
@@ -1630,7 +1672,12 @@ impl VirtualMachine {
                     }
                 }
             } else if header_tag == BlockTag::Closure {
-                let cap_count = self.heap.read_u32(current_addr + 4).unwrap_or(0);
+                let max_count = (header_size.saturating_sub(8)) / 16;
+                let cap_count = self
+                    .heap
+                    .read_u32(current_addr + 4)
+                    .unwrap_or(0)
+                    .min(max_count);
                 for index in 0..cap_count {
                     let cell_addr = current_addr + 8 + (index as usize * 16) as u32;
                     let tag_raw = self.heap.read_u64(cell_addr).unwrap_or(0);
@@ -1644,10 +1691,15 @@ impl VirtualMachine {
                 }
             }
 
-            if self.heap.is_multithreaded() {
-                self.heap.force_deallocate(current_addr)?;
+            let dealloc_res = if self.heap.is_multithreaded() {
+                self.heap.force_deallocate(current_addr)
             } else {
-                self.heap.deallocate(current_addr)?;
+                self.heap.deallocate(current_addr)
+            };
+            if let Err(err) = dealloc_res
+                && deferred_error.is_none()
+            {
+                deferred_error = Some(err);
             }
         }
 
@@ -1913,24 +1965,36 @@ impl VirtualMachine {
             let _ = self.release_reference(external_addr);
         }
 
+        // Restore internal trial-decremented edges among transitively resurrected cycle peers
+        // before dropping the temporary +1 destructor shield on every `live_reclaimed` node.
+        if !live_reclaimed.is_empty() {
+            for ((parent_addr, child_addr), decremented_count) in &batch.trial_decrements {
+                if live_reclaimed.contains(parent_addr)
+                    && live_reclaimed.contains(child_addr)
+                    && let Ok(mut child_header) = self.heap.read_header(*child_addr)
+                    && child_header.ref_count != crate::memory::layout::MAX_REF_COUNT
+                {
+                    child_header.ref_count = child_header
+                        .ref_count
+                        .saturating_add(*decremented_count)
+                        .min(crate::memory::layout::MAX_REF_COUNT.saturating_sub(1));
+                    let _ = self.heap.write_header(*child_addr, child_header);
+                }
+            }
+        }
+
         for &block_addr in &batch.reclaimed_addresses {
             self.active_destructors.remove(&block_addr);
         }
         for block_addr in batch.reclaimed_addresses {
             if live_reclaimed.contains(&block_addr) {
-                let directly_resurrected = self
-                    .heap
-                    .read_header(block_addr)
-                    .is_ok_and(|post_header| post_header.ref_count > 1);
-                if directly_resurrected {
-                    if self.heap.is_multithreaded() {
-                        let _ = self.heap.buffer.atomic_dec_ref(block_addr, false);
-                    } else if let Ok(mut post_header) = self.heap.read_header(block_addr)
-                        && post_header.ref_count != crate::memory::layout::MAX_REF_COUNT
-                    {
-                        post_header.ref_count = post_header.ref_count.saturating_sub(1);
-                        let _ = self.heap.write_header(block_addr, post_header);
-                    }
+                if self.heap.is_multithreaded() {
+                    let _ = self.heap.buffer.atomic_dec_ref(block_addr, false);
+                } else if let Ok(mut post_header) = self.heap.read_header(block_addr)
+                    && post_header.ref_count != crate::memory::layout::MAX_REF_COUNT
+                {
+                    post_header.ref_count = post_header.ref_count.saturating_sub(1);
+                    let _ = self.heap.write_header(block_addr, post_header);
                 }
                 continue;
             }

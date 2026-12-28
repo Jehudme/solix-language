@@ -1057,8 +1057,16 @@ impl RuntimeContext {
                 .ok_or_else(|| RuntimeError::BinaryLoadError {
                     reason: "Combined static space size overflows u32".to_string(),
                 })?;
-            current_function_offset += func_count as u32;
-            current_vtable_offset += max_vtable_id.max(binary.classes.len() as u32);
+            current_function_offset = current_function_offset
+                .checked_add(func_count as u32)
+                .ok_or_else(|| RuntimeError::BinaryLoadError {
+                    reason: "Combined function count overflows u32".to_string(),
+                })?;
+            current_vtable_offset = current_vtable_offset
+                .checked_add(max_vtable_id.max(binary.classes.len() as u32))
+                .ok_or_else(|| RuntimeError::BinaryLoadError {
+                    reason: "Combined vtable ID space overflows u32".to_string(),
+                })?;
             loaded_binaries.push(loaded_unit);
         }
 
