@@ -915,9 +915,14 @@ fn resolve_project_docs_dir(project_root: &Path, manifest: &ProjectManifest) -> 
             let trimmed = custom.trim();
             let rel_path = Path::new(trimmed);
             if rel_path.is_absolute()
-                || rel_path
-                    .components()
-                    .any(|part| matches!(part, Component::ParentDir))
+                || trimmed.starts_with('/')
+                || trimmed.starts_with('\\')
+                || rel_path.components().any(|part| {
+                    matches!(
+                        part,
+                        Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                    )
+                })
             {
                 project_root.join(".solix_docs_disabled")
             } else {
