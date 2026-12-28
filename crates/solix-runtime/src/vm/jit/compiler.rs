@@ -3979,7 +3979,14 @@ fn is_direct_jit_sig_compatible(
     arg_count: usize,
     inst_ty: InstTypeInfo,
     is_tail_call: bool,
+    is_dst_used: bool,
 ) -> bool {
+    if !is_tail_call
+        && !is_dst_used
+        && matches!(target_sig.return_type, Some(RegType::Ref | RegType::Boxed))
+    {
+        return false;
+    }
     arg_count <= MAX_JIT_CALL_ARGS
         && target_sig.param_types.len() == arg_count
         && target_sig
@@ -3994,7 +4001,7 @@ fn is_direct_jit_sig_compatible(
         && ((is_tail_call && inst_ty.dst_ty != Some(RegType::Boxed))
             || (inst_ty.dst_ty.is_none()
                 && !matches!(target_sig.return_type, Some(RegType::Ref | RegType::Boxed)))
-            || target_sig.return_type.is_none()
+            || (target_sig.return_type.is_none() && inst_ty.dst_ty != Some(RegType::Boxed))
             || target_sig.return_type == inst_ty.dst_ty)
 }
 
@@ -7494,6 +7501,7 @@ fn translate_function(
                                 arg_count,
                                 inst_ty,
                                 opcode == OpCode::TailCallDirect,
+                                is_reg_used_after(&compiled_fn.instructions, pc, call_dst as u16),
                             )
                         })
                     {
@@ -7790,7 +7798,13 @@ fn translate_function(
                             || target_slot.state == JitCompileState::Compiled
                             || engine.pending_finalization.contains(&(raw_target as usize)))
                         && target_slot.sig.as_ref().is_some_and(|target_sig| {
-                            is_direct_jit_sig_compatible(target_sig, arg_count, inst_ty, false)
+                            is_direct_jit_sig_compatible(
+                                target_sig,
+                                arg_count,
+                                inst_ty,
+                                false,
+                                is_dst_used,
+                            )
                         })
                     {
                         let target_ref = if target_clif_id == self_clif_id {
@@ -7853,7 +7867,13 @@ fn translate_function(
                             return None;
                         }
                         let target_sig = slot.sig.as_ref()?;
-                        if !is_direct_jit_sig_compatible(target_sig, arg_count, inst_ty, false) {
+                        if !is_direct_jit_sig_compatible(
+                            target_sig,
+                            arg_count,
+                            inst_ty,
+                            false,
+                            is_dst_used,
+                        ) {
                             return None;
                         }
                         Some((site.expected_vtable_id, clif_id))
