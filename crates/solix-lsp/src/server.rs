@@ -217,13 +217,23 @@ impl LanguageServer for SolixLanguageServer {
         let version = params.text_document.version;
         let content = params.text_document.text;
 
+        // Update buffer synchronously so rapid did_change/did_close cannot be reverted by did_open.
+        self.workspace
+            .update_document(&uri, version, content.clone());
         let workspace = self.workspace.clone();
         let target_uri = uri.clone();
-        let snapshot_result =
-            tokio::task::spawn_blocking(move || workspace.did_open(target_uri, version, content))
-                .await;
+        let snapshot_result = tokio::task::spawn_blocking(move || {
+            if !workspace
+                .get_document(&target_uri)
+                .is_some_and(|doc| doc.version == version)
+            {
+                return None;
+            }
+            Some(workspace.analyze_document_change(&target_uri, version, &content))
+        })
+        .await;
 
-        if let Ok(snapshot) = snapshot_result {
+        if let Ok(Some(snapshot)) = snapshot_result {
             if self
                 .workspace
                 .get_document(&uri)

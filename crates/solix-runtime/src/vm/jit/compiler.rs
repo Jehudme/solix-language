@@ -11016,13 +11016,15 @@ fn try_emit_sync_call_symbol(
                             .ins()
                             .load(types::I64, MemFlagsData::trusted(), val_ptr, 0);
                     let child_addr = builder.ins().ireduce(types::I32, raw_i64);
-                    builder.ins().call(rt_inc_ref, &[ctx_ptr, child_addr]);
+                    if is_dst_used {
+                        builder.ins().call(rt_inc_ref, &[ctx_ptr, child_addr]);
+                    }
                     let zero_i32 = builder.ins().iconst(types::I32, 0);
                     builder
                         .ins()
                         .atomic_store(MemFlagsData::trusted(), zero_i32, lock_ptr);
-                    emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
                     if is_dst_used {
+                        emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
                         vars.def(builder, call_dst as u16, RegType::Ref, child_addr);
                     }
                     opt_state.invalidate_heap();

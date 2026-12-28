@@ -857,10 +857,20 @@ fn native_join(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtime
             if let Err(err) = check_current_safepoint_for_blocking(vm, &waiter, "join") {
                 return Err(handle_join_interrupt(vm, &waiter, err));
             }
+            let flags = waiter.safepoint_flags.load(Ordering::Acquire);
+            let wait_deadline = if (flags & BIT_STOP_INTERRUPT) != 0 {
+                let deadline_ns = waiter.abort_deadline_ns.load(Ordering::Acquire);
+                (deadline_ns > 0).then(|| {
+                    let remaining_ns = deadline_ns.saturating_sub(vm.thread_manager.now_ns());
+                    Instant::now() + Duration::from_nanos(remaining_ns)
+                })
+            } else {
+                None
+            };
             let _ =
                 crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::WaitThread {
                     target: Arc::clone(&target),
-                    deadline: None,
+                    deadline: wait_deadline,
                     wake_on_stop: true,
                 });
         }
@@ -938,10 +948,24 @@ fn native_join_timeout(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value,
             if let Err(err) = check_current_safepoint_for_blocking(vm, &waiter, "join_timeout") {
                 return Err(handle_join_interrupt(vm, &waiter, err));
             }
+            let flags = waiter.safepoint_flags.load(Ordering::Acquire);
+            let abort_deadline = if (flags & BIT_STOP_INTERRUPT) != 0 {
+                let deadline_ns = waiter.abort_deadline_ns.load(Ordering::Acquire);
+                (deadline_ns > 0).then(|| {
+                    let remaining_ns = deadline_ns.saturating_sub(vm.thread_manager.now_ns());
+                    Instant::now() + Duration::from_nanos(remaining_ns)
+                })
+            } else {
+                None
+            };
+            let wait_deadline = match (deadline, abort_deadline) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
             let _ =
                 crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::WaitThread {
                     target: Arc::clone(&target),
-                    deadline,
+                    deadline: wait_deadline,
                     wake_on_stop: true,
                 });
         }

@@ -3415,8 +3415,9 @@ fn emit_instance_field_initializers(
                 Instruction::format_a(OpCode::SetField, set_flags, r_val, 0, offset),
                 Some(field_decl.span),
             );
-            if emitter.query_type(init.span()).is_reference_type()
-                && !matches!(init, Expression::Identifier { .. })
+            if !is_weak
+                && emitter.query_type(init.span()).is_reference_type()
+                && !emitter.is_borrowed_reference(init)
             {
                 emitter.emit_instruction(
                     Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
