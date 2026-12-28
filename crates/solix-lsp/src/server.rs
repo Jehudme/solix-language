@@ -346,10 +346,17 @@ impl LanguageServer for SolixLanguageServer {
                 .get_document(&uri)
                 .map_or(1, |doc| doc.version);
             let snapshot_opt = tokio::task::spawn_blocking(move || {
-                workspace.did_change(&target_uri, doc_version, text)
+                if !workspace
+                    .get_document(&target_uri)
+                    .is_some_and(|doc| doc.version == doc_version)
+                {
+                    return None;
+                }
+                Some(workspace.analyze_document_change(&target_uri, doc_version, &text))
             })
             .await
-            .ok();
+            .ok()
+            .flatten();
             if let Some(snapshot) = snapshot_opt {
                 if self
                     .workspace

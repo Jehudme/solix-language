@@ -333,8 +333,9 @@ impl DapServer {
                         }
                     }
 
-                    *session_temp_dir = extracted_temp_dir;
+                    // Drop the old VM (releasing native libraries) before dropping the old temp dir.
                     *virtual_machine = Some(created_vm);
+                    *session_temp_dir = extracted_temp_dir;
                     *execution_launched = true;
                 }
 

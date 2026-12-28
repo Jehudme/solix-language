@@ -1283,6 +1283,17 @@ impl ThreadManager {
                         reason: "Thread interrupted while waiting in join()".to_string(),
                     });
                 }
+                let deadline_ns = waiter_handle.abort_deadline_ns.load(Ordering::Acquire);
+                if (flags & BIT_STOP_INTERRUPT) != 0
+                    && deadline_ns > 0
+                    && self.now_ns() >= deadline_ns
+                {
+                    self.force_abort(waiter_handle);
+                    break Err(RuntimeError::ThreadAborted {
+                        thread_id: waiter_handle.thread_id,
+                        reason: "Thread stop timeout expired while waiting in join()".to_string(),
+                    });
+                }
             }
 
             let step_timeout = match max_wait {

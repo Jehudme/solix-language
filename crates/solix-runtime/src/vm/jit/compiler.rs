@@ -11170,7 +11170,7 @@ fn try_emit_sync_call_symbol(
                     builder.seal_block(merge_blk);
                     if is_dst_used {
                         let swapped = builder.block_params(merge_blk)[0];
-                        vars.def(builder, call_dst as u16, RegType::I32, swapped);
+                        vars.def_bool(builder, call_dst as u16, swapped);
                     }
                     opt_state.invalidate_heap();
                     return true;
@@ -11188,7 +11188,11 @@ fn try_emit_sync_call_symbol(
                     .atomic_load(clif_ty, MemFlagsData::trusted(), val_ptr);
                 let (dst_ty, dst_val) = decode_loaded_atomic_to_reg(builder, kind, loaded);
                 if is_dst_used {
-                    vars.def(builder, call_dst as u16, dst_ty, dst_val);
+                    if matches!(kind, SyncAtomicKind::Bool) {
+                        vars.def_bool(builder, call_dst as u16, dst_val);
+                    } else {
+                        vars.def(builder, call_dst as u16, dst_ty, dst_val);
+                    }
                 }
                 opt_state.invalidate_heap();
                 return true;
@@ -11216,7 +11220,11 @@ fn try_emit_sync_call_symbol(
                 );
                 let (dst_ty, dst_val) = decode_loaded_atomic_to_reg(builder, kind, prev);
                 if is_dst_used {
-                    vars.def(builder, call_dst as u16, dst_ty, dst_val);
+                    if matches!(kind, SyncAtomicKind::Bool) {
+                        vars.def_bool(builder, call_dst as u16, dst_val);
+                    } else {
+                        vars.def(builder, call_dst as u16, dst_ty, dst_val);
+                    }
                 }
                 opt_state.invalidate_heap();
                 return true;
@@ -11235,7 +11243,7 @@ fn try_emit_sync_call_symbol(
                 if is_dst_used {
                     let swapped = builder.ins().icmp(IntCC::Equal, prev, exp_bits);
                     let swapped_i32 = builder.ins().uextend(types::I32, swapped);
-                    vars.def(builder, call_dst as u16, RegType::I32, swapped_i32);
+                    vars.def_bool(builder, call_dst as u16, swapped_i32);
                 }
                 opt_state.invalidate_heap();
                 return true;

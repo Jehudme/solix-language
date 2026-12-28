@@ -1449,13 +1449,12 @@ impl<'ctx> Emitter<'ctx> {
                         &block_type,
                         *span,
                     )?;
-                    if block_type.is_reference_type()
-                        && self.is_borrowed_reference(res)
+                    let val_is_outer_local = self.is_borrowed_reference(res)
                         && !self
                             .allocator
                             .current_scope_allocated()
-                            .is_some_and(|allocated| allocated.contains(&val_reg))
-                    {
+                            .is_some_and(|allocated| allocated.contains(&val_reg));
+                    if block_type.is_reference_type() && val_is_outer_local {
                         self.emit_instruction(
                             Instruction::format_a(OpCode::IncRef, 0, val_reg, 0, 0),
                             Some(*span),
@@ -1467,7 +1466,7 @@ impl<'ctx> Emitter<'ctx> {
                             Instruction::format_a(OpCode::Mov, 0, out_reg, val_reg, 0),
                             Some(*span),
                         );
-                        if block_type.is_reference_type() {
+                        if block_type.is_reference_type() && !val_is_outer_local {
                             self.emit_instruction(
                                 Instruction::format_b(OpCode::LoadNull, 0, val_reg, 0),
                                 Some(*span),
@@ -4119,6 +4118,8 @@ impl<'ctx> Emitter<'ctx> {
                 let mut r_val = self.emit_expression(value, None)?;
                 let value_type = self.query_type(value.span());
                 let target_type = self.query_type(target.span());
+                let mut rhs_is_owned =
+                    value_type.is_reference_type() && !self.is_borrowed_reference(value);
                 if target_type.is_numeric() && value_type.is_numeric() && value_type != target_type
                 {
                     r_val = self.convert_temp_if_numeric_differs(
@@ -4134,15 +4135,57 @@ impl<'ctx> Emitter<'ctx> {
                         Instruction::format_b(OpCode::GetStatic, 0, r_cur, slot),
                         Some(span),
                     );
-                    let op = self.select_compound_opcode(operator, &target_type);
-                    let r_calc = self.allocator.alloc_temp()?;
-                    self.emit_instruction(
-                        Instruction::format_a(op, 0, r_calc, r_cur, r_val),
-                        Some(span),
-                    );
+                    let r_calc = if matches!(operator, TokenKind::OperatorPlusAssign)
+                        && matches!(
+                            target_type.unwrap_alias(),
+                            Type::Class { symbol_name, .. }
+                                if symbol_name == "std::string"
+                                    || symbol_name == "std.string"
+                                    || symbol_name == "string"
+                        )
+                    {
+                        let r_out = self.allocator.alloc_temp()?;
+                        let win_base = self.allocator.alloc_window(2)?;
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::Mov, 0, win_base, r_cur, 0),
+                            Some(span),
+                        );
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::Mov, 0, win_base + 1, r_val, 0),
+                            Some(span),
+                        );
+                        let concat_sym = self.pool.add_string("__builtin_str_concat")?;
+                        self.emit_instruction(
+                            Instruction::format_call(OpCode::CallSymbol, r_out, concat_sym, win_base, 2),
+                            Some(span),
+                        );
+                        self.allocator.free_window(win_base, 2);
+                        r_out
+                    } else {
+                        let op = self.select_compound_opcode(operator, &target_type);
+                        let r_out = self.allocator.alloc_temp()?;
+                        self.emit_instruction(
+                            Instruction::format_a(op, 0, r_out, r_cur, r_val),
+                            Some(span),
+                        );
+                        r_out
+                    };
+                    if rhs_is_owned {
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
+                            Some(span),
+                        );
+                        if !self.try_temp_ref_stack.is_empty() {
+                            self.emit_instruction(
+                                Instruction::format_b(OpCode::LoadNull, 0, r_val, 0),
+                                Some(span),
+                            );
+                        }
+                    }
                     self.allocator.free_temp(r_cur);
                     self.allocator.free_temp(r_val);
                     r_val = r_calc;
+                    rhs_is_owned = target_type.is_reference_type();
                 }
                 self.emit_instruction(
                     Instruction::format_b(OpCode::SetStatic, 0, r_val, slot),
@@ -4155,10 +4198,7 @@ impl<'ctx> Emitter<'ctx> {
                         Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
                         Some(span),
                     );
-                } else if dst.is_none()
-                    && value_type.is_reference_type()
-                    && !self.is_borrowed_reference(value)
-                {
+                } else if dst.is_none() && rhs_is_owned {
                     self.emit_instruction(
                         Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
                         Some(span),
@@ -4178,6 +4218,8 @@ impl<'ctx> Emitter<'ctx> {
                 let mut r_val = self.emit_expression(value, None)?;
                 let value_type = self.query_type(value.span());
                 let target_type = self.query_type(target.span());
+                let mut rhs_is_owned =
+                    value_type.is_reference_type() && !self.is_borrowed_reference(value);
                 if target_type.is_numeric() && value_type.is_numeric() && value_type != target_type
                 {
                     r_val = self.convert_temp_if_numeric_differs(
@@ -4186,6 +4228,64 @@ impl<'ctx> Emitter<'ctx> {
                         &target_type,
                         span,
                     )?;
+                }
+                if !matches!(operator, TokenKind::OperatorAssign) {
+                    let r_cur = self.allocator.alloc_temp()?;
+                    self.emit_instruction(
+                        Instruction::format_b(OpCode::GetStaticGlobal, 0, r_cur, const_idx as u32),
+                        Some(span),
+                    );
+                    let r_calc = if matches!(operator, TokenKind::OperatorPlusAssign)
+                        && matches!(
+                            target_type.unwrap_alias(),
+                            Type::Class { symbol_name, .. }
+                                if symbol_name == "std::string"
+                                    || symbol_name == "std.string"
+                                    || symbol_name == "string"
+                        )
+                    {
+                        let r_out = self.allocator.alloc_temp()?;
+                        let win_base = self.allocator.alloc_window(2)?;
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::Mov, 0, win_base, r_cur, 0),
+                            Some(span),
+                        );
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::Mov, 0, win_base + 1, r_val, 0),
+                            Some(span),
+                        );
+                        let concat_sym = self.pool.add_string("__builtin_str_concat")?;
+                        self.emit_instruction(
+                            Instruction::format_call(OpCode::CallSymbol, r_out, concat_sym, win_base, 2),
+                            Some(span),
+                        );
+                        self.allocator.free_window(win_base, 2);
+                        r_out
+                    } else {
+                        let op = self.select_compound_opcode(operator, &target_type);
+                        let r_out = self.allocator.alloc_temp()?;
+                        self.emit_instruction(
+                            Instruction::format_a(op, 0, r_out, r_cur, r_val),
+                            Some(span),
+                        );
+                        r_out
+                    };
+                    if rhs_is_owned {
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
+                            Some(span),
+                        );
+                        if !self.try_temp_ref_stack.is_empty() {
+                            self.emit_instruction(
+                                Instruction::format_b(OpCode::LoadNull, 0, r_val, 0),
+                                Some(span),
+                            );
+                        }
+                    }
+                    self.allocator.free_temp(r_cur);
+                    self.allocator.free_temp(r_val);
+                    r_val = r_calc;
+                    rhs_is_owned = target_type.is_reference_type();
                 }
                 self.emit_instruction(
                     Instruction::format_b(OpCode::SetStaticGlobal, 0, r_val, const_idx as u32),
@@ -4198,10 +4298,7 @@ impl<'ctx> Emitter<'ctx> {
                         Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
                         Some(span),
                     );
-                } else if dst.is_none()
-                    && value_type.is_reference_type()
-                    && !self.is_borrowed_reference(value)
-                {
+                } else if dst.is_none() && rhs_is_owned {
                     self.emit_instruction(
                         Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
                         Some(span),
@@ -4228,6 +4325,14 @@ impl<'ctx> Emitter<'ctx> {
             let full_sym = format!("{obj_name}::{member_name}");
 
             let mut r_val = self.emit_expression(value, None)?;
+            let value_type = self.query_type(value.span());
+            let target_type = self.query_type(target.span());
+            let mut rhs_is_owned =
+                value_type.is_reference_type() && !self.is_borrowed_reference(value);
+            if target_type.is_numeric() && value_type.is_numeric() && value_type != target_type {
+                r_val =
+                    self.convert_temp_if_numeric_differs(r_val, &value_type, &target_type, span)?;
+            }
             if let Some(slot) = self
                 .static_layout
                 .and_then(|layout| layout.lookup_slot(&full_sym))
@@ -4238,16 +4343,57 @@ impl<'ctx> Emitter<'ctx> {
                         Instruction::format_b(OpCode::GetStatic, 0, r_cur, slot),
                         Some(*mem_span),
                     );
-                    let operand_type = self.query_type(target.span());
-                    let op = self.select_compound_opcode(operator, &operand_type);
-                    let r_calc = self.allocator.alloc_temp()?;
-                    self.emit_instruction(
-                        Instruction::format_a(op, 0, r_calc, r_cur, r_val),
-                        Some(span),
-                    );
+                    let r_calc = if matches!(operator, TokenKind::OperatorPlusAssign)
+                        && matches!(
+                            target_type.unwrap_alias(),
+                            Type::Class { symbol_name, .. }
+                                if symbol_name == "std::string"
+                                    || symbol_name == "std.string"
+                                    || symbol_name == "string"
+                        )
+                    {
+                        let r_out = self.allocator.alloc_temp()?;
+                        let win_base = self.allocator.alloc_window(2)?;
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::Mov, 0, win_base, r_cur, 0),
+                            Some(span),
+                        );
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::Mov, 0, win_base + 1, r_val, 0),
+                            Some(span),
+                        );
+                        let concat_sym = self.pool.add_string("__builtin_str_concat")?;
+                        self.emit_instruction(
+                            Instruction::format_call(OpCode::CallSymbol, r_out, concat_sym, win_base, 2),
+                            Some(span),
+                        );
+                        self.allocator.free_window(win_base, 2);
+                        r_out
+                    } else {
+                        let op = self.select_compound_opcode(operator, &target_type);
+                        let r_out = self.allocator.alloc_temp()?;
+                        self.emit_instruction(
+                            Instruction::format_a(op, 0, r_out, r_cur, r_val),
+                            Some(span),
+                        );
+                        r_out
+                    };
+                    if rhs_is_owned {
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
+                            Some(*mem_span),
+                        );
+                        if !self.try_temp_ref_stack.is_empty() {
+                            self.emit_instruction(
+                                Instruction::format_b(OpCode::LoadNull, 0, r_val, 0),
+                                Some(*mem_span),
+                            );
+                        }
+                    }
                     self.allocator.free_temp(r_cur);
                     self.allocator.free_temp(r_val);
                     r_val = r_calc;
+                    rhs_is_owned = target_type.is_reference_type();
                 }
                 self.emit_instruction(
                     Instruction::format_b(OpCode::SetStatic, 0, r_val, slot),
@@ -4262,16 +4408,57 @@ impl<'ctx> Emitter<'ctx> {
                         Instruction::format_b(OpCode::GetStaticGlobal, 0, r_cur, const_idx as u32),
                         Some(*mem_span),
                     );
-                    let operand_type = self.query_type(target.span());
-                    let op = self.select_compound_opcode(operator, &operand_type);
-                    let r_calc = self.allocator.alloc_temp()?;
-                    self.emit_instruction(
-                        Instruction::format_a(op, 0, r_calc, r_cur, r_val),
-                        Some(span),
-                    );
+                    let r_calc = if matches!(operator, TokenKind::OperatorPlusAssign)
+                        && matches!(
+                            target_type.unwrap_alias(),
+                            Type::Class { symbol_name, .. }
+                                if symbol_name == "std::string"
+                                    || symbol_name == "std.string"
+                                    || symbol_name == "string"
+                        )
+                    {
+                        let r_out = self.allocator.alloc_temp()?;
+                        let win_base = self.allocator.alloc_window(2)?;
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::Mov, 0, win_base, r_cur, 0),
+                            Some(span),
+                        );
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::Mov, 0, win_base + 1, r_val, 0),
+                            Some(span),
+                        );
+                        let concat_sym = self.pool.add_string("__builtin_str_concat")?;
+                        self.emit_instruction(
+                            Instruction::format_call(OpCode::CallSymbol, r_out, concat_sym, win_base, 2),
+                            Some(span),
+                        );
+                        self.allocator.free_window(win_base, 2);
+                        r_out
+                    } else {
+                        let op = self.select_compound_opcode(operator, &target_type);
+                        let r_out = self.allocator.alloc_temp()?;
+                        self.emit_instruction(
+                            Instruction::format_a(op, 0, r_out, r_cur, r_val),
+                            Some(span),
+                        );
+                        r_out
+                    };
+                    if rhs_is_owned {
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
+                            Some(*mem_span),
+                        );
+                        if !self.try_temp_ref_stack.is_empty() {
+                            self.emit_instruction(
+                                Instruction::format_b(OpCode::LoadNull, 0, r_val, 0),
+                                Some(*mem_span),
+                            );
+                        }
+                    }
                     self.allocator.free_temp(r_cur);
                     self.allocator.free_temp(r_val);
                     r_val = r_calc;
+                    rhs_is_owned = target_type.is_reference_type();
                 }
                 self.emit_instruction(
                     Instruction::format_b(OpCode::SetStaticGlobal, 0, r_val, const_idx as u32),
@@ -4285,10 +4472,7 @@ impl<'ctx> Emitter<'ctx> {
                     Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
                     Some(span),
                 );
-            } else if dst.is_none()
-                && self.query_type(value.span()).is_reference_type()
-                && !self.is_borrowed_reference(value)
-            {
+            } else if dst.is_none() && rhs_is_owned {
                 self.emit_instruction(
                     Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
                     Some(*mem_span),

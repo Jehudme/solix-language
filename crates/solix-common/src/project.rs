@@ -2584,6 +2584,9 @@ impl SlxpPackage {
                     }
                 })?;
                 let entry_name = read_zip_entry_name(&file_entry, index)?;
+                if file_entry.is_dir() {
+                    continue;
+                }
                 if entry_name.ends_with(".slxb")
                     && !entry_name.starts_with("lib/")
                     && !entry_name.starts_with("bin/")
