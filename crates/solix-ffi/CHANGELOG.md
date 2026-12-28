@@ -2,6 +2,25 @@
 
 All notable changes to the Solix Programming Language will be documented in this file.
 
+## [4.1.0] - 2026-12-28
+
+### Features
+
+- *(runtime,embed,cli)* Add RuntimeController, ManagedRuntime, --controllable, and C embed APIs
+
+### Miscellaneous Tasks
+
+- *(deps)* Bump rustc-hash from 2.1.4 to 2.1.5 (#573)
+- *(deps)* Bump smallvec from 1.16.6 to 1.16.7 (#574)
+- *(deps)* Bump tracing from 0.1.44 to 0.1.45 (#575)
+- *(deps)* Bump libc from 0.2.191 to 0.2.192 (#576)
+- *(deps)* Bump zip from 9.9.0 to 9.10.0 (#572)
+- *(deps)* Bump tokio from 1.54.2 to 1.55.0 (#571)
+
+### Testing
+
+- *(runtime)* Avoid race on fast CPUs in fiber pause/resume test
+
 ## [4.0.0] - 2026-12-28
 
 ### Bug Fixes
