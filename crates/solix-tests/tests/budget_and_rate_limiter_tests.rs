@@ -66,6 +66,7 @@ fn instruction_budget_traps_uncatchably_in_interpreter_and_jit() {
             err.error_code(),
             RuntimeErrorCode::InstructionBudgetExceeded
         );
+        assert_eq!(err.error_code().code_str(), "R0035");
         assert!(
             matches!(
                 err,
