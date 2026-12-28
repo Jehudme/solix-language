@@ -4,9 +4,9 @@
 
 use crate::exceptions::RuntimeError;
 use crate::native::NativeCFunctionPtr;
-pub use solix_common::JitMode;
 use solix_common::bytecode::BinaryProgram;
 use solix_common::solver::ModuleSolver;
+pub use solix_common::{JitMode, ThreadMode};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -83,6 +83,11 @@ pub struct RuntimeOptions {
     pub thread_stop_budget: i64,
     /// Optional maximum concurrent VM threads cap (defaults to 64 in sandboxed mode).
     pub max_threads: Option<usize>,
+    /// Execution mode for host entrypoints (`run()` / `spawn_entry()`). Defaults to `ThreadMode::Fiber`.
+    pub entry_thread_mode: ThreadMode,
+    /// Optional override for guest Solix `new Thread()` execution mode.
+    /// When `None`, inherits the `.slxb` binary's preferred `thread_mode` (defaulting to `ThreadMode::Os`).
+    pub guest_thread_mode: Option<ThreadMode>,
 }
 
 /// Callback type for capturing guest standard output streams.
@@ -124,6 +129,8 @@ impl PartialEq for RuntimeOptions {
             && self.thread_stop_timeout_ms == other.thread_stop_timeout_ms
             && self.thread_stop_budget == other.thread_stop_budget
             && self.max_threads == other.max_threads
+            && self.entry_thread_mode == other.entry_thread_mode
+            && self.guest_thread_mode == other.guest_thread_mode
             && match (&self.solver, &other.solver) {
                 (Some(solver_a), Some(solver_b)) => Arc::ptr_eq(solver_a, solver_b),
                 (None, None) => true,
@@ -164,6 +171,8 @@ impl Default for RuntimeOptions {
             thread_stop_timeout_ms: 5000,
             thread_stop_budget: 10_000,
             max_threads: None,
+            entry_thread_mode: ThreadMode::Fiber,
+            guest_thread_mode: None,
         }
     }
 }
@@ -204,6 +213,20 @@ impl RuntimeOptions {
     #[must_use]
     pub fn with_max_threads(mut self, max_threads: usize) -> Self {
         self.max_threads = Some(max_threads);
+        self
+    }
+
+    /// Sets the host entry execution mode (`ThreadMode::Fiber` default, or `ThreadMode::Os`).
+    #[must_use]
+    pub fn with_entry_thread_mode(mut self, mode: ThreadMode) -> Self {
+        self.entry_thread_mode = mode;
+        self
+    }
+
+    /// Overrides the guest `new Thread()` execution mode (`None` inherits `.slxb` header preference).
+    #[must_use]
+    pub fn with_guest_thread_mode(mut self, mode: ThreadMode) -> Self {
+        self.guest_thread_mode = Some(mode);
         self
     }
 

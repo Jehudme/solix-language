@@ -175,6 +175,8 @@ fn test_solix_new_default_application() {
             pkg_dir: None,
             no_verify: true,
             jit: None,
+            thread_mode: None,
+            entry_thread_mode: None,
         })
         .expect("execute_test on freestanding project"),
         0
@@ -208,6 +210,7 @@ fn test_solix_new_default_application() {
         no_strip_dead_code: false,
         docs: false,
         no_docs: false,
+        thread_mode: None,
         disasm: false,
         log_level: None,
         log_file: None,

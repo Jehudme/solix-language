@@ -52,6 +52,8 @@ When running containers, `solix run` normalizes `container_kind` to `"package"` 
 | `-v`, `--verbose` (`--gc-stats`) | flag | `false` | `all` | Print post-run exit code, `last_return_value`, and type-aware `verify_clean_memory()` leak report. |
 | `--safe` | flag | `false` | `all` | Enable bounds-checked safe execution mode with defensive invariant validation. |
 | `--jit` | `<off\|tiered\|eager>` | Per-function metadata | `all` | Global Cranelift JIT mode override across all loaded functions. |
+| `--thread-mode` | `<os\|fiber>` | `.slxb` header (`os`) | `all` | Override guest `new Thread()` execution mode (`os` threads or `corosensei` fibers). |
+| `--entry-thread-mode` | `<os\|fiber>` | `fiber` | `all` | Override host entrypoint execution mode (`fiber` default, or `os` for testing/embedding). |
 | `--jit-strict` | flag | `false` | `all` | Trap immediately if any non-native Solix function fails JIT compilation (also via `SOLIX_JIT_STRICT=1`). |
 | `--jit-report` (`--hotspot-report`) | flag | `false` | `all` | Print post-run JIT compilation status, unsupported reasons, and top hotspot functions to `stderr`. |
 | `--metrics` | `[text\|json]` | `None` (`text` if flag has no value) | `all` | Emit execution telemetry, timing, memory, cycle-collector, thread, and JIT statistics. |

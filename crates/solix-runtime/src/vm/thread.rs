@@ -22,6 +22,8 @@ pub const BIT_STOP_ABORT: u32 = 1 << 1;
 pub const BIT_STW_PAUSE: u32 = 1 << 2;
 /// Safepoint flag bit: Stage 1 `ThreadInterruptedException` has already been thrown on this thread.
 pub const BIT_INTERRUPT_DELIVERED: u32 = 1 << 3;
+/// Safepoint flag bit: Cooperative fiber yield requested.
+pub const BIT_COOPERATIVE_YIELD: u32 = 1 << 4;
 
 /// Default safepoint countdown interval between atomic safepoint polls (interpreter & JIT).
 pub const DEFAULT_SAFEPOINT_POLL_INTERVAL: u32 = 256;
@@ -103,6 +105,26 @@ pub struct UncaughtExceptionRecord {
     pub formatted_message: String,
 }
 
+/// Waiter entry registered by a suspended fiber on a thread handle or sync wait queue.
+#[derive(Debug, Clone)]
+pub struct FiberWaiter {
+    /// Identifier of the suspended fiber inside its owning scheduler.
+    pub fiber_id: u64,
+    /// OS thread handle of the scheduler running this fiber (supports cross-OS-thread wakeups).
+    pub unparker: std::thread::Thread,
+    /// Lock-free wake flag checked by the scheduler when draining waiters.
+    pub wake_flag: Arc<AtomicBool>,
+}
+
+/// Lazily allocated side-table on `VmThreadHandle` keeping the hot control block compact.
+#[derive(Default)]
+pub struct ThreadExtraState {
+    /// Captured return value or error when an entrypoint executes via `entry_thread_mode == Os`.
+    pub entry_result: Mutex<Option<Result<Value, RuntimeError>>>,
+    /// Suspended fibers waiting for this thread/fiber to terminate.
+    pub fiber_waiters: Mutex<Vec<FiberWaiter>>,
+}
+
 /// Internal park/wakeup coordination state protected by `park_mutex`.
 #[derive(Debug, Default)]
 struct ParkState {
@@ -143,6 +165,8 @@ pub struct VmThreadHandle {
     pub os_thread_handle: Mutex<Option<PlatformThreadHandle>>,
     pub parent_inline_handle: Mutex<Option<Arc<VmThreadHandle>>>,
     pub active_sync_queue: Mutex<Option<Arc<VmSyncWaitQueue>>>,
+    /// Lazily allocated entry result and fiber waiter list (1 pointer when unused).
+    pub extra: std::sync::OnceLock<Box<ThreadExtraState>>,
 }
 
 impl std::fmt::Debug for VmThreadHandle {
@@ -186,6 +210,7 @@ impl VmThreadHandle {
             os_thread_handle: Mutex::new(None),
             parent_inline_handle: Mutex::new(None),
             active_sync_queue: Mutex::new(None),
+            extra: std::sync::OnceLock::new(),
         }
     }
 
@@ -205,6 +230,63 @@ impl VmThreadHandle {
             *published = Some(join_handle);
         }
         start_gate.wait();
+    }
+
+    pub(crate) fn new_detached_placeholder() -> Self {
+        Self::new(0, String::new())
+    }
+
+    pub(crate) fn extra_state(&self) -> &ThreadExtraState {
+        self.extra
+            .get_or_init(|| Box::new(ThreadExtraState::default()))
+    }
+
+    pub(crate) fn wake_all_fiber_waiters(&self) {
+        let Some(extra) = self.extra.get() else {
+            return;
+        };
+        let waiters: Vec<FiberWaiter> = {
+            let mut guard = extra
+                .fiber_waiters
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *guard)
+        };
+        for waiter in waiters {
+            waiter.wake_flag.store(true, Ordering::Release);
+            waiter.unparker.unpark();
+        }
+    }
+
+    pub(crate) fn register_fiber_waiter(&self, waiter: FiberWaiter) {
+        if self.get_state() == ThreadState::Terminated {
+            waiter.wake_flag.store(true, Ordering::Release);
+            waiter.unparker.unpark();
+            return;
+        }
+        let mut guard = self
+            .extra_state()
+            .fiber_waiters
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.get_state() == ThreadState::Terminated {
+            drop(guard);
+            waiter.wake_flag.store(true, Ordering::Release);
+            waiter.unparker.unpark();
+            return;
+        }
+        guard.push(waiter);
+    }
+
+    pub(crate) fn unregister_fiber_waiter(&self, fiber_id: u64) {
+        let Some(extra) = self.extra.get() else {
+            return;
+        };
+        let mut guard = extra
+            .fiber_waiters
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.retain(|waiter| waiter.fiber_id != fiber_id);
     }
 
     pub(crate) fn detach(&self) {
@@ -406,6 +488,7 @@ struct SyncWaitQueueState {
     broadcast_epoch: u64,
     single_wakeups: u64,
     waiter_count: u64,
+    fiber_waiters: Vec<FiberWaiter>,
 }
 
 /// Host synchronization wait queue used by guest `Mutex<T>` and `ConditionVariable`.
@@ -414,6 +497,59 @@ pub struct VmSyncWaitQueue {
     state: Mutex<SyncWaitQueueState>,
     condvar: Condvar,
     pub waiting_writers: AtomicU32,
+}
+
+impl VmSyncWaitQueue {
+    /// Registers a suspended fiber waiter on this wait queue for immediate wakeup on notify.
+    pub(crate) fn register_fiber_waiter(&self, waiter: FiberWaiter) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.waiter_count += 1;
+        state.fiber_waiters.push(waiter);
+    }
+
+    /// Unregisters a suspended fiber waiter (called after waking or timing out).
+    pub(crate) fn unregister_fiber_waiter(&self, fiber_id: u64) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.waiter_count > 0 {
+            state.waiter_count -= 1;
+        }
+        state
+            .fiber_waiters
+            .retain(|waiter| waiter.fiber_id != fiber_id);
+    }
+
+    /// Returns the current broadcast epoch for missed-notification checks.
+    #[must_use]
+    pub fn current_broadcast_epoch(&self) -> u64 {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.broadcast_epoch
+    }
+
+    /// Attempts to consume a pending single-wake credit or detect a broadcast epoch advance.
+    #[must_use]
+    pub fn try_consume_signal(&self, seen_epoch: u64) -> bool {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.broadcast_epoch != seen_epoch {
+            return true;
+        }
+        if state.single_wakeups > 0 {
+            state.single_wakeups -= 1;
+            return true;
+        }
+        false
+    }
 }
 
 pub(crate) struct VmSyncWaiterGuard {
@@ -609,6 +745,12 @@ impl ThreadManager {
             state.broadcast_epoch = state.broadcast_epoch.wrapping_add(1);
             // Clear pending single_wakeups so broadcast supersedes prior single-wake credits.
             state.single_wakeups = 0;
+            let woken_fibers: Vec<FiberWaiter> = std::mem::take(&mut state.fiber_waiters);
+            drop(state);
+            for waiter in woken_fibers {
+                waiter.wake_flag.store(true, Ordering::Release);
+                waiter.unparker.unpark();
+            }
             queue.condvar.notify_all();
         }
     }
@@ -633,6 +775,16 @@ impl ThreadManager {
             if state.single_wakeups < state.waiter_count {
                 state.single_wakeups += 1;
             }
+            let woken_fiber = if !state.fiber_waiters.is_empty() {
+                Some(state.fiber_waiters.remove(0))
+            } else {
+                None
+            };
+            drop(state);
+            if let Some(waiter) = woken_fiber {
+                waiter.wake_flag.store(true, Ordering::Release);
+                waiter.unparker.unpark();
+            }
             queue.condvar.notify_one();
         }
     }
@@ -647,6 +799,12 @@ impl ThreadManager {
             state.broadcast_epoch = state.broadcast_epoch.wrapping_add(1);
             // Clear pending single_wakeups so broadcast supersedes prior single-wake credits.
             state.single_wakeups = 0;
+            let woken_fibers: Vec<FiberWaiter> = std::mem::take(&mut state.fiber_waiters);
+            drop(state);
+            for waiter in woken_fibers {
+                waiter.wake_flag.store(true, Ordering::Release);
+                waiter.unparker.unpark();
+            }
             queue.condvar.notify_all();
         }
     }
@@ -830,6 +988,7 @@ impl ThreadManager {
             }
         }
         self.stw_condvar.notify_all();
+        handle.wake_all_fiber_waiters();
     }
 
     /// Returns monotonic nanoseconds elapsed since `vm_epoch`.

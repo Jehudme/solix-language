@@ -3011,14 +3011,27 @@ unsafe extern "C" fn rt_safepoint_poll(ctx_ptr: *mut JitContext, is_entry: u8) -
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
     ctx.sync_to_vm(vm);
+    let mut flags = vm
+        .thread_handle
+        .safepoint_flags
+        .load(std::sync::atomic::Ordering::Acquire);
     if is_entry != 0 {
-        let flags = vm
-            .thread_handle
-            .safepoint_flags
-            .load(std::sync::atomic::Ordering::Acquire);
         if (flags & crate::vm::thread::BIT_STW_PAUSE) != 0 {
             vm.thread_manager
                 .wait_if_stw_paused_for(Some(&vm.thread_handle));
+            flags = vm
+                .thread_handle
+                .safepoint_flags
+                .load(std::sync::atomic::Ordering::Acquire);
+        }
+        if (flags & crate::vm::thread::BIT_COOPERATIVE_YIELD) != 0
+            && vm.active_destructors.is_empty()
+        {
+            crate::vm::fiber::maybe_preempt_on_safepoint();
+            flags = vm
+                .thread_handle
+                .safepoint_flags
+                .load(std::sync::atomic::Ordering::Acquire);
         }
         let global_abort = vm
             .thread_manager

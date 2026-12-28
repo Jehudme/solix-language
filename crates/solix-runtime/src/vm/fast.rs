@@ -5108,12 +5108,16 @@ impl VirtualMachine {
         budget_step: u64,
     ) -> Result<(), VmTrap> {
         use crate::vm::thread::{
-            BIT_INTERRUPT_DELIVERED, BIT_STOP_ABORT, BIT_STOP_INTERRUPT, BIT_STW_PAUSE,
-            VmShutdownStage,
+            BIT_COOPERATIVE_YIELD, BIT_INTERRUPT_DELIVERED, BIT_STOP_ABORT, BIT_STOP_INTERRUPT,
+            BIT_STW_PAUSE, VmShutdownStage,
         };
         use std::sync::atomic::Ordering;
 
         let mut flags = self.thread_handle.safepoint_flags.load(Ordering::Acquire);
+        if (flags & BIT_COOPERATIVE_YIELD) != 0 && self.active_destructors.is_empty() {
+            crate::vm::fiber::maybe_preempt_on_safepoint();
+            flags = self.thread_handle.safepoint_flags.load(Ordering::Acquire);
+        }
         if (flags & BIT_STW_PAUSE) != 0 {
             self.thread_manager
                 .wait_if_stw_paused_for(Some(&self.thread_handle));

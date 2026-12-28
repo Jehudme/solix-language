@@ -33,6 +33,8 @@ Positional arguments:
 | `--pkg-dir` | `<DIR>` | `~/.solix/packages` | Override the local package store root directory for dependency resolution. |
 | `--no-verify` (`--ignore-checksum`) | flag | `false` | Bypass cryptographic SHA-256 checksum verification for dependencies and native libraries. |
 | `--jit` | `<off\|tiered\|eager>` | Profile metadata | Global Cranelift JIT mode override applied to both the build and each test VM instance. |
+| `--thread-mode` | `<os\|fiber>` | `.slxb` header (`os`) | Override guest `new Thread()` execution mode for test execution. |
+| `--entry-thread-mode` | `<os\|fiber>` | `fiber` | Override host entrypoint execution mode (`fiber` default, or `os`). |
 
 ## Behavioral Workflow
 

@@ -1695,6 +1695,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
     program.build_profile = context.options.profile.to_string();
     program.exported_ast_bytes = exported_ast_bytes.clone();
     program.set_target_kind(context.options.target_kind);
+    program.set_thread_mode(context.options.thread_mode);
     program.set_has_export_ast(context.options.emit_export_metadata);
 
     program.export_manifest = ExportManifest {

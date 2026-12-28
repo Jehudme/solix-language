@@ -38,6 +38,8 @@ fn try_parse_fast_run_args() -> Option<RunArgs> {
         jit: None,
         jit_strict: false,
         jit_report: false,
+        thread_mode: None,
+        entry_thread_mode: None,
         metrics: None,
         metrics_json: false,
         args: Vec::new(),

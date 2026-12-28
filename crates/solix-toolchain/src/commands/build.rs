@@ -419,6 +419,12 @@ fn execute_declarative_build(
             anyhow::anyhow!("Invalid JIT mode '{jit_arg}': expected 'off', 'tiered', or 'eager'")
         })?;
     }
+    if let Some(ref thread_mode_arg) = args.thread_mode {
+        resolved_profile.thread_mode = solix_common::ThreadMode::parse_str(thread_mode_arg)
+            .ok_or_else(|| {
+                anyhow::anyhow!("Invalid thread mode '{thread_mode_arg}': expected 'os' or 'fiber'")
+            })?;
+    }
     if args.disasm {
         resolved_profile.emit_disassembly = true;
     }
@@ -2365,6 +2371,7 @@ fn resolve_and_lock_project_dependencies(
                 no_strip_dead_code: false,
                 docs: false,
                 no_docs: false,
+                thread_mode: None,
                 disasm: false,
                 log_level: None,
                 log_file: None,
@@ -2851,6 +2858,7 @@ fn compile_solix_project_sources(
             no_strip_dead_code: false,
             docs: false,
             no_docs: false,
+            thread_mode: None,
             disasm: resolved_profile.emit_disassembly,
             log_level: None,
             log_file: None,

@@ -62,12 +62,13 @@ rustc-hash = "2.1"
 toml = "1.2"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 
-# JIT Compilation (Cranelift)
+# JIT Compilation (Cranelift) & Stackful Fibers
 cranelift-codegen = "0.138"
 cranelift-frontend = "0.138"
 cranelift-jit = "0.138"
 cranelift-module = "0.138"
 cranelift-native = "0.138"
+corosensei = "0.3.4"
 
 [workspace.metadata.dist]
 cargo-dist-version = "0.28.0"

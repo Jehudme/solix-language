@@ -3383,6 +3383,7 @@ profiles:
         no_strip_dead_code: false,
         docs: false,
         no_docs: false,
+        thread_mode: None,
         disasm: false,
         log_level: None,
         log_file: None,

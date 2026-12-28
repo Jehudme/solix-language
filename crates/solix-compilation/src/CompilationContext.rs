@@ -109,6 +109,8 @@ pub struct CompilationOptions {
     pub debug_symbols: bool,
     /// Compile-time JIT policy stamped onto emitted functions (`Off`, `Tiered`, or `Eager`).
     pub jit_mode: solix_common::JitMode,
+    /// Preferred guest thread execution mode stamped into emitted `.slxb` binaries (`Os` or `Fiber`).
+    pub thread_mode: solix_common::ThreadMode,
     /// Whether to generate and serialize exported API header AST bytes and per-source disassembly snapshots (default true; false for executables unless overridden).
     pub emit_export_metadata: bool,
     /// Explicit compilation target kind (`Executable` or `Library`). Defaults to `Library` in raw compiler options; CLI/manifest resolution defaults to `Executable`.
@@ -162,6 +164,7 @@ impl CompilationOptions {
             verify_checksums: true,
             debug_symbols: true,
             jit_mode: solix_common::JitMode::Tiered,
+            thread_mode: solix_common::ThreadMode::Os,
             emit_export_metadata: true,
             target_kind: solix_common::TargetKind::Library,
             strip_dead_code: false,
@@ -238,6 +241,13 @@ impl CompilationOptions {
     #[must_use]
     pub fn with_dynamic_libraries(mut self, libraries: Vec<String>) -> Self {
         self.dynamic_libraries = libraries;
+        self
+    }
+
+    /// Sets the preferred guest thread mode stamped into emitted `.slxb` binaries.
+    #[must_use]
+    pub fn with_thread_mode(mut self, thread_mode: solix_common::ThreadMode) -> Self {
+        self.thread_mode = thread_mode;
         self
     }
 

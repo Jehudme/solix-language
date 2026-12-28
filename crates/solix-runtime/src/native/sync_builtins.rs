@@ -671,6 +671,25 @@ fn current_thread_id(vm: &VirtualMachine) -> u64 {
     vm.thread_handle.thread_id
 }
 
+fn wait_on_queue_fiber_or_os(
+    manager: &crate::vm::thread::ThreadManager,
+    queue: &Arc<crate::vm::thread::VmSyncWaitQueue>,
+    epoch: u64,
+    slice: Duration,
+) -> bool {
+    if crate::vm::fiber::is_in_fiber() {
+        if queue.try_consume_signal(epoch) {
+            return true;
+        }
+        let _ = crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::WaitQueue {
+            queue: Arc::clone(queue),
+            deadline: Some(Instant::now() + slice),
+        });
+        return queue.try_consume_signal(epoch);
+    }
+    manager.wait_on_queue_slice(queue, epoch, slice)
+}
+
 fn poll_sync_safepoint(vm: &mut VirtualMachine, context_label: &str) -> Result<(), RuntimeError> {
     let handle = vm.thread_handle.clone();
     check_current_safepoint_for_blocking(vm, &handle, context_label)
@@ -810,7 +829,7 @@ fn acquire_read_lock_impl(
         };
         set_thread_waiting_state(vm, true);
         let _active_queue_guard = ActiveSyncQueueGuard::register(vm, &queue);
-        let _ = manager.wait_on_queue_slice(&queue, epoch, slice);
+        let _ = wait_on_queue_fiber_or_os(&manager, &queue, epoch, slice);
         drop(_active_queue_guard);
         set_thread_waiting_state(vm, false);
         poll_sync_safepoint(vm, "Mutex::read_lock")?;
@@ -1004,7 +1023,7 @@ fn acquire_write_lock_impl(
         };
         set_thread_waiting_state(vm, true);
         let _active_queue_guard = ActiveSyncQueueGuard::register(vm, &queue);
-        let _ = manager.wait_on_queue_slice(&queue, epoch, slice);
+        let _ = wait_on_queue_fiber_or_os(&manager, &queue, epoch, slice);
         drop(_active_queue_guard);
         set_thread_waiting_state(vm, false);
         poll_sync_safepoint(vm, "Mutex::write_lock")?;
@@ -1325,7 +1344,7 @@ fn condvar_wait_impl(
             }
             None => WAIT_SLICE,
         };
-        if manager.wait_on_queue_slice(&queue, start_epoch, slice) {
+        if wait_on_queue_fiber_or_os(&manager, &queue, start_epoch, slice) {
             signaled = true;
             break;
         }

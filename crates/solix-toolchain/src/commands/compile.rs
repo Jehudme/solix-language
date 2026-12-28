@@ -151,6 +151,7 @@ pub fn execute_compile(args: CompileArgs) -> Result<()> {
         force: args.force,
         no_verify: args.no_verify,
         jit: args.jit,
+        thread_mode: args.thread_mode,
         kind: args.kind,
         embed_ast: args.embed_ast,
         no_embed_ast: args.no_embed_ast,
@@ -311,7 +312,8 @@ pub(crate) fn execute_compile_source_with_resolved(
             .with_inline_threshold(resolved_prof.inline_threshold)
             .with_debug_symbols(resolved_prof.debug_symbols)
             .with_bytecode_optimization(resolved_prof.bytecode_optimization)
-            .with_jit_mode(resolved_prof.jit_mode);
+            .with_jit_mode(resolved_prof.jit_mode)
+            .with_thread_mode(resolved_prof.thread_mode);
     }
 
     let (resolved_log_level, resolved_log_output, resolved_log_format) =
@@ -436,6 +438,13 @@ pub(crate) fn execute_compile_source_with_resolved(
             anyhow::anyhow!("Invalid JIT mode '{jit_str}': expected 'off', 'tiered', or 'eager'")
         })?;
         options = options.with_jit_mode(parsed_jit);
+    }
+    if let Some(thread_str) = args.thread_mode.as_deref() {
+        let parsed_thread_mode =
+            solix_common::ThreadMode::parse_str(thread_str).ok_or_else(|| {
+                anyhow::anyhow!("Invalid thread mode '{thread_str}': expected 'os' or 'fiber'")
+            })?;
+        options = options.with_thread_mode(parsed_thread_mode);
     }
 
     let emit_disassembly =
@@ -1083,6 +1092,7 @@ fn execute_compile_package_to_output_with_overrides(
             no_strip_dead_code: no_strip_dead_code_flag,
             docs: false,
             no_docs: false,
+            thread_mode: None,
             disasm: disasm_override,
             log_level: None,
             log_file: None,
@@ -1142,6 +1152,7 @@ mod tests {
             no_strip_dead_code: false,
             docs: false,
             no_docs: false,
+            thread_mode: None,
             disasm: false,
             log_level: None,
             log_file: None,

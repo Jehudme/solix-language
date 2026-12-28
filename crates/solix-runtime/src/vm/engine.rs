@@ -199,6 +199,10 @@ pub struct VirtualMachine {
     /// Optional global Cranelift JIT override (`None` respects per-function compiled `JitMode`).
     pub jit_mode: Option<crate::options::JitMode>,
     pub jit_strict: bool,
+    /// Effective host entry execution mode (`Fiber` default or `Os`).
+    pub entry_thread_mode: crate::options::ThreadMode,
+    /// Effective guest `new Thread()` execution mode (`Os` default unless binary/options select `Fiber`).
+    pub guest_thread_mode: crate::options::ThreadMode,
     /// Preserved guest exception value when unwinding out of an interpreted callee into a JIT frame.
     pub(crate) pending_jit_exception: Option<Value>,
     /// When true, unwinding across a nested `run_loop(target_depth)` preserves the guest exception
@@ -389,6 +393,8 @@ impl VirtualMachine {
             context.all_functions.len(),
         ));
 
+        let entry_thread_mode = context.options.entry_thread_mode;
+        let guest_thread_mode = context.resolve_guest_thread_mode();
         Ok(Self {
             context: Arc::new(context),
             func_code: Arc::new(func_code),
@@ -437,6 +443,8 @@ impl VirtualMachine {
             monomorphic_call_caches: Vec::new(),
             jit_mode,
             jit_strict,
+            entry_thread_mode,
+            guest_thread_mode,
             pending_jit_exception: None,
             capture_pending_exception: false,
             pending_native_error: None,
@@ -519,6 +527,8 @@ impl VirtualMachine {
             monomorphic_call_caches: Vec::new(),
             jit_mode: self.jit_mode,
             jit_strict: self.jit_strict,
+            entry_thread_mode: self.entry_thread_mode,
+            guest_thread_mode: self.guest_thread_mode,
             pending_jit_exception: None,
             capture_pending_exception: false,
             pending_native_error: None,
@@ -859,6 +869,53 @@ impl VirtualMachine {
             self.initialize_statics()?;
         }
         let func_id = self.context.resolve_entry_function_id(symbol)?;
+        if self.entry_thread_mode == crate::options::ThreadMode::Fiber
+            && crate::vm::fiber::is_in_fiber()
+        {
+            let handle = self.thread_manager.create_thread(symbol.to_string());
+            self.thread_manager.mark_thread_starting(&handle)?;
+            let owned_args: Vec<Value> = args.to_vec();
+            let mut retained_argument_refs = Vec::new();
+            for arg in &owned_args {
+                if let Value::Ref(addr) = arg
+                    && *addr > 0
+                {
+                    if let Err(error) = crate::memory::arc::inc_ref(&mut self.heap, *addr) {
+                        let _ = self.release_spawn_entry_refs(&retained_argument_refs);
+                        self.thread_manager.mark_thread_finished(&handle);
+                        return Err(error);
+                    }
+                    retained_argument_refs.push(*addr);
+                }
+            }
+            let handle_for_body = Arc::clone(&handle);
+            let entry_closure: crate::vm::fiber::FiberEntryFn = Box::new(move |fiber_vm| {
+                let res = fiber_vm
+                    .push_frame(func_id, 0, &owned_args)
+                    .and_then(|()| fiber_vm.run_loop(0))
+                    .map(|()| fiber_vm.last_return_value);
+                let _ = fiber_vm.release_spawn_entry_refs(&retained_argument_refs);
+                if let Err(ref err) = res {
+                    let formatted = fiber_vm.format_runtime_error(err);
+                    *handle_for_body
+                        .uncaught_exception
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                        Some(crate::vm::thread::UncaughtExceptionRecord {
+                            exception_value: Value::Null,
+                            formatted_message: formatted,
+                        });
+                }
+                *handle_for_body
+                    .extra_state()
+                    .entry_result
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(res.clone());
+                res
+            });
+            crate::vm::fiber::queue_child_fiber(Arc::clone(&handle), entry_closure, 0)?;
+            return Ok(handle);
+        }
         self.enable_multithreading();
         let handle = self.thread_manager.create_thread(symbol.to_string());
         self.thread_manager.mark_thread_starting(&handle)?;
@@ -903,10 +960,37 @@ impl VirtualMachine {
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) =
                     Some(crate::vm::platform_thread::current_platform_thread_handle());
                 let exec_res = worker_vm.run_worker_entry(&retained_argument_refs, |worker_vm| {
-                    worker_vm.push_frame(func_id, 0, &owned_args)?;
-                    worker_vm.run_loop(0)?;
-                    Ok(())
+                    if worker_vm.guest_thread_mode == crate::options::ThreadMode::Fiber
+                        && crate::vm::fiber::fibers_supported()
+                    {
+                        let mut scheduler = crate::vm::fiber::FiberScheduler::new();
+                        let root_handle = Arc::clone(&thread_handle_clone);
+                        let args_for_root = owned_args.clone();
+                        let root_id = scheduler.spawn_fiber(
+                            root_handle,
+                            Box::new(move |fiber_vm| {
+                                fiber_vm.push_frame(func_id, 0, &args_for_root)?;
+                                fiber_vm.run_loop(0)?;
+                                Ok(fiber_vm.last_return_value)
+                            }),
+                            0,
+                            true,
+                        )?;
+                        let ret_val = scheduler.run_until_complete(worker_vm, root_id)?;
+                        worker_vm.last_return_value = ret_val;
+                        Ok(())
+                    } else {
+                        worker_vm.push_frame(func_id, 0, &owned_args)?;
+                        worker_vm.run_loop(0)?;
+                        Ok(())
+                    }
                 });
+                let final_value_res = exec_res.clone().map(|()| worker_vm.last_return_value);
+                *thread_handle_clone
+                    .extra_state()
+                    .entry_result
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(final_value_res);
                 if let Err(err) = exec_res {
                     let formatted = worker_vm.format_runtime_error(&err);
                     *thread_handle_clone
@@ -2235,9 +2319,60 @@ impl VirtualMachine {
                 entry_args.push(Value::Ref(args_arr_addr));
             }
 
-            let loop_res = match self.push_frame(entry_id, 0, &entry_args) {
-                Ok(()) => self.run_loop(0),
-                Err(err) => Err(err),
+            let loop_res = if self.entry_thread_mode == crate::options::ThreadMode::Os {
+                let entry_symbol = self
+                    .context
+                    .get_function(entry_id)
+                    .map(|func| func.symbol.clone())
+                    .unwrap_or_else(|| format!("#{entry_id}"));
+                let handle = self.spawn_entry(&entry_symbol, &entry_args)?;
+                let waiter = Arc::clone(&self.thread_handle);
+                let _ = self
+                    .thread_manager
+                    .join_thread(Some(&waiter), &handle, None);
+                let captured = handle.extra.get().and_then(|extra| {
+                    extra
+                        .entry_result
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .take()
+                });
+                match captured {
+                    Some(Ok(val)) => {
+                        self.last_return_value = val;
+                        Ok(())
+                    }
+                    Some(Err(err)) => Err(err),
+                    None => Ok(()),
+                }
+            } else if self.guest_thread_mode == crate::options::ThreadMode::Fiber
+                && crate::vm::fiber::fibers_supported()
+            {
+                let mut scheduler = crate::vm::fiber::FiberScheduler::new();
+                let root_handle = Arc::clone(&self.thread_handle);
+                let args_for_root = entry_args.clone();
+                let root_id = scheduler.spawn_fiber(
+                    root_handle,
+                    Box::new(move |fiber_vm| {
+                        fiber_vm.push_frame(entry_id, 0, &args_for_root)?;
+                        fiber_vm.run_loop(0)?;
+                        Ok(fiber_vm.last_return_value)
+                    }),
+                    0,
+                    true,
+                )?;
+                match scheduler.run_until_complete(self, root_id) {
+                    Ok(val) => {
+                        self.last_return_value = val;
+                        Ok(())
+                    }
+                    Err(err) => Err(err),
+                }
+            } else {
+                match self.push_frame(entry_id, 0, &entry_args) {
+                    Ok(()) => self.run_loop(0),
+                    Err(err) => Err(err),
+                }
             };
             let entry_return_value = self.last_return_value;
 

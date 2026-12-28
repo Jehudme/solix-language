@@ -34,6 +34,9 @@ pub const FLAG_HAS_EXPORT_AST: u32 = 1 << 1;
 /// embedded in Section 8.
 pub const FLAG_HAS_ATTRIBUTES: u32 = 1 << 2;
 
+/// SLXB header flag bit indicating the binary prefers `ThreadMode::Fiber` for guest `new Thread()`.
+pub const FLAG_THREAD_MODE_FIBER: u32 = 1 << 3;
+
 /// Typed constant pool entry representing an immutable literal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ConstantPoolValue {
@@ -300,6 +303,28 @@ impl BinaryProgram {
     pub fn sha256_prefix_16(&self) -> String {
         let digest = self.compute_sha256();
         crate::bytecode::symbols::sha256_prefix_16(&digest).to_string()
+    }
+
+    /// Returns the preferred guest thread mode recorded in the SLXB header flags.
+    #[must_use]
+    pub const fn thread_mode(&self) -> crate::bytecode::function::ThreadMode {
+        if (self.flags & FLAG_THREAD_MODE_FIBER) != 0 {
+            crate::bytecode::function::ThreadMode::Fiber
+        } else {
+            crate::bytecode::function::ThreadMode::Os
+        }
+    }
+
+    /// Sets the preferred guest thread mode in the SLXB header flags.
+    pub fn set_thread_mode(&mut self, mode: crate::bytecode::function::ThreadMode) {
+        match mode {
+            crate::bytecode::function::ThreadMode::Fiber => {
+                self.flags |= FLAG_THREAD_MODE_FIBER;
+            }
+            crate::bytecode::function::ThreadMode::Os => {
+                self.flags &= !FLAG_THREAD_MODE_FIBER;
+            }
+        }
     }
 
     /// Returns the explicit target kind recorded in the SLXB header flags.

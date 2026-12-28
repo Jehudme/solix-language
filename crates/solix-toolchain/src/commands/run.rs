@@ -143,6 +143,7 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
                 check_env: false,
                 target: None,
                 jit: args.jit.clone(),
+                thread_mode: args.thread_mode.clone(),
                 kind: None,
                 embed_ast: false,
                 no_embed_ast: false,
@@ -200,6 +201,8 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
         jit: args.jit,
         jit_strict: args.jit_strict,
         jit_report: args.jit_report,
+        thread_mode: args.thread_mode,
+        entry_thread_mode: args.entry_thread_mode,
         metrics: args.metrics,
         metrics_json: args.metrics_json,
         args: args.args,
@@ -242,6 +245,8 @@ pub fn execute_run_source(args: RunSourceArgs) -> Result<i32> {
         jit: args.jit,
         jit_strict: args.jit_strict,
         jit_report: args.jit_report,
+        thread_mode: args.thread_mode,
+        entry_thread_mode: args.entry_thread_mode,
         metrics: args.metrics,
         metrics_json: args.metrics_json,
         args: args.args,
@@ -297,6 +302,8 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             jit: args.jit,
             jit_strict: args.jit_strict,
             jit_report: args.jit_report,
+            thread_mode: args.thread_mode,
+            entry_thread_mode: args.entry_thread_mode,
             verbose: args.verbose,
             metrics: args.metrics,
             metrics_json: args.metrics_json,
@@ -331,6 +338,8 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 jit: args.jit,
                 jit_strict: args.jit_strict,
                 jit_report: args.jit_report,
+                thread_mode: args.thread_mode,
+                entry_thread_mode: args.entry_thread_mode,
                 verbose: args.verbose,
                 metrics: args.metrics,
                 metrics_json: args.metrics_json,
@@ -390,6 +399,24 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
 
     if let Some(budget_us) = args.cycle_budget_us {
         runtime_options = runtime_options.with_cycle_budget_us(budget_us);
+    }
+
+    if let Some(ref guest_mode_str) = args.thread_mode {
+        let parsed_guest =
+            solix_common::ThreadMode::parse_str(guest_mode_str).ok_or_else(|| {
+                anyhow::anyhow!("Invalid thread mode '{guest_mode_str}': expected 'os' or 'fiber'")
+            })?;
+        runtime_options = runtime_options.with_guest_thread_mode(parsed_guest);
+    }
+
+    if let Some(ref entry_mode_str) = args.entry_thread_mode {
+        let parsed_entry =
+            solix_common::ThreadMode::parse_str(entry_mode_str).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Invalid entry thread mode '{entry_mode_str}': expected 'os' or 'fiber'"
+                )
+            })?;
+        runtime_options = runtime_options.with_entry_thread_mode(parsed_entry);
     }
 
     if args.no_verify {
@@ -738,7 +765,8 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                     })
                     .with_debug_symbols(resolved_profile.debug_symbols)
                     .with_bytecode_optimization(resolved_profile.bytecode_optimization)
-                    .with_jit_mode(resolved_profile.jit_mode);
+                    .with_jit_mode(resolved_profile.jit_mode)
+                    .with_thread_mode(resolved_profile.thread_mode);
             }
             let (resolved_log_level, resolved_log_output, resolved_log_format) =
                 crate::logging::resolve_log_config(

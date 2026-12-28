@@ -111,6 +111,14 @@ Import `solix.sync.*` for structured concurrency primitives:
 - **`ThreadPool`:** fixed worker pool (`submit`, `set_on_task_error`, `shutdown`, `shutdown_now`, `await_termination`). Task exceptions are isolated per task and routed to `set_on_task_error` (or `Console::error` by default).
 - **`Semaphore`**, **`Barrier`**, **`Once`**, and **`OnceLock<T>`:** counting permits, reusable multi-thread barriers, and one-time lazy initialization.
 
+## Execution Mode: OS Threads vs Stackful Fibers
+
+Solix supports both real OS threads (`os`) and lightweight `corosensei` stackful fibers (`fiber`) with full Cranelift JIT compatibility:
+
+- **In `manifest.yaml`:** set `thread_mode: fiber` (or `os`, the default) inside a profile to stamp the preferred guest `new Thread()` mode into `.slxb`.
+- **At runtime:** override with `--thread-mode <os|fiber>` (guest `new Thread()`) and `--entry-thread-mode <os|fiber>` (host entrypoint, default `fiber`) on `solix run` and `solix test`.
+- **Fast path:** when both entry and guest modes are `fiber`, the VM stays on a single OS thread with non-atomic ARC refcounting, one shared TLAB, and zero STW pauses. When either side uses `os`, the VM enables full atomic multithreading automatically.
+
 ---
 
 ## Next & Further Reading

@@ -39,6 +39,7 @@ Positional arguments:
 | `-f`, `--force` | flag | `false` | Overwrite an existing package installation of the same name, profile, and version when paired with `--install`. |
 | `--check-env` (`--verify-only`) | flag | `false` | Run pre-flight environment and toolchain verification only, then exit without building. |
 | `--jit` | `<off\|tiered\|eager>` | Profile default | Override Cranelift JIT compilation mode stamped into compiled bytecode functions. |
+| `--thread-mode` | `<os\|fiber>` | Profile default (`os`) | Stamp preferred guest `new Thread()` execution mode into compiled `.slxb` header flags (`FLAG_THREAD_MODE_FIBER`). |
 | `--kind` | `<executable\|library>` | Profile default | Override compilation target kind and apply its default `embed_ast` and `strip_dead_code` rules. |
 | `--embed-ast` / `--no-embed-ast` | mutually exclusive flags | Profile / kind default | Force embedding or omitting `SLXAST01` export AST metadata in the compiled binary. |
 | `--strip-dead-code` / `--no-strip-dead-code` | mutually exclusive flags | Profile / kind default | Force enabling or disabling pre-emission AST dead-code pruning (requires a valid local or dependency entrypoint). |

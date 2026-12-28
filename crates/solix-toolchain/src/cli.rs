@@ -243,6 +243,10 @@ pub struct BuildArgs {
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
 
+    /// Stamp preferred guest thread execution mode (`os`, `fiber`) into compiled `.slxb`
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub thread_mode: Option<String>,
+
     /// Explicit compilation target kind ('executable' or 'library')
     #[arg(long, value_parser = ["executable", "library"])]
     pub kind: Option<String>,
@@ -428,6 +432,10 @@ pub struct CompileSourceArgs {
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
 
+    /// Stamp preferred guest thread execution mode (`os`, `fiber`) into compiled `.slxb`
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub thread_mode: Option<String>,
+
     /// Explicit compilation target kind ('executable' or 'library')
     #[arg(long, value_parser = ["executable", "library"])]
     pub kind: Option<String>,
@@ -531,6 +539,10 @@ pub struct CompilePackageArgs {
     /// Stamp Cranelift JIT compilation mode (`off`, `tiered`, `eager`) into compiled functions
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
+
+    /// Stamp preferred guest thread execution mode (`os`, `fiber`) into compiled `.slxb`
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub thread_mode: Option<String>,
 
     /// Explicit compilation target kind ('executable' or 'library')
     #[arg(long, value_parser = ["executable", "library"])]
@@ -693,6 +705,10 @@ pub struct CompileArgs {
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
 
+    /// Stamp preferred guest thread execution mode (`os`, `fiber`) into compiled `.slxb`
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub thread_mode: Option<String>,
+
     /// Explicit compilation target kind ('executable' or 'library')
     #[arg(long, value_parser = ["executable", "library"])]
     pub kind: Option<String>,
@@ -835,6 +851,14 @@ pub struct RunPackageArgs {
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
 
+    /// Override guest `new Thread()` execution mode (`os`, `fiber`); defaults to `.slxb` preference or `os`
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub thread_mode: Option<String>,
+
+    /// Override host entry execution mode (`fiber` default, or `os` for testing/embedding)
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub entry_thread_mode: Option<String>,
+
     /// Fail immediately if any non-native Solix function fails JIT compilation (testing/diagnostics)
     #[arg(long)]
     pub jit_strict: bool,
@@ -965,6 +989,14 @@ pub struct RunSourceArgs {
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
 
+    /// Override guest `new Thread()` execution mode (`os`, `fiber`); defaults to `.slxb` preference or `os`
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub thread_mode: Option<String>,
+
+    /// Override host entry execution mode (`fiber` default, or `os` for testing/embedding)
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub entry_thread_mode: Option<String>,
+
     /// Fail immediately if any non-native Solix function fails JIT compilation (testing/diagnostics)
     #[arg(long)]
     pub jit_strict: bool,
@@ -1091,6 +1123,14 @@ pub struct RunArgs {
     /// Global Cranelift JIT mode override (`off`, `tiered`, `eager`); defaults to per-function binary metadata
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
+
+    /// Override guest `new Thread()` execution mode (`os`, `fiber`); defaults to `.slxb` preference or `os`
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub thread_mode: Option<String>,
+
+    /// Override host entry execution mode (`fiber` default, or `os` for testing/embedding)
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub entry_thread_mode: Option<String>,
 
     /// Fail immediately if any non-native Solix function fails JIT compilation (testing/diagnostics)
     #[arg(long)]
@@ -1766,6 +1806,14 @@ pub struct TestArgs {
     /// Global Cranelift JIT mode override (`off`, `tiered`, `eager`)
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
+
+    /// Override guest `new Thread()` execution mode (`os`, `fiber`); defaults to `.slxb` preference or `os`
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub thread_mode: Option<String>,
+
+    /// Override host entry execution mode (`fiber` default, or `os` for testing/embedding)
+    #[arg(long, value_parser = ["os", "fiber"])]
+    pub entry_thread_mode: Option<String>,
 }
 
 /// Arguments for `solix init`.

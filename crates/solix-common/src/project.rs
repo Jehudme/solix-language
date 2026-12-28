@@ -390,6 +390,9 @@ pub struct ProfileConfig {
     /// Compile-time per-function JIT compilation mode override (`off`, `tiered`, `eager`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jit_mode: Option<crate::bytecode::JitMode>,
+    /// Preferred guest thread execution mode stamped into `.slxb` (`os` or `fiber`; defaults to `os`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_mode: Option<crate::bytecode::ThreadMode>,
     /// Verify cryptographic checksums of dynamic dependencies (also embeds hashes when enabled).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_checksum: Option<bool>,
@@ -472,6 +475,8 @@ pub struct ResolvedProfile {
     pub emit_disassembly: bool,
     /// Compile-time JIT mode stamped on emitted functions (`off`, `tiered`, `eager`).
     pub jit_mode: crate::bytecode::JitMode,
+    /// Preferred guest thread mode stamped into `.slxb` (`os` or `fiber`).
+    pub thread_mode: crate::bytecode::ThreadMode,
     /// Whether bytecode peephole optimization passes are enabled (`opt_level >= 1`).
     pub bytecode_optimization: bool,
     /// Verify cryptographic checksums (and embed dependency hashes when `!is_static`).
@@ -558,6 +563,7 @@ impl ResolvedProfile {
             is_static: true,
             emit_disassembly: false,
             jit_mode: crate::bytecode::JitMode::Tiered,
+            thread_mode: crate::bytecode::ThreadMode::Os,
             bytecode_optimization: true,
             verify_checksum: false,
             log_level: crate::logging::LogLevel::Warn,
@@ -595,6 +601,7 @@ impl ResolvedProfile {
             is_static: false,
             emit_disassembly: true,
             jit_mode: crate::bytecode::JitMode::Off,
+            thread_mode: crate::bytecode::ThreadMode::Os,
             bytecode_optimization: false,
             verify_checksum: false,
             log_level: crate::logging::LogLevel::Warn,
@@ -1369,6 +1376,9 @@ impl ProjectManifest {
             }
             if let Some(jit_mode) = user_config.jit_mode {
                 resolved.jit_mode = jit_mode;
+            }
+            if let Some(thread_mode) = user_config.thread_mode {
+                resolved.thread_mode = thread_mode;
             }
             resolved.verify_checksum = user_config
                 .verify_checksum

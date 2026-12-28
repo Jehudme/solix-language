@@ -49,6 +49,7 @@ pub struct CompilationOptions {
     pub verify_checksums: bool,
     pub debug_symbols: bool,
     pub jit_mode: solix_common::JitMode,
+    pub thread_mode: solix_common::ThreadMode,
     pub emit_export_metadata: bool,
     pub target_kind: solix_common::TargetKind,
     pub strip_dead_code: bool,
@@ -60,7 +61,7 @@ pub struct CompilationOptions {
 
 For package identity and source inputs, `codes` maps source identifiers or file paths to their UTF-8 source text, `package_name` and `package_description` default to empty strings, and `package_version` defaults to `"0.1.0"`. When `CompilationContext::new` runs, `codes` is drained in sorted key order into parallel vectors indexed by `source_id` rather than iterating the `HashMap` in randomized hash order.
 
-For optimization and code generation, `profile` defaults to `BuildProfile::Release`, `inline_threshold` defaults to `8` (setting `0` disables automatic AST inlining), `bytecode_optimization` defaults to `true`, `debug_symbols` defaults to `true` in `new()` (overridden to `false` by `with_profile(BuildProfile::Release)`), `jit_mode` defaults to `solix_common::JitMode::Tiered`, `strip_dead_code` defaults to `false`, `docs` defaults to `false` (configured via `.with_docs(bool)`), and `emit_export_metadata` defaults to `true` so exported API header AST bytes and per-source disassembly snapshots are generated unless disabled for executable builds.
+For optimization and code generation, `profile` defaults to `BuildProfile::Release`, `inline_threshold` defaults to `8` (setting `0` disables automatic AST inlining), `bytecode_optimization` defaults to `true`, `debug_symbols` defaults to `true` in `new()` (overridden to `false` by `with_profile(BuildProfile::Release)`), `jit_mode` defaults to `solix_common::JitMode::Tiered`, `thread_mode` defaults to `solix_common::ThreadMode::Os` (configured via `.with_thread_mode(ThreadMode)`), `strip_dead_code` defaults to `false`, `docs` defaults to `false` (configured via `.with_docs(bool)`), and `emit_export_metadata` defaults to `true` so exported API header AST bytes and per-source disassembly snapshots are generated unless disabled for executable builds.
 
 For dependencies, linking, and target resolution, `dependency_binaries` holds pre-loaded `BinaryProgram` payloads, `dependency_specs` holds explicit `DependencyRequirement` entries (such as CLI `--deps` specifications), `solver` optionally supplies a `ModuleSolver` trait object (`Arc<dyn ModuleSolver>`) for fetching missing or transitive modules, `entry_point` optionally specifies an explicit entry symbol, `link_mode` defaults to `LinkMode::Dynamic`, `verify_checksums` defaults to `true` (set to `false` by `--no-verify`), `target_kind` defaults to `solix_common::TargetKind::Library`, `dynamic_libraries` holds declared native shared library dependencies, and `implicit_link_dependency_binaries` defaults to `true`.
 

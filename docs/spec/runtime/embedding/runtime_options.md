@@ -58,6 +58,8 @@ When executing packaged containers (`"package"` for `.slxp`/`.slxpac`/`.slxarc`,
 | `cycle_budget_us` | `Option<u64>` | `None` | `with_cycle_budget_us` |
 | `thread_stop_timeout_ms` | `u64` | `5000` | `with_thread_stop_timeout_ms` |
 | `thread_stop_budget` | `u64` | `10_000` | `with_thread_stop_budget` |
+| `entry_thread_mode` | `ThreadMode` | `ThreadMode::Fiber` | `with_entry_thread_mode` |
+| `guest_thread_mode` | `Option<ThreadMode>` | `None` (inherits `.slxb`, fallback `Os`) | `with_guest_thread_mode` |
 | `verify_checksums` | `bool` | `true` | `with_verify_checksums` |
 | `native_functions` | `HashMap<String, NativeFunction>` | `HashMap::new()` | `with_native_function` |
 | `solver` | `Option<Arc<dyn ModuleSolver>>` | `None` | `with_solver` |

@@ -60,6 +60,7 @@ fn execute_export_package(args: ExportPackageArgs) -> Result<()> {
         no_strip_dead_code: false,
         docs: false,
         no_docs: false,
+        thread_mode: None,
         disasm: false,
         log_level: None,
         log_file: None,

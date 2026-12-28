@@ -35,6 +35,8 @@ pub struct LoadedBinary {
     pub function_count: usize,
     /// Whether this binary was compiled with the debug profile.
     pub is_debug_profile: bool,
+    /// Preferred guest thread mode stamped into the binary header (`Os` or `Fiber`).
+    pub thread_mode: crate::options::ThreadMode,
     /// Canonical source files registered with this binary.
     pub source_files: Vec<String>,
     /// Normalized root package name owning this binary (empty if unnamed).
@@ -520,6 +522,7 @@ impl RuntimeContext {
                 classes: Vec::with_capacity(binary.classes.len()),
                 function_count: func_count,
                 is_debug_profile: binary.build_profile == "debug",
+                thread_mode: binary.thread_mode(),
                 source_files: binary.source_files.clone(),
                 package_name: normalized_pkg.clone(),
                 sha256: full_sha256,
@@ -1715,6 +1718,24 @@ impl RuntimeContext {
     pub fn get_function_by_symbol(&self, symbol: &str) -> Option<&CompiledFunction> {
         let id = self.symbol_to_function_id.get(symbol)?;
         self.get_function(*id)
+    }
+
+    /// Resolves the effective guest `new Thread()` execution mode:
+    /// `RuntimeOptions::guest_thread_mode` overrides the loaded `.slxb` binary preference,
+    /// falling back to `ThreadMode::Os`.
+    #[must_use]
+    pub fn resolve_guest_thread_mode(&self) -> crate::options::ThreadMode {
+        if let Some(override_mode) = self.options.guest_thread_mode {
+            return override_mode;
+        }
+        if self
+            .loaded_binaries
+            .iter()
+            .any(|binary| binary.thread_mode == crate::options::ThreadMode::Fiber)
+        {
+            return crate::options::ThreadMode::Fiber;
+        }
+        crate::options::ThreadMode::Os
     }
 
     /// Resolves the global static memory slot for an exported static variable symbol.

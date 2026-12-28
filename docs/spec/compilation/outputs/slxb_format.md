@@ -32,7 +32,7 @@ Following `flags`, the header encodes two optional entry-point descriptors and t
 | `0..4` | `[u8; 4]` | `magic` | ASCII magic bytes `b"SLXB"` (`MAGIC`); mismatch emits `E0305`. |
 | `4..6` | `u16` LE | `version_major` | Major container version (`VERSION_MAJOR = 1`); `!= 1` emits `E0306`. |
 | `6..8` | `u16` LE | `version_minor` | Minor container version (`VERSION_MINOR = 4`; `0`–`3` accepted for v1.0–v1.3 compat); `> 4` emits `E0306`. |
-| `8..12` | `u32` LE | `flags` | Bitmask: `1 << 0` (`FLAG_KIND_LIBRARY`), `1 << 1` (`FLAG_HAS_EXPORT_AST`), `1 << 2` (`FLAG_HAS_ATTRIBUTES`). |
+| `8..12` | `u32` LE | `flags` | Bitmask: `1 << 0` (`FLAG_KIND_LIBRARY`), `1 << 1` (`FLAG_HAS_EXPORT_AST`), `1 << 2` (`FLAG_HAS_ATTRIBUTES`), `1 << 3` (`FLAG_THREAD_MODE_FIBER`). |
 | `12..18` (`v1.2+`) | `3 x u16` LE | `compiler_version` | Producing compiler `(major, minor, patch)`; `> current` fails `check_compiler_compatibility()` (`E0335`). |
 | `12..` (1 or 5B) | `u8` + optional `u32` LE | `entry_point_id` | Presence tag (`0` = `None`, `1` = `Some`) followed by function table index when `1`. |
 | Variable (1B or 5+len) | `u8` + optional `string` | `entry_point_symbol` | Presence tag (`0`/`1`) followed by `u32` LE byte length + UTF-8 symbol bytes when `1`. |

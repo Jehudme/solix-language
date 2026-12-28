@@ -5,6 +5,7 @@
 pub mod debug;
 pub mod engine;
 pub mod fast;
+pub mod fiber;
 #[cfg(all(
     feature = "jit",
     any(target_arch = "x86_64", target_arch = "aarch64"),
