@@ -1200,10 +1200,10 @@ impl VirtualHeap {
         }
         let header_start = addr - HEADER_SIZE;
         let tag_word = self.buffer.atomic_u32_ref(header_start + 4)?;
-        let color_bits = (new_color as u32) << 2;
+        let color_bits = (new_color.to_u8() as u32) << 26;
         let mut current = tag_word.load(Ordering::Acquire);
         loop {
-            let next = (current & !(0b11 << 2)) | color_bits;
+            let next = (current & !(0x03 << 26)) | color_bits;
             match tag_word.compare_exchange_weak(
                 current,
                 next,
@@ -1841,5 +1841,30 @@ mod tests {
         }
         assert_eq!(main_heap.weak_or_unsplit_count.load(Ordering::Acquire), 0);
         main_heap.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_update_header_color_preserves_ref_count_and_sets_gc_color() {
+        use crate::memory::layout::GcColor;
+        let mut heap = VirtualHeap::new(0, 64 * 1024);
+        let addr = heap.allocate(32, BlockTag::ObjectPod).expect("alloc");
+        let mut hdr = heap.read_header(addr).expect("read header");
+        hdr.ref_count = 0x0555;
+        heap.write_header(addr, hdr).expect("write header");
+        for color in [
+            GcColor::Black,
+            GcColor::Gray,
+            GcColor::White,
+            GcColor::Purple,
+        ] {
+            heap.update_header_color(addr, color).expect("update color");
+            let updated = heap.read_header(addr).expect("read updated");
+            assert_eq!(updated.ref_count, 0x0555);
+            assert_eq!(updated.color, color);
+        }
+        let mut hdr = heap.read_header(addr).expect("read header");
+        hdr.ref_count = 1;
+        heap.write_header(addr, hdr).expect("reset header");
+        heap.deallocate(addr).expect("dealloc");
     }
 }

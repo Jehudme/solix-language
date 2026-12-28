@@ -2201,7 +2201,11 @@ pub unsafe extern "C" fn solix_vm_fiber_yield(_vm_context: *mut c_void) {
 pub unsafe extern "C" fn solix_vm_fiber_sleep_ms(_vm_context: *mut c_void, millis: u64) {
     let duration = std::time::Duration::from_millis(millis);
     if crate::vm::fiber::is_in_fiber() {
-        if let Some(deadline) = std::time::Instant::now().checked_add(duration) {
+        let now = std::time::Instant::now();
+        let deadline = now
+            .checked_add(duration)
+            .or_else(|| now.checked_add(std::time::Duration::from_secs(365 * 86_400)));
+        if let Some(deadline) = deadline {
             let _ = crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::Sleep {
                 deadline,
             });

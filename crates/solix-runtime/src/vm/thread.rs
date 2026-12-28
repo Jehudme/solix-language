@@ -123,6 +123,8 @@ pub struct ThreadExtraState {
     pub entry_result: Mutex<Option<Result<Value, RuntimeError>>>,
     /// Suspended fibers waiting for this thread/fiber to terminate.
     pub fiber_waiters: Mutex<Vec<FiberWaiter>>,
+    /// OS thread running the fiber scheduler that owns this fiber handle (if any).
+    pub fiber_scheduler_unparker: Mutex<Option<std::thread::Thread>>,
 }
 
 /// Internal park/wakeup coordination state protected by `park_mutex`.
@@ -239,6 +241,29 @@ impl VmThreadHandle {
     pub(crate) fn extra_state(&self) -> &ThreadExtraState {
         self.extra
             .get_or_init(|| Box::new(ThreadExtraState::default()))
+    }
+
+    pub(crate) fn set_fiber_scheduler_unparker(&self, unparker: std::thread::Thread) {
+        *self
+            .extra_state()
+            .fiber_scheduler_unparker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(unparker);
+    }
+
+    pub(crate) fn wake_fiber_scheduler(&self) {
+        let Some(extra) = self.extra.get() else {
+            return;
+        };
+        if let Some(unparker) = extra
+            .fiber_scheduler_unparker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .cloned()
+        {
+            unparker.unpark();
+        }
     }
 
     pub(crate) fn wake_all_fiber_waiters(&self) {
@@ -420,6 +445,7 @@ impl VmThreadHandle {
         {
             queue.condvar.notify_all();
         }
+        self.wake_fiber_scheduler();
     }
 
     /// Parks the calling thread on this handle's condvar for up to `timeout`, waking immediately
@@ -554,6 +580,16 @@ impl VmSyncWaitQueue {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.broadcast_epoch
+    }
+
+    /// Non-consuming check for a pending single-wake credit or broadcast epoch advance.
+    #[must_use]
+    pub fn has_pending_signal(&self, seen_epoch: u64) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.broadcast_epoch != seen_epoch || state.single_wakeups > 0
     }
 
     /// Attempts to consume a pending single-wake credit or detect a broadcast epoch advance.
@@ -2183,5 +2219,21 @@ mod tests {
         manager.mark_thread_finished(&handle);
         assert_eq!(manager.active_count.load(Ordering::Acquire), 1);
         assert_eq!(manager.non_daemon_count.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn test_has_pending_signal_does_not_consume_single_wakeup() {
+        let manager = ThreadManager::new(0, 5000, 10_000, 8, Arc::new(AtomicBool::new(false)));
+        let queue_id = manager.create_wait_queue();
+        let queue = manager.get_wait_queue(queue_id).expect("queue");
+        let _registration = manager.register_waiter(Arc::clone(&queue));
+        let epoch = manager.current_broadcast_epoch(&queue);
+        assert!(!queue.has_pending_signal(epoch));
+        manager.notify_one_wait_queue(queue_id);
+        assert!(queue.has_pending_signal(epoch));
+        assert!(queue.has_pending_signal(epoch));
+        assert!(queue.try_consume_signal(epoch));
+        assert!(!queue.has_pending_signal(epoch));
+        assert!(!queue.try_consume_signal(epoch));
     }
 }

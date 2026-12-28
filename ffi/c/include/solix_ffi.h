@@ -429,6 +429,13 @@ static inline char* solix_vm_read_string_alloc(
     size_t written_len = 0;
     if (total_len > 0) {
         uint32_t actual = ctx->read_bytes(ctx->vm_ptr, heap_address, (uint8_t*)result, total_len);
+        if (actual == UINT32_MAX) {
+            free(result);
+            if (out_length != NULL) {
+                *out_length = 0;
+            }
+            return NULL;
+        }
         written_len = actual < total_len ? (size_t)actual : (size_t)total_len;
     }
     result[written_len] = '\0';

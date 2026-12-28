@@ -907,11 +907,14 @@ fn acquire_write_lock_impl(
     impl Drop for WriterWaiterGuard {
         fn drop(&mut self) {
             if self.queue.waiting_writers.fetch_sub(1, Ordering::AcqRel) == 1
+                && self.queue.waiting_writers.load(Ordering::Acquire) == 0
                 && let Ok(state_atomic) = self.heap_buffer.atomic_u32_ref(self.state_offset)
             {
                 let mut current = state_atomic.load(Ordering::Acquire);
                 loop {
-                    if (current & (WRITER_BIT | WAITER_BIT)) != WAITER_BIT {
+                    if (current & (WRITER_BIT | WAITER_BIT)) != WAITER_BIT
+                        || self.queue.waiting_writers.load(Ordering::Acquire) > 0
+                    {
                         break;
                     }
                     if state_atomic
@@ -994,6 +997,7 @@ fn acquire_write_lock_impl(
             });
         }
         let epoch = manager.current_broadcast_epoch(&queue);
+        state_atomic.fetch_or(WAITER_BIT, Ordering::AcqRel);
         let refreshed = state_atomic.load(Ordering::Acquire);
         if (refreshed & (WRITER_BIT | READER_MASK | POISON_BIT)) == 0 {
             continue;
@@ -1130,15 +1134,13 @@ fn release_write_lock_impl(
             .compare_exchange_weak(current, next, Ordering::Release, Ordering::Relaxed)
             .is_ok()
         {
-            if (current & WAITER_BIT) != 0 {
-                let queue_id = vm
-                    .heap
-                    .buffer
-                    .atomic_u64_ref(mutex_addr as usize + MUTEX_QUEUE_OFFSET)?
-                    .load(Ordering::Acquire);
-                if queue_id != 0 {
-                    vm.thread_manager.notify_all_wait_queue(queue_id);
-                }
+            let queue_id = vm
+                .heap
+                .buffer
+                .atomic_u64_ref(mutex_addr as usize + MUTEX_QUEUE_OFFSET)?
+                .load(Ordering::Acquire);
+            if queue_id != 0 {
+                vm.thread_manager.notify_all_wait_queue(queue_id);
             }
             return Ok(());
         }

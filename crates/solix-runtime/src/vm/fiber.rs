@@ -102,7 +102,8 @@ mod imp {
     struct BlockingPoolState {
         pending_jobs: VecDeque<BlockingJob>,
         idle_workers: usize,
-        total_workers: usize,
+        live_workers: usize,
+        spawning_workers: usize,
         next_job_id: u64,
     }
 
@@ -117,7 +118,8 @@ mod imp {
                 state: Mutex::new(BlockingPoolState {
                     pending_jobs: VecDeque::new(),
                     idle_workers: 0,
-                    total_workers: 0,
+                    live_workers: 0,
+                    spawning_workers: 0,
                     next_job_id: 1,
                 }),
                 available: Condvar::new(),
@@ -136,39 +138,51 @@ mod imp {
                 assigned_job_id = guard.next_job_id;
                 guard.next_job_id = guard.next_job_id.wrapping_add(1).max(1);
                 job.job_id = assigned_job_id;
-                if guard.idle_workers == 0 && guard.total_workers < MAX_BLOCKING_WORKERS {
-                    guard.total_workers += 1;
-                    worker_index = guard.total_workers;
+                let total_workers = guard.live_workers + guard.spawning_workers;
+                if guard.idle_workers == 0 && total_workers < MAX_BLOCKING_WORKERS {
+                    guard.spawning_workers += 1;
+                    worker_index = total_workers + 1;
                     should_spawn = true;
                 } else {
                     worker_index = 0;
                 }
-                guard.pending_jobs.push_back(job);
+                if !should_spawn {
+                    guard.pending_jobs.push_back(job);
+                    self.available.notify_one();
+                    return Ok(());
+                }
             }
-            if should_spawn {
-                let pool_ref = Arc::clone(self);
-                let spawn_result = std::thread::Builder::new()
-                    .name(format!("solix-blocking-{worker_index}"))
-                    .spawn(move || pool_ref.worker_loop());
-                if spawn_result.is_err() {
+            let pool_ref = Arc::clone(self);
+            let spawn_result = std::thread::Builder::new()
+                .name(format!("solix-blocking-{worker_index}"))
+                .spawn(move || pool_ref.worker_loop());
+            match spawn_result {
+                Ok(_) => {
                     let mut guard = self
                         .state
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    guard.total_workers = guard.total_workers.saturating_sub(1);
-                    if guard.total_workers == 0
-                        && let Some(pos) = guard
-                            .pending_jobs
-                            .iter()
-                            .position(|entry| entry.job_id == assigned_job_id)
-                        && let Some(failed_job) = guard.pending_jobs.remove(pos)
-                    {
-                        return Err(failed_job);
+                    guard.spawning_workers = guard.spawning_workers.saturating_sub(1);
+                    guard.live_workers += 1;
+                    guard.pending_jobs.push_back(job);
+                    self.available.notify_one();
+                    Ok(())
+                }
+                Err(_) => {
+                    let mut guard = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.spawning_workers = guard.spawning_workers.saturating_sub(1);
+                    if guard.live_workers > 0 {
+                        guard.pending_jobs.push_back(job);
+                        self.available.notify_one();
+                        Ok(())
+                    } else {
+                        Err(job)
                     }
                 }
             }
-            self.available.notify_one();
-            Ok(())
         }
 
         fn worker_loop(&self) {
@@ -181,7 +195,7 @@ mod imp {
                     let mut timed_out = false;
                     while guard.pending_jobs.is_empty() {
                         if timed_out {
-                            guard.total_workers = guard.total_workers.saturating_sub(1);
+                            guard.live_workers = guard.live_workers.saturating_sub(1);
                             return;
                         }
                         guard.idle_workers += 1;
@@ -447,6 +461,7 @@ mod imp {
                 FiberYieldReason::Finished(outcome)
             });
 
+            handle.set_fiber_scheduler_unparker(self.scheduler_thread.clone());
             let task = FiberTask {
                 fiber_id,
                 handle,
@@ -459,6 +474,35 @@ mod imp {
             self.tasks.insert(fiber_id, task);
             self.ready_queue.push_back(fiber_id);
             Ok(fiber_id)
+        }
+
+        fn cleanup_detached_handle(
+            vm_ref: &mut VirtualMachine,
+            handle: &crate::vm::thread::VmThreadHandle,
+        ) {
+            // Dekker ordering: caller must invoke `mark_thread_finished(handle)` before this.
+            if handle.handle_dropped.load(Ordering::SeqCst) {
+                if let Some(record) = handle
+                    .uncaught_exception
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                    && let Value::Ref(addr) = record.exception_value
+                    && addr > 0
+                {
+                    let _ = vm_ref.release_reference(addr);
+                }
+                if let Some(Value::Ref(addr)) = handle
+                    .uncaught_handler
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                    && addr > 0
+                {
+                    let _ = vm_ref.release_reference(addr);
+                }
+                vm_ref.thread_manager.remove_thread(handle.thread_id);
+            }
         }
 
         fn drain_expired_and_woken(&mut self) {
@@ -497,7 +541,13 @@ mod imp {
                     let expired = entry.deadline.is_some_and(|dl| current_time >= dl);
                     let flag_set = entry.wake_flag.load(Ordering::Acquire);
                     let finished = entry.target.get_state() == ThreadState::Terminated;
-                    if expired || flag_set || finished {
+                    let stopped = self.tasks.get(fiber_id).is_some_and(|t| {
+                        (t.handle.safepoint_flags.load(Ordering::Acquire)
+                            & (crate::vm::thread::BIT_STOP_INTERRUPT
+                                | crate::vm::thread::BIT_STOP_ABORT))
+                            != 0
+                    });
+                    if expired || flag_set || finished || stopped {
                         self.scratch_woken.push(*fiber_id);
                     }
                 }
@@ -518,7 +568,13 @@ mod imp {
                 for (fiber_id, entry) in &self.waiting_queues {
                     let expired = entry.deadline.is_some_and(|dl| current_time >= dl);
                     let flag_set = entry.wake_flag.load(Ordering::Acquire);
-                    if expired || flag_set {
+                    let stopped = self.tasks.get(fiber_id).is_some_and(|t| {
+                        (t.handle.safepoint_flags.load(Ordering::Acquire)
+                            & (crate::vm::thread::BIT_STOP_INTERRUPT
+                                | crate::vm::thread::BIT_STOP_ABORT))
+                            != 0
+                    });
+                    if expired || flag_set || stopped {
                         self.scratch_woken.push(*fiber_id);
                     }
                 }
@@ -616,7 +672,24 @@ mod imp {
                     // Safety: scheduler exclusively owns the VM between coroutine suspensions.
                     let vm_ref = unsafe { &mut *vm_ptr };
                     task.exec.swap_with_vm(vm_ref);
-                    task.handle.stw_parked.store(false, Ordering::Release);
+                    if vm_ref.heap.is_multithreaded() {
+                        // Dekker SeqCst handshake against begin_stw_pause in mixed (Fiber, Os) mode.
+                        loop {
+                            task.handle.stw_parked.store(false, Ordering::SeqCst);
+                            if (task.handle.safepoint_flags.load(Ordering::SeqCst)
+                                & crate::vm::thread::BIT_STW_PAUSE)
+                                == 0
+                            {
+                                break;
+                            }
+                            task.handle.stw_parked.store(true, Ordering::SeqCst);
+                            vm_ref
+                                .thread_manager
+                                .wait_if_stw_paused_for(Some(&task.handle));
+                        }
+                    } else {
+                        task.handle.stw_parked.store(false, Ordering::Release);
+                    }
 
                     let resume_arg = if task.started {
                         FiberResume::Continue
@@ -692,7 +765,9 @@ mod imp {
                                         already_counted,
                                         deadline,
                                     } => {
-                                        if queue.try_consume_signal(epoch) {
+                                        // Non-consuming check here so `wait_on_queue_fiber_or_os`
+                                        // remains the sole consumer of `single_wakeups`.
+                                        if queue.has_pending_signal(epoch) {
                                             self.tasks.insert(id, task);
                                             self.ready_queue.push_back(id);
                                         } else {
@@ -708,7 +783,7 @@ mod imp {
                                                 queue.register_fiber_waiter(waiter);
                                             }
                                             // Re-check after registration to close the missed-wakeup window.
-                                            if queue.try_consume_signal(epoch) {
+                                            if queue.has_pending_signal(epoch) {
                                                 if already_counted {
                                                     queue.unregister_fiber_waiter_only(id);
                                                 } else {
@@ -749,6 +824,7 @@ mod imp {
                             let stack = coroutine.into_stack();
                             self.recycle_stack(stack);
                             vm_ref.thread_manager.mark_thread_finished(&handle);
+                            Self::cleanup_detached_handle(vm_ref, &handle);
                             if is_root {
                                 root_outcome = Some(result);
                             }
@@ -758,6 +834,7 @@ mod imp {
                             let stack = coroutine.into_stack();
                             self.recycle_stack(stack);
                             vm_ref.thread_manager.mark_thread_finished(&handle);
+                            Self::cleanup_detached_handle(vm_ref, &handle);
                         }
                     }
 
@@ -792,6 +869,7 @@ mod imp {
                                     }
                                 }
                                 vm_ref.thread_manager.mark_thread_finished(&child_handle);
+                                Self::cleanup_detached_handle(vm_ref, &child_handle);
                             }
                         }
                     }
