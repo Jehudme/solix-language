@@ -171,6 +171,10 @@ pub enum RuntimeError {
     /// Invalid lock state operation (e.g. unlocking unowned lock or upgrading read lock).
     #[error("Invalid lock state operation: {reason}")]
     LockStateError { reason: String },
+
+    /// Execution exceeded the configured instruction / opcode budget.
+    #[error("instruction budget exceeded: executed {executed} instructions (limit {budget})")]
+    InstructionBudgetExceeded { budget: u64, executed: u64 },
 }
 
 /// Canonical numerical error codes emitted on abnormal VM termination.
@@ -241,6 +245,8 @@ pub enum RuntimeErrorCode {
     LockPoisoned = 33,
     /// Invalid lock state operation.
     LockStateError = 34,
+    /// Execution exceeded the configured instruction / opcode budget.
+    InstructionBudgetExceeded = 35,
 }
 
 impl RuntimeErrorCode {
@@ -286,6 +292,7 @@ impl RuntimeErrorCode {
             Self::ThreadDeadlock => "R0032",
             Self::LockPoisoned => "R0033",
             Self::LockStateError => "R0034",
+            Self::InstructionBudgetExceeded => "R0035",
         }
     }
 }
@@ -343,6 +350,7 @@ impl RuntimeError {
             Self::ThreadDeadlock { .. } => RuntimeErrorCode::ThreadDeadlock,
             Self::LockPoisoned { .. } => RuntimeErrorCode::LockPoisoned,
             Self::LockStateError { .. } => RuntimeErrorCode::LockStateError,
+            Self::InstructionBudgetExceeded { .. } => RuntimeErrorCode::InstructionBudgetExceeded,
         }
     }
 }

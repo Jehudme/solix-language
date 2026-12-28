@@ -159,6 +159,7 @@ pub fn execute_compile(args: CompileArgs) -> Result<()> {
         jit: args.jit,
         thread_mode: args.thread_mode,
         heap_size: args.heap_size,
+        rate_limit: args.rate_limit,
         kind: args.kind,
         embed_ast: args.embed_ast,
         no_embed_ast: args.no_embed_ast,
@@ -321,7 +322,8 @@ pub(crate) fn execute_compile_source_with_resolved(
             .with_bytecode_optimization(resolved_prof.bytecode_optimization)
             .with_jit_mode(resolved_prof.jit_mode)
             .with_thread_mode(resolved_prof.thread_mode)
-            .with_heap_size(resolved_prof.heap_size);
+            .with_heap_size(resolved_prof.heap_size)
+            .with_rate_limit(resolved_prof.rate_limit);
     }
 
     let (resolved_log_level, resolved_log_output, resolved_log_format) =
@@ -461,6 +463,12 @@ pub(crate) fn execute_compile_source_with_resolved(
             anyhow::bail!("Invalid heap size '{heap_size_str}': must be greater than 0 bytes");
         }
         options = options.with_heap_size(Some(parsed_heap_size));
+    }
+    if let Some(rate_limit) = args.rate_limit {
+        if rate_limit == 0 {
+            anyhow::bail!("Invalid rate limit '0': must be greater than 0 ops/sec");
+        }
+        options = options.with_rate_limit(Some(rate_limit));
     }
 
     let emit_disassembly =
@@ -1116,6 +1124,7 @@ fn execute_compile_package_to_output_with_overrides(
             no_docs: false,
             thread_mode: None,
             heap_size: None,
+            rate_limit: None,
             disasm: disasm_override,
             log_level: None,
             log_file: None,
@@ -1177,6 +1186,7 @@ mod tests {
             no_docs: false,
             thread_mode: None,
             heap_size: None,
+            rate_limit: None,
             disasm: false,
             log_level: None,
             log_file: None,

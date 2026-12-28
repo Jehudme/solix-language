@@ -402,7 +402,8 @@ fn ensure_compiled_inner(
         }
     }
 
-    let has_self_direct_call = should_emit_no_poll_self_body(&compiled_fn, func_id);
+    let has_self_direct_call =
+        !engine.metering_enabled && should_emit_no_poll_self_body(&compiled_fn, func_id);
     let inner_self_clif_id = if has_self_direct_call {
         engine
             .module
@@ -4301,6 +4302,16 @@ fn translate_function(
     let rt_safepoint_poll_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_safepoint_poll, builder.func);
+    let rt_budget_refill_ref = if engine.metering_enabled {
+        Some(
+            engine
+                .module
+                .declare_func_in_func(engine.rt_symbols.rt_budget_refill_or_trap, builder.func),
+        )
+    } else {
+        None
+    };
+    let gas_remaining_off = std::mem::offset_of!(crate::vm::jit::JitContext, gas_remaining) as i32;
     let safepoint_ptr_off = std::mem::offset_of!(crate::vm::jit::JitContext, safepoint_ptr) as i32;
     let safepoint_ptr_val = builder.ins().load(
         ptr_ty,
@@ -4350,6 +4361,36 @@ fn translate_function(
     if no_poll_self_clif_id.is_some() {
         builder.ins().jump(body_entry_block, &[]);
     } else {
+        if let Some(refill_ref) = rt_budget_refill_ref {
+            let entry_op_cost = compiled_fn.instructions.len().clamp(1, 64) as i64;
+            let gas_cur =
+                builder
+                    .ins()
+                    .load(types::I64, MemFlagsData::new(), ctx_ptr, gas_remaining_off);
+            let gas_next = builder.ins().iadd_imm_s(gas_cur, -entry_op_cost);
+            builder
+                .ins()
+                .store(MemFlagsData::new(), gas_next, ctx_ptr, gas_remaining_off);
+            let out_of_gas = builder
+                .ins()
+                .icmp_imm_s(IntCC::SignedLessThanOrEqual, gas_next, 0);
+            let refill_blk = builder.create_block();
+            let cont_blk = builder.create_block();
+            builder
+                .ins()
+                .brif(out_of_gas, refill_blk, &[], cont_blk, &[]);
+            builder.switch_to_block(refill_blk);
+            let refill_call = builder.ins().call(refill_ref, &[ctx_ptr]);
+            let refill_ret = builder.inst_results(refill_call)[0];
+            let refill_trapped = builder.ins().icmp_imm_s(IntCC::NotEqual, refill_ret, 0);
+            let gas_abort_blk = builder.create_block();
+            builder
+                .ins()
+                .brif(refill_trapped, gas_abort_blk, &[], cont_blk, &[]);
+            builder.switch_to_block(gas_abort_blk);
+            builder.ins().jump(unwind_blk, &[]);
+            builder.switch_to_block(cont_blk);
+        }
         let entry_flags_word =
             builder
                 .ins()
@@ -4512,6 +4553,39 @@ fn translate_function(
     macro_rules! emit_backedge_jump {
         ($cur_pc:expr, $target_pc:expr, $target_blk:expr) => {
             if $target_pc <= $cur_pc {
+                if let Some(refill_ref) = rt_budget_refill_ref {
+                    let backedge_cost = ($cur_pc.saturating_sub($target_pc) + 1).max(1) as i64;
+                    let gas_cur = builder.ins().load(
+                        types::I64,
+                        MemFlagsData::new(),
+                        ctx_ptr,
+                        gas_remaining_off,
+                    );
+                    let gas_next = builder.ins().iadd_imm_s(gas_cur, -backedge_cost);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), gas_next, ctx_ptr, gas_remaining_off);
+                    let out_of_gas =
+                        builder
+                            .ins()
+                            .icmp_imm_s(IntCC::SignedLessThanOrEqual, gas_next, 0);
+                    let refill_blk = builder.create_block();
+                    let after_gas_blk = builder.create_block();
+                    builder
+                        .ins()
+                        .brif(out_of_gas, refill_blk, &[], after_gas_blk, &[]);
+                    builder.switch_to_block(refill_blk);
+                    let refill_call = builder.ins().call(refill_ref, &[ctx_ptr]);
+                    let refill_ret = builder.inst_results(refill_call)[0];
+                    let refill_trapped = builder.ins().icmp_imm_s(IntCC::NotEqual, refill_ret, 0);
+                    let gas_abort_blk = builder.create_block();
+                    builder
+                        .ins()
+                        .brif(refill_trapped, gas_abort_blk, &[], after_gas_blk, &[]);
+                    builder.switch_to_block(gas_abort_blk);
+                    builder.ins().jump(unwind_blk, &[]);
+                    builder.switch_to_block(after_gas_blk);
+                }
                 let flags_word =
                     builder
                         .ins()

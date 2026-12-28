@@ -56,6 +56,7 @@ Positional arguments:
 | `--jit` | `<off\|tiered\|eager>` | Profile default | `all` | Stamp Cranelift JIT compilation mode into compiled functions. |
 | `--thread-mode` | `<os\|fiber>` | Profile default (`os`) | `all` | Stamp preferred guest `new Thread()` execution mode into compiled `.slxb` header flags. |
 | `--heap-size` | `<SIZE>` | Profile default (`None`) | `all` | Stamp recommended dynamic heap size hint (e.g. `64MB`, `256MB`, `1GB`) into compiled SLXB 1.6+ headers. |
+| `--rate-limit` | `<OPS_PER_SEC>` | Profile default (`None`) | `all` | Stamp recommended bytecode rate limit (ops per second; must be `> 0`) into compiled SLXB 1.7+ headers. |
 | `--kind` | `<executable\|library>` | Profile / inferred | `all` | Explicit compilation target kind (applies default `embed_ast` and `strip_dead_code`). |
 | `--embed-ast` / `--no-embed-ast` | mutually exclusive flags | Target-kind default | `all` | Force embedding or omitting `SLXAST01` export AST metadata for downstream imports. |
 | `--strip-dead-code` / `--no-strip-dead-code` | mutually exclusive flags | Target-kind default | `all` | Force enabling or disabling pre-emission AST dead-code pruning (requires a valid entrypoint). |

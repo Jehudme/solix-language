@@ -109,6 +109,7 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
                 jit: args.jit.clone(),
                 thread_mode: args.thread_mode.clone(),
                 heap_size: args.heap_size.clone(),
+                rate_limit: args.rate_limit,
                 kind: None,
                 embed_ast: false,
                 no_embed_ast: false,
@@ -157,6 +158,8 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
         test: args.test,
         inline_threshold: 8,
         heap_size: args.heap_size,
+        instruction_budget: args.instruction_budget,
+        rate_limit: args.rate_limit,
         max_stack: args.max_stack,
         cycle_collector: args.cycle_collector,
         cycle_threshold: args.cycle_threshold,
@@ -201,6 +204,8 @@ pub fn execute_run_source(args: RunSourceArgs) -> Result<i32> {
         test: args.test,
         inline_threshold: args.inline_threshold,
         heap_size: args.heap_size,
+        instruction_budget: args.instruction_budget,
+        rate_limit: args.rate_limit,
         max_stack: args.max_stack,
         cycle_collector: args.cycle_collector,
         cycle_threshold: args.cycle_threshold,
@@ -258,6 +263,8 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             test: args.test,
             args: args.args,
             heap_size: args.heap_size,
+            instruction_budget: args.instruction_budget,
+            rate_limit: args.rate_limit,
             max_stack: args.max_stack,
             cycle_collector: args.cycle_collector,
             cycle_threshold: args.cycle_threshold,
@@ -294,6 +301,8 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 test: args.test,
                 args: args.args,
                 heap_size: args.heap_size,
+                instruction_budget: args.instruction_budget,
+                rate_limit: args.rate_limit,
                 max_stack: args.max_stack,
                 cycle_collector: args.cycle_collector,
                 cycle_threshold: args.cycle_threshold,
@@ -367,6 +376,18 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
 
     if let Some(explicit_heap) = heap_size_override {
         runtime_options = runtime_options.with_heap_size(explicit_heap);
+    }
+    if let Some(budget) = args.instruction_budget {
+        if budget == 0 {
+            anyhow::bail!("Invalid instruction budget '0': must be greater than 0");
+        }
+        runtime_options = runtime_options.with_instruction_budget(budget);
+    }
+    if let Some(rate_limit) = args.rate_limit {
+        if rate_limit == 0 {
+            anyhow::bail!("Invalid rate limit '0': must be greater than 0 ops/sec");
+        }
+        runtime_options = runtime_options.with_rate_limit(rate_limit);
     }
     if let Some(ref guest_mode_str) = args.thread_mode {
         let parsed_guest =
@@ -739,7 +760,8 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                     .with_bytecode_optimization(resolved_profile.bytecode_optimization)
                     .with_jit_mode(resolved_profile.jit_mode)
                     .with_thread_mode(resolved_profile.thread_mode)
-                    .with_heap_size(resolved_profile.heap_size);
+                    .with_heap_size(resolved_profile.heap_size)
+                    .with_rate_limit(resolved_profile.rate_limit);
             }
             let (resolved_log_level, resolved_log_output, resolved_log_format) =
                 crate::logging::resolve_log_config(

@@ -398,6 +398,15 @@ pub struct ProfileConfig {
     /// the largest value is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heap_size: Option<String>,
+    /// Recommended bytecode speed / rate limit (ops per second) stamped into `.slxb`.
+    /// Overridable at runtime via `solix run --rate-limit`. When multiple packages specify a limit,
+    /// the smallest (most restrictive) value is used.
+    #[serde(
+        default,
+        alias = "max_ops_per_second",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub rate_limit: Option<u64>,
     /// Verify cryptographic checksums of dynamic dependencies (also embeds hashes when enabled).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_checksum: Option<bool>,
@@ -484,6 +493,8 @@ pub struct ResolvedProfile {
     pub thread_mode: crate::bytecode::ThreadMode,
     /// Recommended dynamic heap size hint in bytes stamped into `.slxb` (`None` uses runtime default).
     pub heap_size: Option<u64>,
+    /// Recommended bytecode rate limit (ops per second) stamped into `.slxb` (`None` means unlimited).
+    pub rate_limit: Option<u64>,
     /// Whether bytecode peephole optimization passes are enabled (`opt_level >= 1`).
     pub bytecode_optimization: bool,
     /// Verify cryptographic checksums (and embed dependency hashes when `!is_static`).
@@ -572,6 +583,7 @@ impl ResolvedProfile {
             jit_mode: crate::bytecode::JitMode::Tiered,
             thread_mode: crate::bytecode::ThreadMode::Os,
             heap_size: None,
+            rate_limit: None,
             bytecode_optimization: true,
             verify_checksum: false,
             log_level: crate::logging::LogLevel::Warn,
@@ -611,6 +623,7 @@ impl ResolvedProfile {
             jit_mode: crate::bytecode::JitMode::Off,
             thread_mode: crate::bytecode::ThreadMode::Os,
             heap_size: None,
+            rate_limit: None,
             bytecode_optimization: false,
             verify_checksum: false,
             log_level: crate::logging::LogLevel::Warn,
@@ -1446,6 +1459,15 @@ impl ProjectManifest {
                     });
                 }
                 resolved.heap_size = Some(parsed);
+            }
+            if let Some(rate_limit) = user_config.rate_limit {
+                if rate_limit == 0 {
+                    return Err(EmissionError::ContainerSerializationFailed {
+                        reason: "Invalid rate_limit '0': must be greater than 0 ops/sec"
+                            .to_string(),
+                    });
+                }
+                resolved.rate_limit = Some(rate_limit);
             }
             resolved.verify_checksum = user_config
                 .verify_checksum

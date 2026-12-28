@@ -251,6 +251,10 @@ pub struct BuildArgs {
     #[arg(long)]
     pub heap_size: Option<String>,
 
+    /// Stamp recommended bytecode speed / rate limit (ops per second) into compiled `.slxb`
+    #[arg(long, value_name = "OPS_PER_SEC")]
+    pub rate_limit: Option<u64>,
+
     /// Explicit compilation target kind ('executable' or 'library')
     #[arg(long, value_parser = ["executable", "library"])]
     pub kind: Option<String>,
@@ -444,6 +448,10 @@ pub struct CompileSourceArgs {
     #[arg(long)]
     pub heap_size: Option<String>,
 
+    /// Stamp recommended bytecode speed / rate limit (ops per second) into compiled `.slxb`
+    #[arg(long, value_name = "OPS_PER_SEC")]
+    pub rate_limit: Option<u64>,
+
     /// Explicit compilation target kind ('executable' or 'library')
     #[arg(long, value_parser = ["executable", "library"])]
     pub kind: Option<String>,
@@ -555,6 +563,10 @@ pub struct CompilePackageArgs {
     /// Stamp recommended dynamic heap size hint (e.g. "32MB", "64MB", "1GB") into compiled `.slxb`
     #[arg(long)]
     pub heap_size: Option<String>,
+
+    /// Stamp recommended bytecode speed / rate limit (ops per second) into compiled `.slxb`
+    #[arg(long, value_name = "OPS_PER_SEC")]
+    pub rate_limit: Option<u64>,
 
     /// Explicit compilation target kind ('executable' or 'library')
     #[arg(long, value_parser = ["executable", "library"])]
@@ -725,6 +737,10 @@ pub struct CompileArgs {
     #[arg(long)]
     pub heap_size: Option<String>,
 
+    /// Stamp recommended bytecode speed / rate limit (ops per second) into compiled `.slxb`
+    #[arg(long, value_name = "OPS_PER_SEC")]
+    pub rate_limit: Option<u64>,
+
     /// Explicit compilation target kind ('executable' or 'library')
     #[arg(long, value_parser = ["executable", "library"])]
     pub kind: Option<String>,
@@ -838,6 +854,14 @@ pub struct RunPackageArgs {
     /// Override dynamic heap size limit (e.g., "32MB", "64MB"); defaults to largest `.slxb` hint or 32MB
     #[arg(long)]
     pub heap_size: Option<String>,
+
+    /// Enforce a total bytecode instruction / opcode budget across execution
+    #[arg(long, value_name = "N")]
+    pub instruction_budget: Option<u64>,
+
+    /// Override bytecode speed / rate limit (ops per second); defaults to smallest `.slxb` hint
+    #[arg(long, value_name = "OPS_PER_SEC")]
+    pub rate_limit: Option<u64>,
 
     /// Maximum call stack depth limit [default: 1024]
     #[arg(long, default_value_t = 1024)]
@@ -977,6 +1001,14 @@ pub struct RunSourceArgs {
     #[arg(long)]
     pub heap_size: Option<String>,
 
+    /// Enforce a total bytecode instruction / opcode budget across execution
+    #[arg(long, value_name = "N")]
+    pub instruction_budget: Option<u64>,
+
+    /// Override bytecode speed / rate limit (ops per second); defaults to smallest `.slxb` hint
+    #[arg(long, value_name = "OPS_PER_SEC")]
+    pub rate_limit: Option<u64>,
+
     /// Maximum call stack depth limit [default: 1024]
     #[arg(long, default_value_t = 1024)]
     pub max_stack: usize,
@@ -1111,6 +1143,14 @@ pub struct RunArgs {
     /// Override dynamic heap size limit (e.g., "32MB", "64MB"); defaults to largest `.slxb` hint or 32MB
     #[arg(long)]
     pub heap_size: Option<String>,
+
+    /// Enforce a total bytecode instruction / opcode budget across execution
+    #[arg(long, value_name = "N")]
+    pub instruction_budget: Option<u64>,
+
+    /// Override bytecode speed / rate limit (ops per second); defaults to smallest `.slxb` hint
+    #[arg(long, value_name = "OPS_PER_SEC")]
+    pub rate_limit: Option<u64>,
 
     /// Maximum call stack depth limit [default: 1024]
     #[arg(long, default_value_t = 1024)]

@@ -45,6 +45,8 @@ When running containers, `solix run` normalizes `container_kind` to `"package"` 
 | `--inline-threshold` | `<usize>` | `8` | `run`, `source` | Statement-count limit for `AstInlinerPhase` during on-the-fly `.slx` compilation. |
 | `--pkg-dir` | `<DIR>` | `~/.solix/packages` | `all` | Override the local package store root directory for dependency and package resolution. |
 | `--heap-size` | `<SIZE>` | Largest `.slxb` hint or `32MB` | `all` | Override virtual heap capacity limit; accepts integer bytes or case-insensitive `B`, `KB`, `MB`, `GB` suffixes. |
+| `--instruction-budget` | `<N>` | `None` (unlimited) | `all` | Enforce a total bytecode instruction / opcode budget shared across threads and fibers (must be `> 0`; uncatchable trap `R0035` on exhaustion). |
+| `--rate-limit` | `<OPS_PER_SEC>` | Smallest `.slxb` hint (`None`) | `all` | Override bytecode execution speed limit in ops per second (must be `> 0`; yields cooperatively inside fibers). |
 | `--max-stack` | `<FRAMES>` | `1024` | `all` | Maximum call frame recursion depth before trapping with stack overflow. |
 | `--cycle-collector` | `<on\|off\|true\|false\|1\|0>` | `on` | `all` | Enable or disable the Bacon & Rajan (2001) ARC cycle collector. |
 | `--cycle-threshold` | `<COUNT>` | `1024` | `all` | Candidate buffer size threshold triggering cycle collection (`0` is rejected with `[E0341]`). |

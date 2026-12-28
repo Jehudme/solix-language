@@ -53,8 +53,9 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 | [`R0032`](#r0032--threaddeadlock) | `ThreadDeadlock` | `32` | Yes (`ThreadStateException`) | Wait-For Cycle Detected in `Thread::join` or `Mutex::write_lock` |
 | [`R0033`](#r0033--lockpoisoned) | `LockPoisoned` | `33` | Yes (`LockPoisonedException`) | `Mutex<T>` Poisoned by Aborted Writer (`ThreadAbortError`) |
 | [`R0034`](#r0034--lockstateerror) | `LockStateError` | `34` | Yes (`LockStateException`) | Invalid Lock State Operation (Unowned Unlock, Recursive Write, or Read-to-Write Upgrade) |
+| [`R0035`](#r0035--instructionbudgetexceeded) | `InstructionBudgetExceeded` | `35` | No (Uncatchable) | Bytecode Opcode Budget Exhausted (`--instruction-budget` / `with_instruction_budget`) |
 
-## Execution & Termination Codes (`R0000`–`R0034`)
+## Execution & Termination Codes (`R0000`–`R0035`)
 
 ### `R0000` - `Success`
 
@@ -183,6 +184,10 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 ### `R0034` - `LockStateError`
 
 `RuntimeError::LockStateError { reason }` (exit code `34`) triggers on invalid lock state transitions: unlocking a `ReadLock<T>` or `WriteLock<T>` that is already unlocked or owned by another thread, acquiring a `ReadLock<T>` while holding a `WriteLock<T>` on the same thread, or recursive `WriteLock<T>` acquisition on a non-reentrant `Mutex<T>`. Catchable as `solix.core.LockStateException`.
+
+### `R0035` - `InstructionBudgetExceeded`
+
+`RuntimeError::InstructionBudgetExceeded { budget, executed }` (exit code `35`) triggers when VM execution exhausts the configured shared instruction / opcode budget (`RuntimeOptions::with_instruction_budget` or CLI `--instruction-budget`). Like `R0029` (`ThreadAborted`), it is uncatchable by guest `try`/`catch` handlers and unwinds all active frames cleanly along the fatal abort path.
 
 ---
 
