@@ -242,7 +242,6 @@ impl DapServer {
                         )?;
                         return Ok(true);
                     }
-                    *session_temp_dir = extracted_temp_dir;
 
                     // Prepare entry point
                     let Some(entry_id) = created_vm.context.entry_point_function_id else {
@@ -334,6 +333,7 @@ impl DapServer {
                         }
                     }
 
+                    *session_temp_dir = extracted_temp_dir;
                     *virtual_machine = Some(created_vm);
                     *execution_launched = true;
                 }
@@ -1382,9 +1382,7 @@ impl DapServer {
                 // `async_pause_requested` when `Command::Pause` arrived; clear it when already
                 // stopped so the next Continue/Step does not immediately re-pause.
                 if *has_background_reader {
-                    if virtual_machine.is_none() {
-                        async_pause_requested.store(false, Ordering::SeqCst);
-                    }
+                    async_pause_requested.store(false, Ordering::SeqCst);
                 } else if virtual_machine.is_some() {
                     async_pause_requested.store(true, Ordering::SeqCst);
                 }

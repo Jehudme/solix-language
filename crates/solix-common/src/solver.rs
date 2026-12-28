@@ -1509,15 +1509,15 @@ impl ClientModuleSolver {
 
     fn find_container_in_dir(base_name: &str, winning_dir: &Path) -> Option<PathBuf> {
         let exact_slxp = winning_dir.join(format!("{base_name}.slxp"));
-        if exact_slxp.exists() {
+        if exact_slxp.is_file() {
             return Some(exact_slxp);
         }
         let exact_arc = winning_dir.join(format!("{base_name}.slxarc"));
-        if exact_arc.exists() {
+        if exact_arc.is_file() {
             return Some(exact_arc);
         }
         let exact_slxb = winning_dir.join(format!("{base_name}.slxb"));
-        if exact_slxb.exists() {
+        if exact_slxb.is_file() {
             return Some(exact_slxb);
         }
         if let Ok(entries) = fs::read_dir(winning_dir) {

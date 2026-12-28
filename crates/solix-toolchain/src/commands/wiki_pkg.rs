@@ -970,7 +970,7 @@ fn sanitize_segment(raw: &str) -> String {
             }
         })
         .collect();
-    if cleaned.is_empty() {
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
         "package".to_string()
     } else {
         cleaned
@@ -1031,6 +1031,7 @@ fn render_single_package_docs(
             &package.docs_dir,
             &mut md_files,
             &asset_copy_root,
+            0,
         )?;
     }
 
@@ -1177,7 +1178,14 @@ fn collect_doc_files(
     current_dir: &Path,
     out_markdown: &mut Vec<(PathBuf, PathBuf)>,
     asset_copy_root: &Path,
+    depth: usize,
 ) -> Result<()> {
+    if depth > MAX_WIKI_COPY_DEPTH {
+        bail!(
+            "Documentation directory exceeds maximum nesting depth ({MAX_WIKI_COPY_DEPTH}) at '{}'",
+            current_dir.display()
+        );
+    }
     for entry_result in fs::read_dir(current_dir)? {
         let entry = entry_result?;
         let path = entry.path();
@@ -1192,7 +1200,7 @@ fn collect_doc_files(
             continue;
         }
         if meta.is_dir() {
-            collect_doc_files(root_dir, &path, out_markdown, asset_copy_root)?;
+            collect_doc_files(root_dir, &path, out_markdown, asset_copy_root, depth + 1)?;
         } else if meta.is_file() {
             let Ok(rel) = path.strip_prefix(root_dir) else {
                 continue;

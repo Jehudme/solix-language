@@ -181,7 +181,17 @@ fn download_url_to_file(url: &str, dest_path: &Path) -> Result<()> {
         return Ok(());
     }
     let mut cmd = create_process_command(Path::new("curl"));
-    cmd.arg("-fsSL").arg("-o").arg(dest_path).arg(url);
+    cmd.arg("-fsSL")
+        .arg("--proto")
+        .arg("=https,http")
+        .arg("--proto-redir")
+        .arg("=https,http")
+        .arg("--max-filesize")
+        .arg("268435456")
+        .arg("-o")
+        .arg(dest_path)
+        .arg("--")
+        .arg(url);
     let output = cmd
         .output()
         .with_context(|| format!("Failed to invoke curl for '{url}'"))?;
@@ -301,7 +311,7 @@ fn find_extracted_project_root(extract_dir: &Path) -> Result<PathBuf> {
     for entry in fs::read_dir(extract_dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.is_dir() {
+        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_dir()) {
             subdirs.push(path);
         }
     }
@@ -330,6 +340,8 @@ pub fn install_from_github(
     force: bool,
     pkg_dir: Option<&Path>,
 ) -> Result<PackageRecord> {
+    validate_safe_store_segment(owner, "owner")?;
+    validate_safe_store_segment(repo, "repo")?;
     let version = resolve_github_version(owner, repo, version_req)?;
     let base_url = github_base_url();
     let pkg_hint = expected_package_name.unwrap_or(repo);
@@ -373,22 +385,30 @@ pub fn install_from_github(
     let src_cache_dir = resolve_src_cache_dir(pkg_dir);
     let tarball_path = src_cache_dir.join(format!("{owner}_{repo}-{version}.tar.gz"));
     if !tarball_path.exists() || force {
-        let temp_tarball = staging_temp.path().join(format!("{owner}_{repo}-{version}.tar.gz.part"));
-        download_url_to_file(&tarball_url, &temp_tarball).with_context(|| {
-            format!("Failed to download GitHub source tarball from '{tarball_url}'")
-        })?;
         if let Some(parent) = tarball_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        if fs::rename(&temp_tarball, &tarball_path).is_err() {
-            fs::copy(&temp_tarball, &tarball_path).with_context(|| {
+        let temp_tarball_guard = tempfile::Builder::new()
+            .prefix(&format!(".{owner}_{repo}-{version}."))
+            .suffix(".tar.gz.part")
+            .tempfile_in(&src_cache_dir)
+            .with_context(|| {
                 format!(
-                    "Failed to move downloaded tarball to '{}'",
-                    tarball_path.display()
+                    "Failed to create staging file inside '{}'",
+                    src_cache_dir.display()
                 )
             })?;
-            let _ = fs::remove_file(&temp_tarball);
-        }
+        let temp_tarball = temp_tarball_guard.path().to_path_buf();
+        download_url_to_file(&tarball_url, &temp_tarball).with_context(|| {
+            format!("Failed to download GitHub source tarball from '{tarball_url}'")
+        })?;
+        temp_tarball_guard.persist(&tarball_path).map_err(|err| {
+            anyhow::anyhow!(
+                "Failed to atomically move downloaded tarball to '{}': {}",
+                tarball_path.display(),
+                err.error
+            )
+        })?;
     }
 
     let extract_dir = staging_temp.path().join("src");

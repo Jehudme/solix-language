@@ -36,12 +36,23 @@ pub(crate) fn validate_safe_store_segment(value: &str, kind: &str) -> Result<()>
         || trimmed == ".."
         || trimmed.contains('/')
         || trimmed.contains('\\')
+        || trimmed.contains(':')
         || trimmed.contains("..")
         || trimmed.contains('\0')
         || Path::new(trimmed).is_absolute()
     {
         bail!(
             "Invalid {kind} identifier '{value}': path separators and traversal segments are forbidden."
+        );
+    }
+    if kind == "package"
+        && matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "packages" | "docs" | "wiki" | "native" | "registry"
+        )
+    {
+        bail!(
+            "Invalid package identifier '{value}': name conflicts with a reserved store directory."
         );
     }
     Ok(())

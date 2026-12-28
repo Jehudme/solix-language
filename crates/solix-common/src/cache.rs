@@ -269,8 +269,23 @@ impl FilesystemPackageCache {
         source_archive_path: &Path,
     ) -> PathBuf {
         let discriminator = archive_cache_discriminator(source_archive_path);
+        let safe_name: String = package_name
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.' {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let safe_name = if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
+            "package".to_string()
+        } else {
+            safe_name
+        };
         self.cache_root
-            .join(format!("{package_name}-{version}-{discriminator}"))
+            .join(format!("{safe_name}-{version}-{discriminator}"))
     }
 }
 

@@ -227,6 +227,12 @@ fn execute_declarative_build(
         return Ok(());
     }
 
+    crate::commands::pkg::validate_safe_store_segment(
+        &manifest_data.configuration.name,
+        "package",
+    )?;
+    crate::commands::pkg::validate_safe_store_segment(&resolved_profile.name, "profile")?;
+
     let build_root = project_root.join("build");
     let cache_dir = build_root.join(".cache");
     let profile_dir = build_root.join(&resolved_profile.name);
@@ -456,14 +462,25 @@ fn execute_declarative_build(
     }
 
     let (checksums, supported_platforms) = collect_native_checksums_and_platforms(&stage_bin_dir)?;
-    if !checksums.is_empty()
-        && let Ok(out_bytes) = fs::read(&out_slxb)
-        && let Ok(mut compiled_prog) = solix_common::bytecode::BinaryProgram::from_bytes(&out_bytes)
-    {
+    if !checksums.is_empty() {
+        let out_bytes = fs::read(&out_slxb).with_context(|| {
+            format!(
+                "Failed to read '{}' to embed native library checksums",
+                out_slxb.display()
+            )
+        })?;
+        let mut compiled_prog = solix_common::bytecode::BinaryProgram::from_bytes(&out_bytes)
+            .map_err(|err| anyhow::anyhow!("Failed to decode '{}': {err}", out_slxb.display()))?;
         compiled_prog.native_library_checksums = checksums.clone();
-        if let Ok(rewritten_bytes) = compiled_prog.try_to_bytes() {
-            fs::write(&out_slxb, rewritten_bytes)?;
-        }
+        let rewritten_bytes = compiled_prog
+            .try_to_bytes()
+            .map_err(|err| anyhow::anyhow!("Failed to serialize '{}': {err}", out_slxb.display()))?;
+        fs::write(&out_slxb, rewritten_bytes).with_context(|| {
+            format!(
+                "Failed to write updated native library checksums into '{}'",
+                out_slxb.display()
+            )
+        })?;
     }
     let mut staged_manifest = manifest_data.clone();
     staged_manifest.extra_fields.clear();
@@ -2550,6 +2567,7 @@ fn stage_dependency_native_libraries(
     let store_dir = resolve_package_store_dir(pkg_dir_override);
     let solver = ClientModuleSolver::with_store_dir(store_dir.clone());
     let mut pending: Vec<DependencyRequirement> = Vec::new();
+    let mut total_staged_native_bytes: u64 = 0;
     for resolved_dep in resolved_profile.resolved_dependencies() {
         if resolved_dep.path.is_some() {
             continue;
@@ -2718,6 +2736,7 @@ fn stage_dependency_native_libraries(
                         fs::create_dir_all(parent_dir)?;
                     }
                     const MAX_NATIVE_LIB_BYTES: u64 = 256 * 1024 * 1024;
+                    const MAX_TOTAL_NATIVE_BYTES: u64 = 512 * 1024 * 1024;
                     let mut payload = Vec::new();
                     entry
                         .take(MAX_NATIVE_LIB_BYTES + 1)
@@ -2726,6 +2745,13 @@ fn stage_dependency_native_libraries(
                         anyhow::bail!(
                             "Dependency native library entry '{}' exceeds maximum size ({MAX_NATIVE_LIB_BYTES} bytes)",
                             entry_name
+                        );
+                    }
+                    total_staged_native_bytes =
+                        total_staged_native_bytes.saturating_add(payload.len() as u64);
+                    if total_staged_native_bytes > MAX_TOTAL_NATIVE_BYTES {
+                        anyhow::bail!(
+                            "Total staged dependency native libraries exceed maximum limit ({MAX_TOTAL_NATIVE_BYTES} bytes)"
                         );
                     }
                     fs::write(&dst_path, payload)?;
@@ -3269,14 +3295,20 @@ fn collect_tree_stamps(
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         let file_name = entry.file_name();
         let name_str = file_name.to_string_lossy();
-        if path.is_dir() {
+        if meta.is_dir() {
             if skip_dirs.iter().any(|skip| *skip == name_str) {
                 continue;
             }
             collect_tree_stamps(base_root, &path, skip_dirs, out)?;
-        } else if path.is_file() && name_str != ".native_fingerprint.json" {
+        } else if meta.is_file() && name_str != ".native_fingerprint.json" {
             let rel = path
                 .strip_prefix(base_root)
                 .unwrap_or(&path)
@@ -3311,6 +3343,7 @@ fn compute_build_fingerprint(
         "platform": args.platform,
         "kind": args.kind,
         "jit": args.jit,
+        "thread_mode": args.thread_mode,
         "embed_ast": args.embed_ast,
         "no_embed_ast": args.no_embed_ast,
         "strip_dead_code": args.strip_dead_code,

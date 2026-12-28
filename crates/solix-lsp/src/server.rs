@@ -232,8 +232,9 @@ impl LanguageServer for SolixLanguageServer {
             self.workspace
                 .update_document(&uri, version, change.text.clone());
 
-            // Cancel previous debounced analysis if still pending
+            // Cancel previous debounced analysis and prune completed handles to avoid leaks.
             let mut tasks = self.debounce_tasks.lock().await;
+            tasks.retain(|_, handle| !handle.is_finished());
             if let Some(previous_task) = tasks.remove(&uri) {
                 previous_task.abort();
             }
@@ -254,6 +255,12 @@ impl LanguageServer for SolixLanguageServer {
                 .ok();
 
                 if let Some(snapshot) = snapshot_opt {
+                    if !workspace_for_deps
+                        .get_document(&target_uri)
+                        .is_some_and(|doc| doc.version == version)
+                    {
+                        return;
+                    }
                     client
                         .publish_diagnostics(
                             target_uri.clone(),
@@ -262,48 +269,44 @@ impl LanguageServer for SolixLanguageServer {
                         )
                         .await;
                     let open_uris = workspace_for_deps.open_document_uris();
-                    let ws_for_deps = workspace_for_deps.clone();
-                    let dep_client = client.clone();
-                    tokio::spawn(async move {
-                        for dep_uri in open_uris {
-                            if dep_uri == target_uri {
-                                continue;
-                            }
-                            if !ws_for_deps
+                    for dep_uri in open_uris {
+                        if dep_uri == target_uri {
+                            continue;
+                        }
+                        if !workspace_for_deps
+                            .get_document(&target_uri)
+                            .is_some_and(|doc| doc.version == version)
+                        {
+                            return;
+                        }
+                        let ws_inner = workspace_for_deps.clone();
+                        let uri_inner = dep_uri.clone();
+                        if let Ok(Some(dep_snap)) = tokio::task::spawn_blocking(move || {
+                            ws_inner.recompile_document(&uri_inner)
+                        })
+                        .await
+                        {
+                            if !workspace_for_deps
                                 .get_document(&target_uri)
                                 .is_some_and(|doc| doc.version == version)
                             {
                                 return;
                             }
-                            let ws_inner = ws_for_deps.clone();
-                            let uri_inner = dep_uri.clone();
-                            if let Ok(Some(dep_snap)) = tokio::task::spawn_blocking(move || {
-                                ws_inner.recompile_document(&uri_inner)
-                            })
-                            .await
+                            if !workspace_for_deps
+                                .get_document(&dep_uri)
+                                .is_some_and(|doc| doc.version == dep_snap.version)
                             {
-                                if !ws_for_deps
-                                    .get_document(&target_uri)
-                                    .is_some_and(|doc| doc.version == version)
-                                {
-                                    return;
-                                }
-                                if !ws_for_deps
-                                    .get_document(&dep_uri)
-                                    .is_some_and(|doc| doc.version == dep_snap.version)
-                                {
-                                    continue;
-                                }
-                                dep_client
-                                    .publish_diagnostics(
-                                        dep_uri,
-                                        dep_snap.diagnostics,
-                                        Some(dep_snap.version),
-                                    )
-                                    .await;
+                                continue;
                             }
+                            client
+                                .publish_diagnostics(
+                                    dep_uri,
+                                    dep_snap.diagnostics,
+                                    Some(dep_snap.version),
+                                )
+                                .await;
                         }
-                    });
+                    }
                 }
             });
 
