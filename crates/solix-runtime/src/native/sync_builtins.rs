@@ -676,14 +676,18 @@ fn wait_on_queue_fiber_or_os(
     queue: &Arc<crate::vm::thread::VmSyncWaitQueue>,
     epoch: u64,
     slice: Duration,
+    already_counted: bool,
 ) -> bool {
     if crate::vm::fiber::is_in_fiber() {
         if queue.try_consume_signal(epoch) {
             return true;
         }
+        let deadline = Instant::now().checked_add(slice);
         let _ = crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::WaitQueue {
             queue: Arc::clone(queue),
-            deadline: Some(Instant::now() + slice),
+            epoch,
+            already_counted,
+            deadline,
         });
         return queue.try_consume_signal(epoch);
     }
@@ -757,7 +761,8 @@ fn acquire_read_lock_impl(
     let state_offset = mutex_addr as usize + MUTEX_STATE_OFFSET;
     let owner_offset = mutex_addr as usize + MUTEX_OWNER_OFFSET;
     let self_tid = current_thread_id(vm);
-    let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms.max(0) as u64));
+    let deadline = timeout_ms
+        .and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms.max(0) as u64)));
 
     loop {
         let state_atomic = vm.heap.buffer.atomic_u32_ref(state_offset)?;
@@ -811,12 +816,6 @@ fn acquire_read_lock_impl(
             continue;
         };
         let epoch = manager.current_broadcast_epoch(&queue);
-        let _ = state_atomic.compare_exchange(
-            current,
-            current | WAITER_BIT,
-            Ordering::AcqRel,
-            Ordering::Relaxed,
-        );
         let refreshed = state_atomic.load(Ordering::Acquire);
         if (refreshed & (WRITER_BIT | POISON_BIT)) == 0 && (refreshed & WAITER_BIT) == 0 {
             continue;
@@ -829,7 +828,7 @@ fn acquire_read_lock_impl(
         };
         set_thread_waiting_state(vm, true);
         let _active_queue_guard = ActiveSyncQueueGuard::register(vm, &queue);
-        let _ = wait_on_queue_fiber_or_os(&manager, &queue, epoch, slice);
+        let _ = wait_on_queue_fiber_or_os(&manager, &queue, epoch, slice, false);
         drop(_active_queue_guard);
         set_thread_waiting_state(vm, false);
         poll_sync_safepoint(vm, "Mutex::read_lock")?;
@@ -891,7 +890,8 @@ fn acquire_write_lock_impl(
     let state_offset = mutex_addr as usize + MUTEX_STATE_OFFSET;
     let owner_offset = mutex_addr as usize + MUTEX_OWNER_OFFSET;
     let self_tid = current_thread_id(vm);
-    let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms.max(0) as u64));
+    let deadline = timeout_ms
+        .and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms.max(0) as u64)));
     let mut wait_edge_guard = SyncJoinWaitGuard::new(vm.thread_manager.clone(), self_tid);
 
     // WAITER_BIT lifecycle: track active waiting writers via an RAII guard held across
@@ -994,12 +994,6 @@ fn acquire_write_lock_impl(
             });
         }
         let epoch = manager.current_broadcast_epoch(&queue);
-        let _ = state_atomic.compare_exchange(
-            current,
-            current | WAITER_BIT,
-            Ordering::AcqRel,
-            Ordering::Relaxed,
-        );
         let refreshed = state_atomic.load(Ordering::Acquire);
         if (refreshed & (WRITER_BIT | READER_MASK | POISON_BIT)) == 0 {
             continue;
@@ -1023,7 +1017,7 @@ fn acquire_write_lock_impl(
         };
         set_thread_waiting_state(vm, true);
         let _active_queue_guard = ActiveSyncQueueGuard::register(vm, &queue);
-        let _ = wait_on_queue_fiber_or_os(&manager, &queue, epoch, slice);
+        let _ = wait_on_queue_fiber_or_os(&manager, &queue, epoch, slice, false);
         drop(_active_queue_guard);
         set_thread_waiting_state(vm, false);
         poll_sync_safepoint(vm, "Mutex::write_lock")?;
@@ -1044,7 +1038,21 @@ fn release_read_lock_impl(vm: &VirtualMachine, mutex_addr: u32) -> Result<(), Ru
             });
         }
         let next = if readers == 1 && (current & WAITER_BIT) != 0 {
-            current.wrapping_sub(1) & !WAITER_BIT
+            let queue_id = vm
+                .heap
+                .buffer
+                .atomic_u64_ref(mutex_addr as usize + MUTEX_QUEUE_OFFSET)?
+                .load(Ordering::Acquire);
+            let keep_waiter = queue_id != 0
+                && vm
+                    .thread_manager
+                    .get_wait_queue(queue_id)
+                    .is_some_and(|queue| queue.waiting_writers.load(Ordering::Acquire) > 0);
+            if keep_waiter {
+                current.wrapping_sub(1)
+            } else {
+                current.wrapping_sub(1) & !WAITER_BIT
+            }
         } else {
             current.wrapping_sub(1)
         };
@@ -1098,7 +1106,26 @@ fn release_write_lock_impl(
                 reason: "Attempted to unlock WriteLock that is not held".to_string(),
             });
         }
-        let next = (current & !(WRITER_BIT | WAITER_BIT)) | poison_flag;
+        let next = if (current & WAITER_BIT) != 0 {
+            let queue_id = vm
+                .heap
+                .buffer
+                .atomic_u64_ref(mutex_addr as usize + MUTEX_QUEUE_OFFSET)?
+                .load(Ordering::Acquire);
+            let keep_waiter = queue_id != 0
+                && vm
+                    .thread_manager
+                    .get_wait_queue(queue_id)
+                    .is_some_and(|queue| queue.waiting_writers.load(Ordering::Acquire) > 0);
+            let cleared = current & !WRITER_BIT;
+            if keep_waiter {
+                (cleared | WAITER_BIT) | poison_flag
+            } else {
+                (cleared & !WAITER_BIT) | poison_flag
+            }
+        } else {
+            (current & !(WRITER_BIT | WAITER_BIT)) | poison_flag
+        };
         if state_atomic
             .compare_exchange_weak(current, next, Ordering::Release, Ordering::Relaxed)
             .is_ok()
@@ -1327,7 +1354,8 @@ fn condvar_wait_impl(
         .buffer
         .write_at(guard_addr as usize + GUARD_LOCKED_OFFSET, &[0])?;
 
-    let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms.max(0) as u64));
+    let deadline = timeout_ms
+        .and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms.max(0) as u64)));
     let mut signaled = false;
     let mut wait_err: Option<RuntimeError> = None;
 
@@ -1344,7 +1372,7 @@ fn condvar_wait_impl(
             }
             None => WAIT_SLICE,
         };
-        if wait_on_queue_fiber_or_os(&manager, &queue, start_epoch, slice) {
+        if wait_on_queue_fiber_or_os(&manager, &queue, start_epoch, slice, true) {
             signaled = true;
             break;
         }

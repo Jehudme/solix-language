@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Validates that a package, profile, or version identifier is a safe single path segment.
-fn validate_safe_store_segment(value: &str, kind: &str) -> Result<()> {
+pub(crate) fn validate_safe_store_segment(value: &str, kind: &str) -> Result<()> {
     let trimmed = value.trim();
     if trimmed.is_empty()
         || trimmed == "."
@@ -858,6 +858,12 @@ pub fn execute_uninstall_package(args: UninstallPackageArgs) -> Result<()> {
 
     let (package_name, profile_filter, spec_version_part) = parse_package_spec(specification);
     validate_safe_store_segment(&package_name, "package")?;
+    if package_name.eq_ignore_ascii_case("cache")
+        || package_name.eq_ignore_ascii_case("bin")
+        || package_name.starts_with('.')
+    {
+        anyhow::bail!("Cannot uninstall reserved store directory '{package_name}'");
+    }
     if let Some(ref prof) = profile_filter {
         validate_safe_store_segment(prof, "profile")?;
     }
@@ -1050,6 +1056,12 @@ pub fn execute_uninstall(args: UninstallArgs) -> Result<()> {
 
     let (package_name, profile_filter, spec_version_part) = parse_package_spec(specification);
     validate_safe_store_segment(&package_name, "package")?;
+    if package_name.eq_ignore_ascii_case("cache")
+        || package_name.eq_ignore_ascii_case("bin")
+        || package_name.starts_with('.')
+    {
+        anyhow::bail!("Cannot uninstall reserved store directory '{package_name}'");
+    }
     if let Some(ref prof) = profile_filter {
         validate_safe_store_segment(prof, "profile")?;
     }

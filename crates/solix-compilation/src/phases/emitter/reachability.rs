@@ -1125,10 +1125,12 @@ impl<'program> StaticLinker<'program> {
             }
         }
 
-        // Pass 4: Fallback without arity check — exact bare first, then qualified suffix
+        // Pass 4: Fallback requiring matching arity — exact bare first, then qualified suffix
         for &(dep_opt, functions) in &candidate_programs {
             for (func_idx, function) in functions.iter().enumerate() {
-                if bare_normalized_symbol(&function.symbol) == target_bare {
+                if function.param_count == call_arg_count
+                    && bare_normalized_symbol(&function.symbol) == target_bare
+                {
                     return Some(match dep_opt {
                         None => ResolvedFunctionTarget::Local(func_idx),
                         Some(dep_idx) => ResolvedFunctionTarget::Dependency(dep_idx, func_idx),
@@ -1139,6 +1141,9 @@ impl<'program> StaticLinker<'program> {
 
         for &(dep_opt, functions) in &candidate_programs {
             for (func_idx, function) in functions.iter().enumerate() {
+                if function.param_count != call_arg_count {
+                    continue;
+                }
                 let candidate_bare = bare_normalized_symbol(&function.symbol);
                 let candidate_suffix = format!("::{candidate_bare}");
                 if candidate_bare.ends_with(&target_suffix)

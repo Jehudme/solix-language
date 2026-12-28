@@ -115,13 +115,13 @@ fn collect_overridden_vtable_targets(
     }
 
     let mut overridden = HashSet::new();
+    let mut visited = HashSet::new();
     for child in classes {
+        visited.clear();
         let mut base_opt = child.base_vtable_id;
-        let mut depth = 0usize;
         while let Some(base_id) = base_opt
-            && depth < 32
+            && visited.insert(base_id)
         {
-            depth += 1;
             let Some(base) = class_by_id.get(&base_id) else {
                 break;
             };
@@ -559,16 +559,38 @@ fn inline_into_caller(
                 }
                 let extra_null_regs = usize::from(null_probe_opt.is_some());
                 let cost_ok = callee_len <= ALWAYS_INLINE_MAX_INSTS
-                    || (callee_len <= LOOP_HOT_INLINE_MAX_INSTS && in_loop_pcs[old_pc]);
+                    || (callee_len <= LOOP_HOT_INLINE_MAX_INSTS && in_loop_pcs[old_pc])
+                    || ((callee.attr_flags & solix_common::bytecode::ATTR_FLAG_INLINE) != 0);
                 let static_ok = !summary.has_static_relative_access
                     || callee.static_base_offset == caller.static_base_offset;
                 let arity_ok = arg_count == callee.param_count as usize;
                 let frame_ok = next_free_reg + callee.num_registers as usize + extra_null_regs
                     <= MAX_CALLER_FRAME_REGS;
                 let growth_ok = rebuilt.len() + callee_len + 4 + extra_null_regs <= growth_cap;
-                // If the callee can throw and holds its own owned ref registers, skip inlining
+                // If the callee can throw/trap and holds its own owned ref registers, skip inlining
                 // inside a caller try block so catch unwinding cannot leak callee-owned locals.
-                let throw_ok = !summary.has_throw
+                let callee_may_trap = summary.has_throw
+                    || callee.instructions.iter().any(|callee_inst| {
+                        matches!(
+                            OpCode::from_raw_u8(callee_inst.raw_opcode()),
+                            Some(
+                                OpCode::DivI32
+                                    | OpCode::ModI32
+                                    | OpCode::DivI64
+                                    | OpCode::ModI64
+                                    | OpCode::GetField
+                                    | OpCode::SetField
+                                    | OpCode::GetArray
+                                    | OpCode::SetArray
+                                    | OpCode::CastCheck
+                                    | OpCode::CallDirect
+                                    | OpCode::CallVirtualDirect
+                                    | OpCode::CallSymbol
+                                    | OpCode::CallExtern
+                            )
+                        )
+                    });
+                let throw_ok = !callee_may_trap
                     || callee.reference_registers.is_empty()
                     || !caller.exception_handlers.iter().any(|handler| {
                         old_pc >= handler.try_start_pc as usize

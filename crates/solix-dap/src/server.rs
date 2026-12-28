@@ -61,7 +61,9 @@ pub fn run_dap_server_blocking(
             let session_result =
                 handle_client_session(reader, &mut dap_server, is_tcp_terminal_mode);
             let _ = shutdown_handle.shutdown(std::net::Shutdown::Both);
-            session_result?;
+            if let Err(err) = session_result {
+                tracing::warn!("DAP client session ended with error: {err}");
+            }
         }
     } else {
         let reader = BufReader::new(io::stdin());

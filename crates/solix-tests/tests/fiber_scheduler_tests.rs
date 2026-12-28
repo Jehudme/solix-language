@@ -290,3 +290,59 @@ fn fiber_mode_handles_many_interleaved_yields_without_tls_corruption() {
     assert_eq!(ret, Value::I32(12_000));
     assert!(!is_mt);
 }
+
+#[test]
+fn fiber_mode_stop_sibling_fiber_does_not_deadlock() {
+    let source = r#"
+        static Atomic<int32> started;
+
+        void spinner() {
+            started.store(1);
+            while (!Thread::is_current_stop_requested()) {
+                Thread::yield_now();
+            }
+        }
+
+        int32 main() {
+            started = new Atomic<int32>(0);
+            Thread w = new Thread("spinner", spinner);
+            w.start();
+            while (started.load() == 0) {
+                Thread::yield_now();
+            }
+            w.stop(500L);
+            return 1;
+        }
+    "#;
+    let binary = compile_source(source, ThreadMode::Fiber);
+    let (ret, is_mt) = run_matrix_cell(binary, ThreadMode::Fiber, None, JitMode::Off)
+        .expect("stop sibling fiber succeeds cooperatively");
+    assert_eq!(ret, Value::I32(1));
+    assert!(!is_mt);
+}
+
+#[test]
+fn extreme_timeouts_do_not_panic_host_runtime() {
+    let source = r#"
+        static Atomic<int32> flag;
+
+        void quick_worker() {
+            flag.store(1);
+        }
+
+        int32 main() {
+            flag = new Atomic<int32>(0);
+            Thread w = new Thread("quick", quick_worker);
+            w.start();
+            bool joined = w.join_timeout(9223372036854775807L);
+            if (joined && flag.load() == 1) {
+                return 42;
+            }
+            return 0;
+        }
+    "#;
+    let binary = compile_source(source, ThreadMode::Fiber);
+    let (ret, _is_mt) = run_matrix_cell(binary, ThreadMode::Fiber, None, JitMode::Off)
+        .expect("extreme join_timeout does not panic");
+    assert_eq!(ret, Value::I32(42));
+}

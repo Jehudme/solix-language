@@ -595,6 +595,31 @@ fn native_start(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtim
                     .unwrap_or_else(|poisoned| poisoned.into_inner()),
             );
             let _ = release_retained_values(fiber_vm, &retained);
+            // Mirror OS worker finalize_worker_thread cleanup for detached fibers.
+            if handle_for_fiber.handle_dropped.load(Ordering::SeqCst) {
+                if let Some(record) = handle_for_fiber
+                    .uncaught_exception
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                    && let Value::Ref(addr) = record.exception_value
+                    && addr > 0
+                {
+                    let _ = fiber_vm.release_reference(addr);
+                }
+                if let Some(Value::Ref(addr)) = handle_for_fiber
+                    .uncaught_handler
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                    && addr > 0
+                {
+                    let _ = fiber_vm.release_reference(addr);
+                }
+                fiber_vm
+                    .thread_manager
+                    .remove_thread(handle_for_fiber.thread_id);
+            }
             Ok(Value::Null)
         });
         if let Err(err) =
@@ -718,30 +743,44 @@ fn native_run(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeE
     vm.pending_abort = false;
 
     let _active_guard = ActiveThreadScopeGuard::push(Arc::clone(&handle));
-    let exec_result = invoke_thread_entry(vm, entry_no_args, entry_with_args, entry_args);
+    let exec_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        invoke_thread_entry(vm, entry_no_args, entry_with_args, entry_args)
+    }));
     let child_pending_abort = vm.pending_abort;
 
     handle
         .cpu_time_ns
         .store(current_os_thread_cpu_time_ns(), Ordering::Release);
-    if let Err(error) = exec_result {
-        handle_worker_failure(vm, &handle, uncaught_handler, error.clone());
-        vm.thread_handle = saved_handle;
-        vm.thread_handle
-            .resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
-        vm.abort_budget_remaining = saved_budget;
-        vm.pending_abort = saved_pending_abort || child_pending_abort;
-        vm.thread_manager.mark_thread_finished(&handle);
-        return Err(error);
+    match exec_result {
+        Ok(Ok(())) => {
+            vm.thread_handle = saved_handle;
+            vm.thread_handle
+                .resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
+            vm.abort_budget_remaining = saved_budget;
+            vm.pending_abort = saved_pending_abort;
+            vm.thread_manager.mark_thread_finished(&handle);
+            Ok(Value::Null)
+        }
+        Ok(Err(error)) => {
+            handle_worker_failure(vm, &handle, uncaught_handler, error.clone());
+            vm.thread_handle = saved_handle;
+            vm.thread_handle
+                .resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
+            vm.abort_budget_remaining = saved_budget;
+            vm.pending_abort = saved_pending_abort || child_pending_abort;
+            vm.thread_manager.mark_thread_finished(&handle);
+            Err(error)
+        }
+        Err(panic_payload) => {
+            vm.thread_handle = saved_handle;
+            vm.thread_handle
+                .resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
+            vm.abort_budget_remaining = saved_budget;
+            vm.pending_abort = saved_pending_abort || child_pending_abort;
+            vm.thread_manager.mark_thread_finished(&handle);
+            std::panic::resume_unwind(panic_payload);
+        }
     }
-
-    vm.thread_handle = saved_handle;
-    vm.thread_handle
-        .resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
-    vm.abort_budget_remaining = saved_budget;
-    vm.pending_abort = saved_pending_abort;
-    vm.thread_manager.mark_thread_finished(&handle);
-    Ok(Value::Null)
 }
 
 fn handle_join_interrupt(
@@ -776,9 +815,13 @@ fn native_join(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtime
                 reason: "A fiber cannot join itself".to_string(),
             });
         }
+        waiter
+            .waiting_on_thread_id
+            .store(target.thread_id, Ordering::Release);
         waiter.enter_blocked_state(ThreadState::Waiting);
         while target.get_state() != ThreadState::Terminated {
             if let Err(err) = check_current_safepoint_for_blocking(vm, &waiter, "join") {
+                waiter.waiting_on_thread_id.store(0, Ordering::Release);
                 waiter.resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
                 return Err(err);
             }
@@ -788,6 +831,7 @@ fn native_join(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtime
                     deadline: None,
                 });
         }
+        waiter.waiting_on_thread_id.store(0, Ordering::Release);
         waiter.resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
         return Ok(Value::Null);
     }
@@ -814,23 +858,32 @@ fn native_join_timeout(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value,
                 reason: "A fiber cannot join itself".to_string(),
             });
         }
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(0) as u64);
+        let deadline =
+            Instant::now().checked_add(Duration::from_millis(timeout_ms.max(0) as u64));
+        waiter
+            .waiting_on_thread_id
+            .store(target.thread_id, Ordering::Release);
         waiter.enter_blocked_state(ThreadState::Waiting);
         while target.get_state() != ThreadState::Terminated {
-            if Instant::now() >= deadline {
+            if let Some(limit) = deadline
+                && Instant::now() >= limit
+            {
+                waiter.waiting_on_thread_id.store(0, Ordering::Release);
                 waiter.resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
                 return Ok(Value::Bool(false));
             }
             if let Err(err) = check_current_safepoint_for_blocking(vm, &waiter, "join_timeout") {
+                waiter.waiting_on_thread_id.store(0, Ordering::Release);
                 waiter.resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
                 return Err(err);
             }
             let _ =
                 crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::WaitThread {
                     target: Arc::clone(&target),
-                    deadline: Some(deadline),
+                    deadline,
                 });
         }
+        waiter.waiting_on_thread_id.store(0, Ordering::Release);
         waiter.resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
         return Ok(Value::Bool(true));
     }
@@ -972,8 +1025,25 @@ fn native_set_affinity(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value,
     if arr_addr == 0 {
         return Ok(Value::Bool(false));
     }
+    let Ok(header) = vm.heap.read_header(arr_addr) else {
+        return Ok(Value::Bool(false));
+    };
+    if !header.tag.is_array_header_layout() {
+        return Ok(Value::Bool(false));
+    }
     let arr_len = vm.heap.read_u32(arr_addr).unwrap_or(0) as usize;
     let elem_size = vm.heap.read_u8(arr_addr + 4).unwrap_or(4) as usize;
+    let Some(total_bytes) = arr_len.checked_mul(elem_size) else {
+        return Ok(Value::Bool(false));
+    };
+    if elem_size == 0
+        || (arr_addr as usize)
+            .checked_add(8)
+            .and_then(|start| start.checked_add(total_bytes))
+            .is_none_or(|end| end > vm.heap.buffer.len())
+    {
+        return Ok(Value::Bool(false));
+    }
     let mut cores = Vec::with_capacity(arr_len);
     for idx in 0..arr_len {
         let elem_addr = arr_addr + 8 + (idx * elem_size) as u32;

@@ -42,6 +42,8 @@ pub enum FiberYieldReason {
     /// Waiting on a `VmSyncWaitQueue` (`Mutex` contention or `ConditionVariable::wait`).
     WaitQueue {
         queue: Arc<VmSyncWaitQueue>,
+        epoch: u64,
+        already_counted: bool,
         deadline: Option<Instant>,
     },
     /// Waiting for an offloaded blocking native call on the lazy blocking worker pool.
@@ -90,6 +92,7 @@ mod imp {
     const BLOCKING_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 
     struct BlockingJob {
+        job_id: u64,
         work: unsafe extern "C" fn(*mut c_void),
         user_data_addr: usize,
         done_flag: Arc<AtomicBool>,
@@ -100,6 +103,7 @@ mod imp {
         pending_jobs: VecDeque<BlockingJob>,
         idle_workers: usize,
         total_workers: usize,
+        next_job_id: u64,
     }
 
     struct BlockingPool {
@@ -114,19 +118,24 @@ mod imp {
                     pending_jobs: VecDeque::new(),
                     idle_workers: 0,
                     total_workers: 0,
+                    next_job_id: 1,
                 }),
                 available: Condvar::new(),
             }
         }
 
-        fn submit(self: &Arc<Self>, job: BlockingJob) -> Result<(), BlockingJob> {
+        fn submit(self: &Arc<Self>, mut job: BlockingJob) -> Result<(), BlockingJob> {
             let mut should_spawn = false;
             let worker_index;
+            let assigned_job_id;
             {
                 let mut guard = self
                     .state
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
+                assigned_job_id = guard.next_job_id;
+                guard.next_job_id = guard.next_job_id.wrapping_add(1).max(1);
+                job.job_id = assigned_job_id;
                 if guard.idle_workers == 0 && guard.total_workers < MAX_BLOCKING_WORKERS {
                     guard.total_workers += 1;
                     worker_index = guard.total_workers;
@@ -148,7 +157,11 @@ mod imp {
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     guard.total_workers = guard.total_workers.saturating_sub(1);
                     if guard.total_workers == 0
-                        && let Some(failed_job) = guard.pending_jobs.pop_back()
+                        && let Some(pos) = guard
+                            .pending_jobs
+                            .iter()
+                            .position(|entry| entry.job_id == assigned_job_id)
+                        && let Some(failed_job) = guard.pending_jobs.remove(pos)
                     {
                         return Err(failed_job);
                     }
@@ -287,7 +300,6 @@ mod imp {
         handle: Arc<VmThreadHandle>,
         exec: FiberExecState,
         coroutine: Option<FiberCoroutine>,
-        wake_flag: Arc<AtomicBool>,
         saved_active_ctx: *mut ActiveFiberFrame,
         started: bool,
         is_root: bool,
@@ -295,11 +307,14 @@ mod imp {
 
     struct WaitThreadEntry {
         target: Arc<VmThreadHandle>,
+        wake_flag: Arc<AtomicBool>,
         deadline: Option<Instant>,
     }
 
     struct WaitQueueEntry {
         queue: Arc<VmSyncWaitQueue>,
+        wake_flag: Arc<AtomicBool>,
+        already_counted: bool,
         deadline: Option<Instant>,
     }
 
@@ -386,7 +401,6 @@ mod imp {
             let fiber_id = self.next_fiber_id;
             self.next_fiber_id = self.next_fiber_id.wrapping_add(1).max(1);
             let stack = self.allocate_stack(requested_stack_bytes)?;
-            let wake_flag = Arc::new(AtomicBool::new(false));
             let handle_for_body = Arc::clone(&handle);
 
             let coroutine = Coroutine::with_stack(stack, move |yielder, resume| {
@@ -405,9 +419,13 @@ mod imp {
                 // Scheduler saves/restores ACTIVE_FIBER_CTX and ACTIVE_VM_THREAD_STACK around
                 // every `coroutine.resume(...)`, so we never chain TLS guards across yields.
                 ACTIVE_FIBER_CTX.with(|cell| cell.set(std::ptr::from_mut(&mut active_frame)));
-                handle_for_body
-                    .state
-                    .store(ThreadState::Running as u8, Ordering::Release);
+                // Only transition New -> Running so a stop/abort issued before first resume is preserved.
+                let _ = handle_for_body.state.compare_exchange(
+                    ThreadState::New as u8,
+                    ThreadState::Running as u8,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
 
                 // Safety: the scheduler guarantees exclusive access to `*vm_ptr` whenever this
                 // fiber is actively executing, swapping `FiberExecState` out across every suspend.
@@ -434,7 +452,6 @@ mod imp {
                 handle,
                 exec: FiberExecState::new(Arc::new(VmThreadHandle::dummy_placeholder())),
                 coroutine: Some(coroutine),
-                wake_flag,
                 saved_active_ctx: std::ptr::null_mut(),
                 started: false,
                 is_root,
@@ -478,10 +495,7 @@ mod imp {
                 self.scratch_woken.clear();
                 for (fiber_id, entry) in &self.waiting_threads {
                     let expired = entry.deadline.is_some_and(|dl| current_time >= dl);
-                    let flag_set = self
-                        .tasks
-                        .get(fiber_id)
-                        .is_some_and(|task| task.wake_flag.load(Ordering::Acquire));
+                    let flag_set = entry.wake_flag.load(Ordering::Acquire);
                     let finished = entry.target.get_state() == ThreadState::Terminated;
                     if expired || flag_set || finished {
                         self.scratch_woken.push(*fiber_id);
@@ -492,8 +506,7 @@ mod imp {
                     if let Some(entry) = self.waiting_threads.remove(&fiber_id) {
                         entry.target.unregister_fiber_waiter(fiber_id);
                     }
-                    if let Some(task) = self.tasks.get(&fiber_id) {
-                        task.wake_flag.store(false, Ordering::Release);
+                    if self.tasks.contains_key(&fiber_id) {
                         self.ready_queue.push_back(fiber_id);
                     }
                 }
@@ -504,10 +517,7 @@ mod imp {
                 self.scratch_woken.clear();
                 for (fiber_id, entry) in &self.waiting_queues {
                     let expired = entry.deadline.is_some_and(|dl| current_time >= dl);
-                    let flag_set = self
-                        .tasks
-                        .get(fiber_id)
-                        .is_some_and(|task| task.wake_flag.load(Ordering::Acquire));
+                    let flag_set = entry.wake_flag.load(Ordering::Acquire);
                     if expired || flag_set {
                         self.scratch_woken.push(*fiber_id);
                     }
@@ -515,10 +525,13 @@ mod imp {
                 for index in 0..self.scratch_woken.len() {
                     let fiber_id = self.scratch_woken[index];
                     if let Some(entry) = self.waiting_queues.remove(&fiber_id) {
-                        entry.queue.unregister_fiber_waiter(fiber_id);
+                        if entry.already_counted {
+                            entry.queue.unregister_fiber_waiter_only(fiber_id);
+                        } else {
+                            entry.queue.unregister_fiber_waiter(fiber_id);
+                        }
                     }
-                    if let Some(task) = self.tasks.get(&fiber_id) {
-                        task.wake_flag.store(false, Ordering::Release);
+                    if self.tasks.contains_key(&fiber_id) {
                         self.ready_queue.push_back(fiber_id);
                     }
                 }
@@ -653,29 +666,69 @@ mod imp {
                                             self.tasks.insert(id, task);
                                             self.ready_queue.push_back(id);
                                         } else {
-                                            let wake_flag = Arc::clone(&task.wake_flag);
+                                            // Fresh wake_flag per wait prevents a delayed wake
+                                            // from a previous timed-out wait causing spurious wakeup.
+                                            let wake_flag = Arc::new(AtomicBool::new(false));
                                             let waiter = FiberWaiter {
                                                 fiber_id: id,
                                                 unparker: self.scheduler_thread.clone(),
-                                                wake_flag,
+                                                wake_flag: Arc::clone(&wake_flag),
                                             };
                                             target.register_fiber_waiter(waiter);
                                             self.tasks.insert(id, task);
-                                            self.waiting_threads
-                                                .insert(id, WaitThreadEntry { target, deadline });
+                                            self.waiting_threads.insert(
+                                                id,
+                                                WaitThreadEntry {
+                                                    target,
+                                                    wake_flag,
+                                                    deadline,
+                                                },
+                                            );
                                         }
                                     }
-                                    FiberYieldReason::WaitQueue { queue, deadline } => {
-                                        let wake_flag = Arc::clone(&task.wake_flag);
-                                        let waiter = FiberWaiter {
-                                            fiber_id: id,
-                                            unparker: self.scheduler_thread.clone(),
-                                            wake_flag,
-                                        };
-                                        queue.register_fiber_waiter(waiter);
-                                        self.tasks.insert(id, task);
-                                        self.waiting_queues
-                                            .insert(id, WaitQueueEntry { queue, deadline });
+                                    FiberYieldReason::WaitQueue {
+                                        queue,
+                                        epoch,
+                                        already_counted,
+                                        deadline,
+                                    } => {
+                                        if queue.try_consume_signal(epoch) {
+                                            self.tasks.insert(id, task);
+                                            self.ready_queue.push_back(id);
+                                        } else {
+                                            let wake_flag = Arc::new(AtomicBool::new(false));
+                                            let waiter = FiberWaiter {
+                                                fiber_id: id,
+                                                unparker: self.scheduler_thread.clone(),
+                                                wake_flag: Arc::clone(&wake_flag),
+                                            };
+                                            if already_counted {
+                                                queue.register_fiber_waiter_only(waiter);
+                                            } else {
+                                                queue.register_fiber_waiter(waiter);
+                                            }
+                                            // Re-check after registration to close the missed-wakeup window.
+                                            if queue.try_consume_signal(epoch) {
+                                                if already_counted {
+                                                    queue.unregister_fiber_waiter_only(id);
+                                                } else {
+                                                    queue.unregister_fiber_waiter(id);
+                                                }
+                                                self.tasks.insert(id, task);
+                                                self.ready_queue.push_back(id);
+                                            } else {
+                                                self.tasks.insert(id, task);
+                                                self.waiting_queues.insert(
+                                                    id,
+                                                    WaitQueueEntry {
+                                                        queue,
+                                                        wake_flag,
+                                                        already_counted,
+                                                        deadline,
+                                                    },
+                                                );
+                                            }
+                                        }
                                     }
                                     FiberYieldReason::WaitBlocking { done_flag } => {
                                         if done_flag.load(Ordering::Acquire) {
@@ -713,10 +766,32 @@ mod imp {
                         let spawned = drain_pending_spawns();
                         for (child_handle, child_fn, child_stack) in spawned {
                             if let Err(err) =
-                                self.spawn_fiber(child_handle, child_fn, child_stack, false)
-                                && root_outcome.is_none()
+                                self.spawn_fiber(Arc::clone(&child_handle), child_fn, child_stack, false)
                             {
-                                root_outcome = Some(Err(err));
+                                let formatted = err.to_string();
+                                *child_handle
+                                    .uncaught_exception
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                    Some(crate::vm::thread::UncaughtExceptionRecord {
+                                        exception_value: Value::Null,
+                                        formatted_message: formatted,
+                                    });
+                                let vm_ref = unsafe { &mut *vm_ptr };
+                                let retained = std::mem::take(
+                                    &mut *child_handle
+                                        .retained_entry_refs
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                                );
+                                for value in retained {
+                                    if let Value::Ref(addr) = value
+                                        && addr > 0
+                                    {
+                                        let _ = vm_ref.release_reference(addr);
+                                    }
+                                }
+                                vm_ref.thread_manager.mark_thread_finished(&child_handle);
                             }
                         }
                     }
@@ -750,20 +825,57 @@ mod imp {
 
                 // No ready tasks, no timers, no external OS threads -> deadlock!
                 if !self.waiting_threads.is_empty() || !self.waiting_queues.is_empty() {
-                    return Err(RuntimeError::ThreadDeadlock {
+                    root_outcome = Some(Err(RuntimeError::ThreadDeadlock {
                         reason: "All fibers are blocked waiting with no runnable tasks or timers"
                             .to_string(),
-                    });
+                    }));
+                    break;
                 }
                 break;
             }
 
+            // Unregister any outstanding waiter registrations before reclaiming tasks.
+            for (fiber_id, entry) in self.waiting_threads.drain() {
+                entry.target.unregister_fiber_waiter(fiber_id);
+            }
+            for (fiber_id, entry) in self.waiting_queues.drain() {
+                if entry.already_counted {
+                    entry.queue.unregister_fiber_waiter_only(fiber_id);
+                } else {
+                    entry.queue.unregister_fiber_waiter(fiber_id);
+                }
+            }
+
             // Reclaim any remaining idle task handles cleanly.
+            // Never force_reset or recycle stacks of fibers with in-flight BlockingPool jobs
+            // whose worker could still touch stack-local raw `user_data`.
             let vm_ref = unsafe { &mut *vm_ptr };
             let remaining_tasks: Vec<FiberTask> =
                 self.tasks.drain().map(|(_, task)| task).collect();
             for task in remaining_tasks {
-                if let Some(mut coro) = task.coroutine {
+                let blocking_in_flight = self
+                    .waiting_blocking
+                    .remove(&task.fiber_id)
+                    .is_some_and(|done_flag| !done_flag.load(Ordering::Acquire));
+                let retained = std::mem::take(
+                    &mut *task
+                        .handle
+                        .retained_entry_refs
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                );
+                for value in retained {
+                    if let Value::Ref(addr) = value
+                        && addr > 0
+                    {
+                        let _ = vm_ref.release_reference(addr);
+                    }
+                }
+                if blocking_in_flight {
+                    // Leak the suspended coroutine intentionally rather than risking UAF
+                    // from an in-flight raw blocking callback still running on a worker thread.
+                    std::mem::forget(task.coroutine);
+                } else if let Some(mut coro) = task.coroutine {
                     // Safety: scheduler is shutting down after root completion; force_reset drops
                     // any suspended frame without running dangling VM borrows.
                     unsafe {
@@ -774,6 +886,7 @@ mod imp {
                 }
                 vm_ref.thread_manager.mark_thread_finished(&task.handle);
             }
+            self.waiting_blocking.clear();
 
             root_outcome.unwrap_or(Ok(Value::Null))
         }
@@ -841,7 +954,7 @@ mod imp {
         }
         let ctx = unsafe { &mut *ctx_ptr };
         let handle = unsafe { &*ctx.handle_ptr };
-        if handle.in_vm_callback.load(Ordering::Acquire) {
+        if handle.in_vm_callback.load(Ordering::Acquire) != 0 {
             return;
         }
         if ctx.poll_countdown > 1 {
@@ -880,6 +993,7 @@ mod imp {
         }
         let done_flag = Arc::new(AtomicBool::new(false));
         let job = BlockingJob {
+            job_id: 0,
             work,
             user_data_addr: user_data as usize,
             done_flag: Arc::clone(&done_flag),

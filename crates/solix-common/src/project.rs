@@ -2620,6 +2620,23 @@ fn collect_directory_entries(
     directory: &Path,
     collected_entries: &mut Vec<PathBuf>,
 ) -> Result<(), EmissionError> {
+    collect_directory_entries_bounded(directory, collected_entries, 0)
+}
+
+fn collect_directory_entries_bounded(
+    directory: &Path,
+    collected_entries: &mut Vec<PathBuf>,
+    depth: usize,
+) -> Result<(), EmissionError> {
+    const MAX_PACK_DEPTH: usize = 32;
+    if depth > MAX_PACK_DEPTH {
+        return Err(EmissionError::ContainerSerializationFailed {
+            reason: format!(
+                "directory nesting exceeds maximum depth ({MAX_PACK_DEPTH}): '{}'",
+                directory.display()
+            ),
+        });
+    }
     if !directory.exists() {
         return Ok(());
     }
@@ -2638,9 +2655,20 @@ fn collect_directory_entries(
                 reason: format!("failed to read directory entry: {io_error}"),
             })?;
         let entry_path = dir_entry.path();
+        let meta = fs::symlink_metadata(&entry_path).map_err(|io_error| {
+            EmissionError::ContainerSerializationFailed {
+                reason: format!(
+                    "failed to stat directory entry '{}': {io_error}",
+                    entry_path.display()
+                ),
+            }
+        })?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         collected_entries.push(entry_path.clone());
-        if entry_path.is_dir() {
-            collect_directory_entries(&entry_path, collected_entries)?;
+        if meta.is_dir() {
+            collect_directory_entries_bounded(&entry_path, collected_entries, depth + 1)?;
         }
     }
 

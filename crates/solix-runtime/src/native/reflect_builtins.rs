@@ -348,10 +348,7 @@ fn reflect_get_attr_field_string(
         Some(AttributeValue::Enum { variant_name, .. }) => variant_name.clone(),
         _ => String::new(),
     };
-    let bytes = text.as_bytes();
-    let str_addr = vm.heap.allocate(bytes.len(), BlockTag::String)?;
-    vm.heap.write_bytes(str_addr, bytes)?;
-    Ok(Value::Ref(str_addr))
+    alloc_string(vm, &text)
 }
 
 fn reflect_get_attr_field_int(

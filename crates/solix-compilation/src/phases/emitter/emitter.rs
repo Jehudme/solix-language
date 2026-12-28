@@ -4650,6 +4650,9 @@ impl<'ctx> Emitter<'ctx> {
         match expr {
             Expression::Identifier { span } => {
                 let name = self.get_lexeme(*span);
+                if self.allocator.lookup_local(name).is_some() {
+                    return true;
+                }
                 !self.function_ids.and_then(|ids| ids.get(name)).is_some()
             }
             Expression::MemberAccess {
@@ -5816,10 +5819,7 @@ impl<'ctx> Emitter<'ctx> {
             } else {
                 symbol_name.clone()
             };
-            let simple = formatted_name
-                .rsplit(['.', ':'])
-                .next()
-                .unwrap_or(&formatted_name);
+            let simple = Type::simple_name_preserving_generics(&formatted_name);
             let raw_simple = Type::simple_name_preserving_generics(symbol_name);
             let enclosing_match = self.enclosing_class.as_ref().filter(|enclosing| {
                 let enc_base = enclosing.split('<').next().unwrap_or(enclosing);
@@ -5883,10 +5883,7 @@ impl<'ctx> Emitter<'ctx> {
             } else {
                 symbol_name.clone()
             };
-            let simple = formatted_name
-                .rsplit(['.', ':'])
-                .next()
-                .unwrap_or(&formatted_name);
+            let simple = Type::simple_name_preserving_generics(&formatted_name);
             let raw_simple = Type::simple_name_preserving_generics(symbol_name);
             return layouts
                 .get(&formatted_name)

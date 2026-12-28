@@ -142,6 +142,14 @@ impl JitSharedTable {
                                 &job.context,
                                 std::sync::Arc::clone(&job.shared),
                             ) else {
+                                let idx = job.func_id as usize;
+                                if let Some(osr_pc) = job.shared.osr_pcs.get(idx)
+                                    && job.osr_pc.is_some()
+                                {
+                                    osr_pc.store(u32::MAX, Ordering::Release);
+                                } else if let Some(state) = job.shared.states.get(idx) {
+                                    state.store(JitSharedTable::STATE_PENDING, Ordering::Release);
+                                }
                                 continue;
                             };
                             *guard = Some(Box::new(new_engine));
@@ -1664,7 +1672,18 @@ pub(crate) fn try_osr_enter_or_schedule(
             reg_words[reg_idx] = bits;
         }
         // Transfer reference ownership from the interpreter frame into JIT OSR execution.
+        let skipped_regs: Vec<usize> = reg_types
+            .iter()
+            .enumerate()
+            .filter_map(|(reg_idx, &ty_code)| (ty_code >= 5).then_some(reg_idx))
+            .collect();
         for reg_idx in 0..num_regs {
+            if skipped_regs.contains(&reg_idx)
+                && let Value::Ref(addr) = vm.register_stack[reg_base + reg_idx]
+                && addr > 0
+            {
+                let _ = vm.release_reference(addr);
+            }
             vm.register_stack[reg_base + reg_idx] = Value::Null;
         }
 
@@ -1710,13 +1729,16 @@ pub(crate) fn try_osr_enter_or_schedule(
             )
             .is_ok()
         {
-            let _ = vm.jit_shared.enqueue_bg_compile(BgCompileRequest {
+            let enqueued = vm.jit_shared.enqueue_bg_compile(BgCompileRequest {
                 context: std::sync::Arc::clone(&vm.context),
                 shared: std::sync::Arc::clone(&vm.jit_shared),
                 engine: std::sync::Arc::clone(&vm.jit_engine),
                 func_id,
                 osr_pc: Some(target_pc),
             });
+            if !enqueued {
+                vm.jit_shared.osr_pcs[idx].store(u32::MAX, Ordering::Release);
+            }
         }
     }
     None
@@ -2648,6 +2670,9 @@ unsafe extern "C" fn rt_drain_pending_native_error(ctx_ptr: *mut JitContext, box
             ctx.set_trap(VmTrap::from_error(err));
         }
     }
+    // Always refresh TLAB / bump_cursor after a native call taking SolixVmContext,
+    // since it may have allocated on the heap or triggered cycle collection.
+    ctx.refresh_heap(vm);
 }
 
 unsafe extern "C" fn rt_values_equal(lhs_bits: u64, rhs_bits: u64) -> u32 {
@@ -3308,7 +3333,7 @@ unsafe extern "C" fn rt_pack_closure(
         let cell_addr = payload_addr + 8 + (index * 16) as u32;
         // SAFETY: `caps_ptr` points to `count` `u64` raw JIT register words on caller stack.
         let raw_word = unsafe { *caps_ptr.add(index) };
-        let reg_ty = if index < 21 {
+        let reg_ty = if index < 16 {
             RegType::from_code((cap_types_mask >> (index * 3)) as u32)
         } else {
             RegType::Boxed

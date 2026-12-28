@@ -3297,6 +3297,7 @@ fn infer_signature_and_types_inner(
                                 ty
                             };
                             inst_types[pc].src_ty = Some(effective_ty);
+                            inst_types[pc].bool_args = u32::from(reg_is_bool);
                             mark_read(
                                 inst.dst(),
                                 effective_ty,
@@ -7615,6 +7616,7 @@ fn translate_function(
                     unwind_blk,
                 ) {
                     opt_state.invalidate_heap();
+                    opt_state.clear_non_null(call_dst as u16);
                 } else {
                     return Err(());
                 }
@@ -7785,6 +7787,7 @@ fn translate_function(
                         );
                     }
                     opt_state.invalidate_heap();
+                    opt_state.clear_non_null(call_dst as u16);
                 } else {
                     let effective_target =
                         mono_site.map_or(raw_target, |site| u32::from(site.original_slot) | 0x8000);
@@ -8470,10 +8473,11 @@ fn translate_function(
             OpCode::ReturnValue => {
                 let reg_ty = inst_ty.src_ty.unwrap_or(RegType::Boxed);
                 let reg_val = vars.use_val(&mut builder, inst.dst(), reg_ty);
+                let is_bool_ret = reg_ty == RegType::I32 && (inst_ty.bool_args & 1) != 0;
                 let ret_raw = if types_info.func_sig.return_type == Some(RegType::Boxed)
                     && reg_ty != RegType::Boxed
                 {
-                    emit_box_value(&mut builder, reg_val, reg_ty, false, vars.rt_box_i64)
+                    emit_box_value(&mut builder, reg_val, reg_ty, is_bool_ret, vars.rt_box_i64)
                 } else {
                     encode_raw_word(&mut builder, reg_val, reg_ty)
                 };
@@ -9613,6 +9617,13 @@ fn emit_virtual_or_interface_call(
         builder.ins().brif(is_hit, mono_blk, &[], resolve_blk, &[]);
 
         builder.switch_to_block(mono_blk);
+        emit_jit_depth_enter(
+            builder,
+            ctx_ptr,
+            ptr_ty,
+            vars.rt_trap_stack_overflow,
+            opt_state.unwind_blk,
+        );
         let direct_call = builder.ins().call(direct_ref, &call_args);
         let ret_raw = builder.inst_results(direct_call)[0];
         emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
@@ -10626,10 +10637,11 @@ fn try_emit_direct_native_call(
     unwind_blk: cranelift_codegen::ir::Block,
 ) -> bool {
     // 3B. Unboxed scalar/void/Ref C-ABI fast path (zero SolixCValue boxing)
+    let is_qualified = sym_name.contains("::") || sym_name.contains('.');
     if let Some((fn_ptr_addr, unboxed_sig)) = context.native_registry.resolve_unboxed_c_for_binary(
         target_binary_id,
         sym_name,
-        !sym_name.is_empty(),
+        !sym_name.is_empty() && !is_qualified,
     ) && arg_count <= crate::vm::jit::MAX_JIT_CALL_ARGS
     {
         use crate::native::UnboxedAbiType;
@@ -10707,7 +10719,13 @@ fn try_emit_direct_native_call(
             let src_reg = (arg_base + solix_arg_offset + param_idx) as u16;
             match abi_ty {
                 UnboxedAbiType::Void => return false,
-                UnboxedAbiType::Bool | UnboxedAbiType::I32 => {
+                UnboxedAbiType::Bool => {
+                    clif_sig.params.push(AbiParam::new(types::I8));
+                    let raw_bool = vars.use_val(builder, src_reg, RegType::I32);
+                    let nonzero = builder.ins().icmp_imm_s(IntCC::NotEqual, raw_bool, 0);
+                    call_args.push(builder.ins().uextend(types::I8, nonzero));
+                }
+                UnboxedAbiType::I32 => {
                     clif_sig.params.push(AbiParam::new(types::I32));
                     call_args.push(vars.use_val(builder, src_reg, RegType::I32));
                 }
@@ -10770,31 +10788,22 @@ fn try_emit_direct_native_call(
         let target_ptr = builder.ins().iconst(ptr_ty, fn_ptr_addr as i64);
         let call = builder.ins().call_indirect(sig_ref, target_ptr, &call_args);
         if unboxed_sig.takes_vm_ctx {
-            if matches!(unboxed_sig.ret, UnboxedAbiType::Ref) {
-                let res_val = builder.inst_results(call)[0];
-                let is_null = builder.ins().icmp_imm_s(IntCC::Equal, res_val, 0);
-                let check_err_blk = builder.create_block();
-                let cont_blk = builder.create_block();
-                builder
-                    .ins()
-                    .brif(is_null, check_err_blk, &[], cont_blk, &[]);
-                builder.switch_to_block(check_err_blk);
-                let zero_ret = builder.ins().iconst(types::I64, 0);
-                builder
-                    .ins()
-                    .call(vars.rt_drain_pending_native_error, &[ctx_ptr, zero_ret]);
-                builder.ins().jump(cont_blk, &[]);
-                builder.switch_to_block(cont_blk);
-            } else {
-                let boxed_ret = if matches!(unboxed_sig.ret, UnboxedAbiType::Any) {
-                    builder.inst_results(call)[0]
-                } else {
-                    builder.ins().iconst(types::I64, 0)
-                };
-                builder
-                    .ins()
-                    .call(vars.rt_drain_pending_native_error, &[ctx_ptr, boxed_ret]);
-            }
+            let boxed_ret = match unboxed_sig.ret {
+                UnboxedAbiType::Ref => {
+                    let res_val = builder.inst_results(call)[0];
+                    let ext = builder.ins().uextend(types::I64, res_val);
+                    let tag = builder.ins().iconst(types::I64, crate::value::Value::TAG_REF as i64);
+                    let zero = builder.ins().iconst(types::I64, 0);
+                    let is_null = builder.ins().icmp_imm_s(IntCC::Equal, res_val, 0);
+                    let tagged = builder.ins().bor(tag, ext);
+                    builder.ins().select(is_null, zero, tagged)
+                }
+                UnboxedAbiType::Any => builder.inst_results(call)[0],
+                _ => builder.ins().iconst(types::I64, 0),
+            };
+            builder
+                .ins()
+                .call(vars.rt_drain_pending_native_error, &[ctx_ptr, boxed_ret]);
             emit_trap_return_check(builder, ctx_ptr, unwind_blk);
         }
         let tail_raw = match unboxed_sig.ret {

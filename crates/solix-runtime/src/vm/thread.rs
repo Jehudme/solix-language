@@ -147,8 +147,8 @@ pub struct VmThreadHandle {
     pub is_daemon: AtomicBool,
     pub detached: AtomicBool,
     pub handle_dropped: AtomicBool,
-    pub in_native_call: AtomicBool,
-    pub in_vm_callback: AtomicBool,
+    pub in_native_call: AtomicU32,
+    pub in_vm_callback: AtomicU32,
     pub stw_parked: AtomicBool,
     pub priority: AtomicU8,
     pub stack_size_bytes: AtomicUsize,
@@ -192,8 +192,8 @@ impl VmThreadHandle {
             is_daemon: AtomicBool::new(false),
             detached: AtomicBool::new(false),
             handle_dropped: AtomicBool::new(false),
-            in_native_call: AtomicBool::new(false),
-            in_vm_callback: AtomicBool::new(false),
+            in_native_call: AtomicU32::new(0),
+            in_vm_callback: AtomicU32::new(0),
             stw_parked: AtomicBool::new(false),
             priority: AtomicU8::new(ThreadPriority::Normal as u8),
             stack_size_bytes: AtomicUsize::new(0),
@@ -326,9 +326,11 @@ impl VmThreadHandle {
             usize::try_from(stack_bytes).map_err(|_| RuntimeError::ThreadStateError {
                 reason: format!("Invalid stack size {stack_bytes} bytes"),
             })?;
-        if stack_size == 0 {
+        if !(4096..=256 * 1024 * 1024).contains(&stack_size) {
             return Err(RuntimeError::ThreadStateError {
-                reason: format!("Invalid stack size {stack_bytes} bytes"),
+                reason: format!(
+                    "Invalid stack size {stack_bytes} bytes (must be between 4096 and 268435456)"
+                ),
             });
         }
         self.stack_size_bytes.store(stack_size, Ordering::Release);
@@ -510,6 +512,15 @@ impl VmSyncWaitQueue {
         state.fiber_waiters.push(waiter);
     }
 
+    /// Registers a fiber waiter without incrementing `waiter_count` (already tracked by caller).
+    pub(crate) fn register_fiber_waiter_only(&self, waiter: FiberWaiter) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.fiber_waiters.push(waiter);
+    }
+
     /// Unregisters a suspended fiber waiter (called after waking or timing out).
     pub(crate) fn unregister_fiber_waiter(&self, fiber_id: u64) {
         let mut state = self
@@ -519,6 +530,17 @@ impl VmSyncWaitQueue {
         if state.waiter_count > 0 {
             state.waiter_count -= 1;
         }
+        state
+            .fiber_waiters
+            .retain(|waiter| waiter.fiber_id != fiber_id);
+    }
+
+    /// Unregisters a fiber waiter without decrementing `waiter_count`.
+    pub(crate) fn unregister_fiber_waiter_only(&self, fiber_id: u64) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         state
             .fiber_waiters
             .retain(|waiter| waiter.fiber_id != fiber_id);
@@ -1311,17 +1333,32 @@ impl ThreadManager {
         self.request_stop(target, timeout_ms, budget_ticks);
         let (eff_timeout_ms, _) = self.effective_stop_limits(target, timeout_ms, budget_ticks);
         // Wait without letting waiter's own non-abort interrupt skip cleaning up child thread.
-        let deadline = Instant::now() + Duration::from_millis(eff_timeout_ms);
+        let in_fiber = crate::vm::fiber::is_in_fiber();
+        let deadline = Instant::now().checked_add(Duration::from_millis(eff_timeout_ms));
         loop {
             if target.get_state() == ThreadState::Terminated {
                 break;
             }
             let now = Instant::now();
-            if now >= deadline {
+            if let Some(limit) = deadline
+                && now >= limit
+            {
                 self.force_abort(target);
                 break;
             }
-            let slice = (deadline - now).min(Duration::from_millis(10));
+            if in_fiber {
+                let _ = crate::vm::fiber::suspend_current(
+                    crate::vm::fiber::FiberYieldReason::WaitThread {
+                        target: Arc::clone(target),
+                        deadline,
+                    },
+                );
+                continue;
+            }
+            let slice = deadline
+                .map_or(Duration::from_millis(10), |limit| {
+                    (limit - now).min(Duration::from_millis(10))
+                });
             let guard = target
                 .park_mutex
                 .lock()
@@ -1331,15 +1368,27 @@ impl ThreadManager {
             }
             let _ = target.park_condvar.wait_timeout(guard, slice);
         }
-        let abort_deadline = Instant::now() + Duration::from_millis(eff_timeout_ms.max(1000));
+        let abort_deadline =
+            Instant::now().checked_add(Duration::from_millis(eff_timeout_ms.max(1000)));
         while target.get_state() != ThreadState::Terminated {
-            if Instant::now() >= abort_deadline {
+            if let Some(limit) = abort_deadline
+                && Instant::now() >= limit
+            {
                 return Err(RuntimeError::ThreadStateError {
                     reason: format!(
                         "Thread {} did not terminate after forced abort",
                         target.thread_id
                     ),
                 });
+            }
+            if in_fiber {
+                let _ = crate::vm::fiber::suspend_current(
+                    crate::vm::fiber::FiberYieldReason::WaitThread {
+                        target: Arc::clone(target),
+                        deadline: abort_deadline,
+                    },
+                );
+                continue;
             }
             let guard = target
                 .park_mutex
@@ -1348,7 +1397,10 @@ impl ThreadManager {
             if guard.finished || target.get_state() == ThreadState::Terminated {
                 break;
             }
-            let remaining = abort_deadline.saturating_duration_since(Instant::now());
+            let remaining = abort_deadline
+                .map_or(Duration::from_millis(10), |limit| {
+                    limit.saturating_duration_since(Instant::now())
+                });
             let _ = target
                 .park_condvar
                 .wait_timeout(guard, remaining.min(Duration::from_millis(10)));
@@ -1455,8 +1507,8 @@ impl ThreadManager {
         let any_unparked = || {
             handles.iter().any(|handle| {
                 let state = ThreadState::from_u8(handle.state.load(Ordering::SeqCst));
-                let parked_in_pure_extern = handle.in_native_call.load(Ordering::SeqCst)
-                    && !handle.in_vm_callback.load(Ordering::SeqCst);
+                let parked_in_pure_extern = handle.in_native_call.load(Ordering::SeqCst) != 0
+                    && handle.in_vm_callback.load(Ordering::SeqCst) == 0;
                 handle.thread_id != collector_thread_id
                     && matches!(
                         state,
@@ -1866,8 +1918,8 @@ mod tests {
         let manager = ThreadManager::new(0, 5000, 10_000, 64, Arc::new(AtomicBool::new(true)));
         let worker = manager.create_thread("native-worker".to_string());
         manager.mark_thread_starting(&worker).expect("start worker");
-        worker.in_native_call.store(true, Ordering::Release);
-        worker.in_vm_callback.store(true, Ordering::Release);
+        worker.in_native_call.store(1, Ordering::Release);
+        worker.in_vm_callback.store(1, Ordering::Release);
 
         assert!(manager.begin_stw_pause(1).is_none());
         assert_eq!(
@@ -1875,8 +1927,8 @@ mod tests {
             0
         );
         assert_eq!(worker.get_state(), ThreadState::Running);
-        worker.in_vm_callback.store(false, Ordering::Release);
-        worker.in_native_call.store(false, Ordering::Release);
+        worker.in_vm_callback.store(0, Ordering::Release);
+        worker.in_native_call.store(0, Ordering::Release);
         manager.mark_thread_finished(&worker);
     }
 
@@ -1885,7 +1937,7 @@ mod tests {
         let manager = ThreadManager::new(0, 5000, 10_000, 64, Arc::new(AtomicBool::new(true)));
         let worker = manager.create_thread("pure-extern-worker".to_string());
         manager.mark_thread_starting(&worker).expect("start worker");
-        worker.in_native_call.store(true, Ordering::Release);
+        worker.in_native_call.store(1, Ordering::Release);
 
         let start = Instant::now();
         let gate = manager.begin_stw_pause(1);
@@ -1896,7 +1948,7 @@ mod tests {
         assert!(start.elapsed() < Duration::from_millis(50));
         drop(gate);
         manager.end_stw_pause();
-        worker.in_native_call.store(false, Ordering::Release);
+        worker.in_native_call.store(0, Ordering::Release);
         manager.mark_thread_finished(&worker);
     }
 

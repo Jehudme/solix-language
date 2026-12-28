@@ -60,6 +60,11 @@ impl<'ctx> Emitter<'ctx> {
                                 Instruction::format_a(OpCode::DecRef, 0, register, 0, 0),
                                 Some(break_stmt.span),
                             );
+                            // Clear slot so enclosing `try` unwinder cannot double-free on throw.
+                            self.emit_instruction(
+                                Instruction::format_b(OpCode::LoadNull, 0, register, 0),
+                                Some(break_stmt.span),
+                            );
                         }
                     }
                 }
@@ -92,6 +97,11 @@ impl<'ctx> Emitter<'ctx> {
                         if self.allocator.is_active_ref(register) {
                             self.emit_instruction(
                                 Instruction::format_a(OpCode::DecRef, 0, register, 0, 0),
+                                Some(continue_stmt.span),
+                            );
+                            // Clear slot so enclosing `try` unwinder cannot double-free on throw.
+                            self.emit_instruction(
+                                Instruction::format_b(OpCode::LoadNull, 0, register, 0),
                                 Some(continue_stmt.span),
                             );
                         }
@@ -505,25 +515,15 @@ impl<'ctx> Emitter<'ctx> {
             self.patch_jump_offset(exit_pc_idx as usize, offset);
         }
 
+        let has_breaks = !loop_ctx.break_patches.is_empty();
         for break_pc in loop_ctx.break_patches {
             let offset = exit_pc - break_pc as i32;
             self.patch_jump_offset(break_pc, offset);
         }
 
-        let ends_with_terminator = self.function.instructions.last().is_some_and(|inst| {
-            matches!(
-                OpCode::from_raw_u8(inst.raw_opcode()),
-                Some(
-                    OpCode::Return
-                        | OpCode::ReturnValue
-                        | OpCode::Throw
-                        | OpCode::Jump
-                        | OpCode::TailCallDirect
-                        | OpCode::Exit
-                )
-            )
-        });
-        if !ends_with_terminator {
+        // Exit/break jumps target `exit_pc` right after the backward Jump, so the initializer
+        // scope cleanup is reachable whenever the loop has an exit or break edge.
+        if exit_jump_pc.is_some() || has_breaks {
             self.emit_block_exit_arc_cleanup();
         }
         self.allocator.exit_scope();

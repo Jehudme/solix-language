@@ -605,6 +605,12 @@ impl VirtualHeap {
     /// # Errors
     /// Returns `RuntimeError::OutOfMemory` if insufficient free heap space exists.
     pub fn allocate(&mut self, payload_size: usize, tag: BlockTag) -> Result<u32, RuntimeError> {
+        if payload_size > u32::MAX as usize {
+            return Err(RuntimeError::OutOfMemory {
+                requested: payload_size,
+                available: self.dynamic_capacity,
+            });
+        }
         let aligned_payload = align_up(payload_size).max(ALIGNMENT);
         let required_block_size =
             HEADER_SIZE
@@ -1179,6 +1185,35 @@ impl VirtualHeap {
         let tag_word = self.buffer.atomic_u32_ref(header_start + 4)?;
         tag_word.store(tag_and_ref, Ordering::Release);
         Ok(())
+    }
+
+    /// Atomically updates only the `GcColor` bits in a block header without clobbering `ref_count`.
+    #[inline(always)]
+    pub fn update_header_color(
+        &mut self,
+        payload_addr: u32,
+        new_color: crate::memory::layout::GcColor,
+    ) -> Result<(), RuntimeError> {
+        let addr = payload_addr as usize;
+        if addr < self.static_size + HEADER_SIZE || addr > self.buffer.len() {
+            return Err(Self::null_reference_error());
+        }
+        let header_start = addr - HEADER_SIZE;
+        let tag_word = self.buffer.atomic_u32_ref(header_start + 4)?;
+        let color_bits = (new_color as u32) << 2;
+        let mut current = tag_word.load(Ordering::Acquire);
+        loop {
+            let next = (current & !(0b11 << 2)) | color_bits;
+            match tag_word.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(actual) => current = actual,
+            }
+        }
     }
 
     // =========================================================================

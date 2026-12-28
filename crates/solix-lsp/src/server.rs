@@ -198,6 +198,10 @@ impl LanguageServer for SolixLanguageServer {
     }
 
     async fn shutdown(&self) -> Result<()> {
+        let mut pending = self.debounce_tasks.lock().await;
+        for (_, handle) in pending.drain() {
+            handle.abort();
+        }
         Ok(())
     }
 

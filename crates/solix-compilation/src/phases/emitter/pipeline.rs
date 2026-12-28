@@ -241,7 +241,7 @@ fn evaluate_integer_constant(expression: &Expression) -> Option<i64> {
         Expression::Literal {
             value: LiteralValue::UInt(literal_value),
             ..
-        } => Some(*literal_value as i64),
+        } => i64::try_from(*literal_value).ok(),
         Expression::Unary {
             operator: TokenKind::OperatorMinus,
             operand,
@@ -3831,10 +3831,6 @@ fn compile_destructor(
         emitter.emit_block_statement(&dtor.body, &mut loop_stack)?;
         emitter.active_super_destructor = None;
 
-        if let Some(super_func_id) = super_func_id {
-            emitter.emit_super_destructor_call(super_func_id, Some(dtor.span))?;
-        }
-
         let has_return = emitter
             .function
             .instructions
@@ -3843,6 +3839,9 @@ fn compile_destructor(
             .is_some_and(|op| matches!(op, OpCode::Return | OpCode::ReturnValue));
 
         if !has_return {
+            if let Some(super_func_id) = super_func_id {
+                emitter.emit_super_destructor_call(super_func_id, Some(dtor.span))?;
+            }
             emitter.emit_return_arc_cleanup(None);
             emitter.emit_instruction(Instruction::format_a(OpCode::Return, 0, 0, 0, 0), None);
         }

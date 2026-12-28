@@ -1507,6 +1507,10 @@ impl ClientModuleSolver {
     }
 
     fn find_container_in_dir(base_name: &str, winning_dir: &Path) -> Option<PathBuf> {
+        let exact_slxp = winning_dir.join(format!("{base_name}.slxp"));
+        if exact_slxp.exists() {
+            return Some(exact_slxp);
+        }
         let exact_arc = winning_dir.join(format!("{base_name}.slxarc"));
         if exact_arc.exists() {
             return Some(exact_arc);
@@ -1523,7 +1527,8 @@ impl ClientModuleSolver {
                         .extension()
                         .and_then(|ext| ext.to_str())
                         .is_some_and(|ext_str| {
-                            ext_str.eq_ignore_ascii_case("slxarc")
+                            ext_str.eq_ignore_ascii_case("slxp")
+                                || ext_str.eq_ignore_ascii_case("slxarc")
                                 || ext_str.eq_ignore_ascii_case("slxb")
                         })
                 {

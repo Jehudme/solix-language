@@ -1052,7 +1052,11 @@ impl RuntimeContext {
                 }
             }
 
-            current_static_offset += binary.static_space_size;
+            current_static_offset = current_static_offset
+                .checked_add(binary.static_space_size)
+                .ok_or_else(|| RuntimeError::BinaryLoadError {
+                    reason: "Combined static space size overflows u32".to_string(),
+                })?;
             current_function_offset += func_count as u32;
             current_vtable_offset += max_vtable_id.max(binary.classes.len() as u32);
             loaded_binaries.push(loaded_unit);

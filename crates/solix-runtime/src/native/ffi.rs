@@ -428,7 +428,7 @@ pub fn invoke_c_native(
 
     vm.thread_handle
         .in_native_call
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let execution_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         function_ptr(
             context_wrapper_ptr,
@@ -439,7 +439,7 @@ pub fn invoke_c_native(
     }));
     vm.thread_handle
         .in_native_call
-        .store(false, std::sync::atomic::Ordering::SeqCst);
+        .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     if vm.heap.is_multithreaded()
         && (vm
             .thread_handle
@@ -455,6 +455,7 @@ pub fn invoke_c_native(
     let result = match execution_result {
         Ok(call_result) => call_result,
         Err(_) => {
+            vm.pending_native_error = None;
             if out_error.tag == 5 && out_error.payload != 0 {
                 let _ = vm.release_reference(out_error.payload as u32);
             }
@@ -1105,12 +1106,14 @@ pub unsafe extern "C" fn solix_vm_set_field_i32_by_offset(
 
 pub(crate) struct VmCallbackGuard<'vm> {
     vm: &'vm mut VirtualMachine,
+    entered_mt: bool,
 }
 
 impl<'vm> VmCallbackGuard<'vm> {
     #[inline]
     fn enter(vm: &'vm mut VirtualMachine) -> Self {
-        if vm.heap.is_multithreaded() {
+        let entered_mt = vm.heap.is_multithreaded();
+        if entered_mt {
             loop {
                 if (vm
                     .thread_handle
@@ -1124,7 +1127,7 @@ impl<'vm> VmCallbackGuard<'vm> {
                 }
                 vm.thread_handle
                     .in_vm_callback
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if (vm
                     .thread_handle
                     .safepoint_flags
@@ -1136,10 +1139,10 @@ impl<'vm> VmCallbackGuard<'vm> {
                 }
                 vm.thread_handle
                     .in_vm_callback
-                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                    .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             }
         }
-        Self { vm }
+        Self { vm, entered_mt }
     }
 }
 
@@ -1161,11 +1164,11 @@ impl std::ops::DerefMut for VmCallbackGuard<'_> {
 impl Drop for VmCallbackGuard<'_> {
     #[inline]
     fn drop(&mut self) {
-        if self.vm.heap.is_multithreaded() {
+        if self.entered_mt {
             self.vm
                 .thread_handle
                 .in_vm_callback
-                .store(false, std::sync::atomic::Ordering::SeqCst);
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         }
     }
 }
@@ -2198,10 +2201,13 @@ pub unsafe extern "C" fn solix_vm_fiber_yield(_vm_context: *mut c_void) {
 pub unsafe extern "C" fn solix_vm_fiber_sleep_ms(_vm_context: *mut c_void, millis: u64) {
     let duration = std::time::Duration::from_millis(millis);
     if crate::vm::fiber::is_in_fiber() {
-        let deadline = std::time::Instant::now() + duration;
-        let _ = crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::Sleep {
-            deadline,
-        });
+        if let Some(deadline) = std::time::Instant::now().checked_add(duration) {
+            let _ = crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::Sleep {
+                deadline,
+            });
+        } else {
+            let _ = crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::YieldNow);
+        }
     } else {
         std::thread::sleep(duration);
     }

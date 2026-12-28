@@ -4,7 +4,7 @@
 
 use crate::cli::BuildArgs;
 use crate::commands::build::execute_build;
-use crate::commands::pkg::install_package_artifact_with_options;
+use crate::commands::pkg::{install_package_artifact_with_options, validate_safe_store_segment};
 use crate::process::create_process_command;
 use crate::registry::PackageRecord;
 use anyhow::{Context, Result, bail};
@@ -333,6 +333,9 @@ pub fn install_from_github(
     let version = resolve_github_version(owner, repo, version_req)?;
     let base_url = github_base_url();
     let pkg_hint = expected_package_name.unwrap_or(repo);
+    validate_safe_store_segment(pkg_hint, "package")?;
+    validate_safe_store_segment(profile, "profile")?;
+    validate_safe_store_segment(&version, "version")?;
 
     println!("  [github] Resolving {owner}/{repo}@{version} (profile: {profile})...");
 
@@ -370,9 +373,22 @@ pub fn install_from_github(
     let src_cache_dir = resolve_src_cache_dir(pkg_dir);
     let tarball_path = src_cache_dir.join(format!("{owner}_{repo}-{version}.tar.gz"));
     if !tarball_path.exists() || force {
-        download_url_to_file(&tarball_url, &tarball_path).with_context(|| {
+        let temp_tarball = staging_temp.path().join(format!("{owner}_{repo}-{version}.tar.gz.part"));
+        download_url_to_file(&tarball_url, &temp_tarball).with_context(|| {
             format!("Failed to download GitHub source tarball from '{tarball_url}'")
         })?;
+        if let Some(parent) = tarball_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if fs::rename(&temp_tarball, &tarball_path).is_err() {
+            fs::copy(&temp_tarball, &tarball_path).with_context(|| {
+                format!(
+                    "Failed to move downloaded tarball to '{}'",
+                    tarball_path.display()
+                )
+            })?;
+            let _ = fs::remove_file(&temp_tarball);
+        }
     }
 
     let extract_dir = staging_temp.path().join("src");
