@@ -20,7 +20,7 @@ fn test_static_linking_relocates_external_function_and_rewrites_to_call_direct()
     dependency_binary.set_has_export_ast(true);
 
     // Reachable function: math_lib::add(a, b) -> a + b
-    let mut add_function = CompiledFunction::new("math_lib::add", 2, 0, 4);
+    let mut add_function = CompiledFunction::new("math_lib::add", 0, 2, 4);
     // arg0: r[0], arg1: r[1], result: r[0] = r[0] + r[1]; return r[0]
     add_function
         .instructions
@@ -619,7 +619,7 @@ fn test_static_linking_relocates_f64_imm_constant_pool_indices() {
         .expect("add f64 constant 4.0");
 
     // f64_imm_lib::calc(input: float64) -> ((input + 10.5) - 2.5) * 4.0
-    let mut calc_function = CompiledFunction::new("f64_imm_lib::calc", 1, 0, 4);
+    let mut calc_function = CompiledFunction::new("f64_imm_lib::calc", 0, 1, 4);
     calc_function.instructions.push(Instruction::format_a(
         OpCode::AddF64Imm,
         0,
