@@ -55,16 +55,15 @@ struct TocEntry {
     label: String,
 }
 
-/// Builds (or reuses from cache) a unified offline HTML portal for `--pkg <TARGET>`
-/// and its transitive `visibility: public` dependencies (or all dependencies when `include_private`),
-/// using the exact same UI theme and navigation tree as `solix wiki`.
+/// Builds (or reuses from cache) a unified offline HTML portal for `--pkg <TARGET>`,
+/// including all direct dependencies of the root package and transitive `visibility: public`
+/// dependencies under `dependencies/<name>/`, using the exact same UI theme as `solix wiki`.
 ///
 /// # Errors
 /// Returns an error if the target cannot be resolved, contains unsafe archive entries, or fails to write output.
 pub fn build_package_wiki_portal(
     target: &str,
     pkg_dir_override: Option<&Path>,
-    include_private: bool,
     export_dir: Option<&Path>,
 ) -> Result<PathBuf> {
     let store_dir = resolve_wiki_store_dir(pkg_dir_override);
@@ -78,7 +77,6 @@ pub fn build_package_wiki_portal(
         target,
         &store_dir,
         &staging_root,
-        include_private,
         true,
         &mut visited,
         &mut packages,
@@ -105,9 +103,17 @@ pub fn build_package_wiki_portal(
     fs::create_dir_all(&assets_dir)?;
     install_portal_theme_assets(&assets_dir)?;
 
+    let mut dep_name_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for package in &packages {
+        if !package.is_root {
+            *dep_name_counts.entry(package.name.clone()).or_insert(0) += 1;
+        }
+    }
+
     let mut all_pages: Vec<RenderedDocPage> = Vec::new();
     for package in &packages {
-        let pkg_pages = render_single_package_docs(package, &root_pkg, &portal_dir)?;
+        let multi_version = dep_name_counts.get(&package.name).copied().unwrap_or(0) > 1;
+        let pkg_pages = render_single_package_docs(package, &root_pkg, multi_version, &portal_dir)?;
         all_pages.extend(pkg_pages);
     }
 
@@ -189,7 +195,6 @@ fn collect_target_and_deps(
     target: &str,
     store_dir: &Path,
     staging_root: &Path,
-    include_private: bool,
     is_root: bool,
     visited: &mut BTreeSet<String>,
     out_packages: &mut Vec<ResolvedDocPackage>,
@@ -235,7 +240,7 @@ fn collect_target_and_deps(
             &manifest,
             store_dir,
             staging_root,
-            include_private,
+            is_root,
             visited,
             out_packages,
         )?;
@@ -247,7 +252,6 @@ fn collect_target_and_deps(
             candidate_path,
             store_dir,
             staging_root,
-            include_private,
             is_root,
             visited,
             out_packages,
@@ -259,7 +263,6 @@ fn collect_target_and_deps(
         &archive_path,
         store_dir,
         staging_root,
-        include_private,
         is_root,
         visited,
         out_packages,
@@ -270,7 +273,6 @@ fn collect_archive_and_deps(
     archive_path: &Path,
     store_dir: &Path,
     staging_root: &Path,
-    include_private: bool,
     is_root: bool,
     visited: &mut BTreeSet<String>,
     out_packages: &mut Vec<ResolvedDocPackage>,
@@ -343,7 +345,7 @@ fn collect_archive_and_deps(
         &manifest,
         store_dir,
         staging_root,
-        include_private,
+        is_root,
         visited,
         out_packages,
     )
@@ -354,7 +356,7 @@ fn collect_manifest_deps(
     manifest: &ProjectManifest,
     store_dir: &Path,
     staging_root: &Path,
-    include_private: bool,
+    is_root: bool,
     visited: &mut BTreeSet<String>,
     out_packages: &mut Vec<ResolvedDocPackage>,
 ) -> Result<()> {
@@ -362,7 +364,8 @@ fn collect_manifest_deps(
     for profile in manifest.profiles.values() {
         for (dep_name, dep_spec) in &profile.dependencies {
             let is_public = dep_spec.visibility == DependencyVisibility::Public;
-            if !is_public && !include_private {
+            // Root project can use all direct dependencies; transitive deps expose only `public` ones.
+            if !is_root && !is_public {
                 continue;
             }
             let version = if dep_spec.version.trim().is_empty() {
@@ -390,7 +393,6 @@ fn collect_manifest_deps(
                         target_str,
                         store_dir,
                         staging_root,
-                        include_private,
                         false,
                         visited,
                         out_packages,
@@ -406,7 +408,6 @@ fn collect_manifest_deps(
                 archive_str,
                 store_dir,
                 staging_root,
-                include_private,
                 false,
                 visited,
                 out_packages,
@@ -596,16 +597,19 @@ fn section_label_for(section_key: &str) -> String {
 fn render_single_package_docs(
     package: &ResolvedDocPackage,
     root_pkg: &ResolvedDocPackage,
+    multi_version: bool,
     portal_dir: &Path,
 ) -> Result<Vec<RenderedDocPage>> {
     let dep_prefix = if package.is_root {
         String::new()
-    } else {
+    } else if multi_version {
         format!(
-            "deps/{}-{}/",
+            "dependencies/{}@{}/",
             sanitize_segment(&package.name),
             sanitize_segment(&package.version)
         )
+    } else {
+        format!("dependencies/{}/", sanitize_segment(&package.name))
     };
     let asset_copy_root = if package.is_root {
         portal_dir.to_path_buf()
@@ -1607,18 +1611,37 @@ mod tests {
     }
 
     #[test]
-    fn portal_includes_transitive_public_deps_and_hides_private_by_default() {
+    fn portal_includes_direct_deps_and_only_transitive_public_deps() {
         let tmp = TempDir::new().expect("tempdir");
         let root_a = tmp.path().join("pkg_a");
         let root_b = tmp.path().join("pkg_b");
         let root_c = tmp.path().join("pkg_c");
-        for dir in [&root_a, &root_b, &root_c] {
+        let root_d = tmp.path().join("pkg_d");
+        for dir in [&root_a, &root_b, &root_c, &root_d] {
             fs::create_dir_all(dir.join("docs")).expect("mkdir");
         }
         fs::write(root_a.join("docs/README.md"), "# Alpha\nRoot doc.\n").expect("write a");
-        fs::write(root_b.join("docs/README.md"), "# Beta\nPublic dep doc.\n").expect("write b");
-        fs::write(root_c.join("docs/README.md"), "# Gamma\nPrivate dep doc.\n").expect("write c");
+        fs::write(
+            root_b.join("docs/README.md"),
+            "# Beta\nDirect public dep.\n",
+        )
+        .expect("write b");
+        fs::write(
+            root_c.join("docs/README.md"),
+            "# Gamma\nDirect private dep.\n",
+        )
+        .expect("write c");
+        fs::write(
+            root_d.join("docs/README.md"),
+            "# Delta\nTransitive private dep.\n",
+        )
+        .expect("write d");
 
+        fs::write(
+            root_d.join("manifest.yaml"),
+            "configuration:\n  name: pkg_d\n  version: \"1.0.0\"\nprofiles:\n  release:\n    kind: library\n",
+        )
+        .expect("manifest d");
         fs::write(
             root_c.join("manifest.yaml"),
             "configuration:\n  name: pkg_c\n  version: \"1.0.0\"\nprofiles:\n  release:\n    kind: library\n",
@@ -1626,7 +1649,7 @@ mod tests {
         .expect("manifest c");
         fs::write(
             root_b.join("manifest.yaml"),
-            "configuration:\n  name: pkg_b\n  version: \"1.0.0\"\nprofiles:\n  release:\n    kind: library\n    dependencies:\n      pkg_a:\n        version: \"1.0.0\"\n        path: \"../pkg_a\"\n        visibility: public\n",
+            "configuration:\n  name: pkg_b\n  version: \"1.0.0\"\nprofiles:\n  release:\n    kind: library\n    dependencies:\n      pkg_a:\n        version: \"1.0.0\"\n        path: \"../pkg_a\"\n        visibility: public\n      pkg_d:\n        version: \"1.0.0\"\n        path: \"../pkg_d\"\n        visibility: private\n",
         )
         .expect("manifest b cycle");
         fs::write(
@@ -1635,30 +1658,20 @@ mod tests {
         )
         .expect("manifest a");
 
-        let out_public = tmp.path().join("out_public");
-        let idx_pub = build_package_wiki_portal(
+        let out_dir = tmp.path().join("out_portal");
+        let idx_path = build_package_wiki_portal(
             root_a.to_str().expect("utf8 path"),
             Some(&tmp.path().join("store")),
-            false,
-            Some(&out_public),
+            Some(&out_dir),
         )
-        .expect("build public portal");
-        let pub_index = fs::read_to_string(&idx_pub).expect("read index");
-        assert!(pub_index.contains("pkg_a"));
-        assert!(pub_index.contains("pkg_b"));
-        assert!(!pub_index.contains("pkg_c"));
-
-        let out_all = tmp.path().join("out_all");
-        let idx_all = build_package_wiki_portal(
-            root_a.to_str().expect("utf8 path"),
-            Some(&tmp.path().join("store")),
-            true,
-            Some(&out_all),
-        )
-        .expect("build all portal");
-        let all_index = fs::read_to_string(&idx_all).expect("read all index");
-        assert!(all_index.contains("pkg_a"));
-        assert!(all_index.contains("pkg_b"));
-        assert!(all_index.contains("pkg_c"));
+        .expect("build portal");
+        let idx_html = fs::read_to_string(&idx_path).expect("read index");
+        assert!(idx_html.contains("pkg_a"));
+        assert!(idx_html.contains("pkg_b"));
+        assert!(idx_html.contains("pkg_c"));
+        assert!(!idx_html.contains("pkg_d"));
+        assert!(out_dir.join("dependencies/pkg_b/index.html").is_file());
+        assert!(out_dir.join("dependencies/pkg_c/index.html").is_file());
+        assert!(!out_dir.join("dependencies/pkg_d/index.html").exists());
     }
 }

@@ -183,10 +183,6 @@ pub struct WikiArgs {
     #[arg(long, value_name = "DIR")]
     pub pkg_dir: Option<PathBuf>,
 
-    /// Also include documentation from `visibility: private` dependencies when rendering `--pkg`
-    #[arg(long)]
-    pub include_private: bool,
-
     /// Include installed package documentation alongside the main Solix wiki
     #[arg(long)]
     pub with_packages: bool,

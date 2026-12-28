@@ -18,7 +18,6 @@ pub fn execute_wiki(args: WikiArgs) -> Result<()> {
         let index_path = crate::commands::wiki_pkg::build_package_wiki_portal(
             pkg_target,
             args.pkg_dir.as_deref(),
-            args.include_private,
             args.output.as_deref(),
         )?;
         let canonical_index = std::fs::canonicalize(&index_path).unwrap_or(index_path);
