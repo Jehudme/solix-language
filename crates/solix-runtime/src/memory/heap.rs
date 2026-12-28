@@ -603,8 +603,16 @@ impl VirtualHeap {
                 }
             } else if let Some(mut header) =
                 Self::read_header_from_buffer(&buffer, static_size, raw_target_addr)
-                && header.ref_count < crate::memory::layout::MAX_REF_COUNT.saturating_sub(1)
             {
+                if header.ref_count == crate::memory::layout::MAX_REF_COUNT {
+                    return true;
+                }
+                if header.ref_count >= crate::memory::layout::MAX_REF_COUNT.saturating_sub(1) {
+                    if let Some(tracker) = meta.weak_tracker.as_deref_mut() {
+                        tracker.slot_generations.remove(&slot_addr);
+                    }
+                    return false;
+                }
                 header.ref_count += 1;
                 let header_start = raw_target_addr as usize - HEADER_SIZE;
                 let bytes = header.to_bytes();

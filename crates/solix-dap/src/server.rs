@@ -1110,6 +1110,8 @@ impl DapServer {
                                                         (_, Value::Ref(heap_addr))
                                                             if is_ref_field =>
                                                         {
+                                                            // `parse_literal_to_value` already returns an owned allocation (rc=1);
+                                                            // transfer ownership directly into the field without an extra inc_ref.
                                                             let old_raw = vm_ref
                                                                 .heap
                                                                 .read_u64(field_addr)
@@ -1119,38 +1121,24 @@ impl DapServer {
                                                             } else {
                                                                 Value::Ref(heap_addr).to_raw_u64()
                                                             };
-                                                            let inc_res = if heap_addr > 0 {
-                                                                solix_runtime::memory::arc::inc_ref(
-                                                                    &mut vm_ref.heap,
-                                                                    heap_addr,
-                                                                )
-                                                            } else {
-                                                                Ok(0)
-                                                            };
-                                                            if let Err(err) = inc_res {
-                                                                Err(err)
-                                                            } else {
-                                                                let res = vm_ref
-                                                                    .heap
-                                                                    .write_u64(field_addr, new_word);
-                                                                if res.is_ok() {
-                                                                    if let Value::Ref(old_addr) =
-                                                                        Value::from_raw_u64(old_raw)
-                                                                        && old_addr > 0
-                                                                    {
-                                                                        let _ = vm_ref
-                                                                            .release_reference(
-                                                                                old_addr,
-                                                                            );
-                                                                    }
-                                                                } else if heap_addr > 0 {
+                                                            let res = vm_ref
+                                                                .heap
+                                                                .write_u64(field_addr, new_word);
+                                                            if res.is_ok() {
+                                                                if let Value::Ref(old_addr) =
+                                                                    Value::from_raw_u64(old_raw)
+                                                                    && old_addr > 0
+                                                                {
                                                                     let _ = vm_ref
                                                                         .release_reference(
-                                                                            heap_addr,
+                                                                            old_addr,
                                                                         );
                                                                 }
-                                                                res
+                                                            } else if heap_addr > 0 {
+                                                                let _ = vm_ref
+                                                                    .release_reference(heap_addr);
                                                             }
+                                                            res
                                                         }
                                                             _ => Err(
                                                                 solix_runtime::RuntimeError::InvalidOperand {

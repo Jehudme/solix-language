@@ -2348,6 +2348,9 @@ fn sig_matches_caller(
             None if caller_ret == RegType::Boxed => return false,
             _ => {}
         }
+    } else if matches!(sig.return_type, Some(RegType::Ref | RegType::Boxed)) {
+        // Force slow path so `finish_jit_slow_return` releases unused owned Ref/Boxed returns.
+        return false;
     }
     true
 }

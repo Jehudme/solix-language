@@ -1164,6 +1164,7 @@ impl<'ctx> Emitter<'ctx> {
                         func_id,
                         extern_sym.as_deref(),
                         *span,
+                        true,
                     )?;
                     self.allocator.free_temp(r_idx);
                     self.allocator.free_temp(r_arr);
@@ -2855,6 +2856,7 @@ impl<'ctx> Emitter<'ctx> {
                 func_id,
                 extern_sym.as_deref(),
                 span,
+                true,
             )?;
             self.allocator.free_temp(register_right);
             self.allocator.free_temp(register_left);
@@ -3361,6 +3363,7 @@ impl<'ctx> Emitter<'ctx> {
                 func_id,
                 extern_sym.as_deref(),
                 span,
+                true,
             )?;
             self.allocator.free_temp(r_op);
             return Ok(());
@@ -4569,6 +4572,7 @@ impl<'ctx> Emitter<'ctx> {
                             getter_fid,
                             getter_ext.as_deref(),
                             *arr_span,
+                            false,
                         )?;
                     }
                     let op = self.select_compound_opcode(operator, &target_type);
@@ -4587,6 +4591,14 @@ impl<'ctx> Emitter<'ctx> {
                 } else {
                     target_type.clone()
                 };
+                if let Some(dst_reg) = dst
+                    && dst_reg != r_val
+                {
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
+                        Some(span),
+                    );
+                }
                 if let Some((setter_fid, setter_ext)) = self.resolve_class_operator_dispatch(
                     &array_type,
                     "[]",
@@ -4602,17 +4614,9 @@ impl<'ctx> Emitter<'ctx> {
                         setter_fid,
                         setter_ext.as_deref(),
                         *arr_span,
+                        true,
                     )?;
                     self.allocator.free_temp(call_dst);
-                }
-
-                if let Some(dst_reg) = dst
-                    && dst_reg != r_val
-                {
-                    self.emit_instruction(
-                        Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
-                        Some(span),
-                    );
                 }
                 self.allocator.free_temp(r_val);
                 self.allocator.free_temp(r_idx);
@@ -4704,6 +4708,14 @@ impl<'ctx> Emitter<'ctx> {
                 Some(*arr_span),
             );
 
+            if let Some(dst_reg) = dst
+                && dst_reg != r_val
+            {
+                self.emit_instruction(
+                    Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
+                    Some(span),
+                );
+            }
             if rhs_is_owned {
                 self.emit_instruction(
                     Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
@@ -4715,15 +4727,6 @@ impl<'ctx> Emitter<'ctx> {
                         Some(*arr_span),
                     );
                 }
-            }
-
-            if let Some(dst_reg) = dst
-                && dst_reg != r_val
-            {
-                self.emit_instruction(
-                    Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
-                    Some(span),
-                );
             }
             self.allocator.free_temp(r_val);
             self.allocator.free_temp(r_idx);
@@ -4841,6 +4844,14 @@ impl<'ctx> Emitter<'ctx> {
             Some(mem_span),
         );
 
+        if let Some(dst_reg) = dst
+            && dst_reg != r_val
+        {
+            self.emit_instruction(
+                Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
+                Some(span),
+            );
+        }
         let is_weak_field = (set_flags & solix_common::bytecode::instruction::FLAG_WEAK) != 0;
         if target_type.is_reference_type() && rhs_is_owned && !is_weak_field {
             self.emit_instruction(
@@ -4853,15 +4864,6 @@ impl<'ctx> Emitter<'ctx> {
                     Some(mem_span),
                 );
             }
-        }
-
-        if let Some(dst_reg) = dst
-            && dst_reg != r_val
-        {
-            self.emit_instruction(
-                Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
-                Some(span),
-            );
         }
         self.allocator.free_temp(r_val);
         Ok(())
@@ -6423,6 +6425,7 @@ impl<'ctx> Emitter<'ctx> {
         func_id: Option<u32>,
         extern_sym: Option<&str>,
         span: Span,
+        release_operands: bool,
     ) -> Result<(), EmissionError> {
         let window_size = 1 + arg_regs.len();
         let arg_base = self.allocator.alloc_window(window_size)?;
@@ -6460,33 +6463,35 @@ impl<'ctx> Emitter<'ctx> {
                 Some(span),
             );
         }
-        if self.query_type(receiver_expr.span()).is_reference_type()
-            && !self.is_borrowed_reference(receiver_expr)
-        {
-            self.emit_instruction(
-                Instruction::format_a(OpCode::DecRef, 0, receiver_reg, 0, 0),
-                Some(span),
-            );
-            if !self.try_temp_ref_stack.is_empty() {
-                self.emit_instruction(
-                    Instruction::format_b(OpCode::LoadNull, 0, receiver_reg, 0),
-                    Some(span),
-                );
-            }
-        }
-        for (arg_reg, arg_expr) in arg_regs {
-            if self.query_type(arg_expr.span()).is_reference_type()
-                && !self.is_borrowed_reference(arg_expr)
+        if release_operands {
+            if self.query_type(receiver_expr.span()).is_reference_type()
+                && !self.is_borrowed_reference(receiver_expr)
             {
                 self.emit_instruction(
-                    Instruction::format_a(OpCode::DecRef, 0, *arg_reg, 0, 0),
+                    Instruction::format_a(OpCode::DecRef, 0, receiver_reg, 0, 0),
                     Some(span),
                 );
                 if !self.try_temp_ref_stack.is_empty() {
                     self.emit_instruction(
-                        Instruction::format_b(OpCode::LoadNull, 0, *arg_reg, 0),
+                        Instruction::format_b(OpCode::LoadNull, 0, receiver_reg, 0),
                         Some(span),
                     );
+                }
+            }
+            for (arg_reg, arg_expr) in arg_regs {
+                if self.query_type(arg_expr.span()).is_reference_type()
+                    && !self.is_borrowed_reference(arg_expr)
+                {
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::DecRef, 0, *arg_reg, 0, 0),
+                        Some(span),
+                    );
+                    if !self.try_temp_ref_stack.is_empty() {
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadNull, 0, *arg_reg, 0),
+                            Some(span),
+                        );
+                    }
                 }
             }
         }

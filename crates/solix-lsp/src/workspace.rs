@@ -1337,8 +1337,14 @@ impl WorkspaceManager {
             source_map,
         };
 
-        self.snapshots
-            .insert(target_uri.clone(), final_snapshot.clone());
+        if self
+            .documents
+            .get(target_uri)
+            .is_some_and(|doc| doc.version == version)
+        {
+            self.snapshots
+                .insert(target_uri.clone(), final_snapshot.clone());
+        }
         final_snapshot
     }
 }
