@@ -83,6 +83,13 @@ impl SolixLanguageServer {
             if let Ok(Some(snapshot)) =
                 tokio::task::spawn_blocking(move || workspace.recompile_document(&target_uri)).await
             {
+                if !self
+                    .workspace
+                    .get_document(&open_uri)
+                    .is_some_and(|doc| doc.version == snapshot.version)
+                {
+                    continue;
+                }
                 self.client
                     .publish_diagnostics(open_uri, snapshot.diagnostics, Some(snapshot.version))
                     .await;
@@ -217,9 +224,15 @@ impl LanguageServer for SolixLanguageServer {
                 .await;
 
         if let Ok(snapshot) = snapshot_result {
-            self.client
-                .publish_diagnostics(uri, snapshot.diagnostics, Some(version))
-                .await;
+            if self
+                .workspace
+                .get_document(&uri)
+                .is_some_and(|doc| doc.version == version)
+            {
+                self.client
+                    .publish_diagnostics(uri, snapshot.diagnostics, Some(version))
+                    .await;
+            }
         }
     }
 
@@ -338,10 +351,16 @@ impl LanguageServer for SolixLanguageServer {
             .await
             .ok();
             if let Some(snapshot) = snapshot_opt {
-                self.client
-                    .publish_diagnostics(uri.clone(), snapshot.diagnostics, Some(doc_version))
-                    .await;
-                self.republish_open_dependents(&uri).await;
+                if self
+                    .workspace
+                    .get_document(&uri)
+                    .is_some_and(|doc| doc.version == doc_version)
+                {
+                    self.client
+                        .publish_diagnostics(uri.clone(), snapshot.diagnostics, Some(doc_version))
+                        .await;
+                    self.republish_open_dependents(&uri).await;
+                }
             }
         } else {
             let snapshot_opt =
@@ -350,10 +369,20 @@ impl LanguageServer for SolixLanguageServer {
                     .ok()
                     .flatten();
             if let Some(snapshot) = snapshot_opt {
-                self.client
-                    .publish_diagnostics(uri.clone(), snapshot.diagnostics, Some(snapshot.version))
-                    .await;
-                self.republish_open_dependents(&uri).await;
+                if self
+                    .workspace
+                    .get_document(&uri)
+                    .is_some_and(|doc| doc.version == snapshot.version)
+                {
+                    self.client
+                        .publish_diagnostics(
+                            uri.clone(),
+                            snapshot.diagnostics,
+                            Some(snapshot.version),
+                        )
+                        .await;
+                    self.republish_open_dependents(&uri).await;
+                }
             }
         }
     }

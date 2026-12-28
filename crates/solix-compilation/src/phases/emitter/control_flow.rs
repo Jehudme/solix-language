@@ -135,6 +135,7 @@ impl<'ctx> Emitter<'ctx> {
                 let target_hint = self.resolve_assignment_target_local(&expr_stmt.expression);
                 let temp = self.emit_expression(&expr_stmt.expression, target_hint)?;
                 if self.is_reference_expr(&expr_stmt.expression)
+                    && !self.is_borrowed_reference(&expr_stmt.expression)
                     && matches!(
                         expr_stmt.expression,
                         Expression::MethodCall { .. }
@@ -572,6 +573,9 @@ impl<'ctx> Emitter<'ctx> {
         let discriminant_type = self.query_type(switch_stmt.discriminant.span());
         let discriminant_is_owned_ref = discriminant_type.is_reference_type()
             && !self.is_borrowed_reference(&switch_stmt.discriminant);
+        if discriminant_is_owned_ref {
+            self.record_try_temp_ref(reg_discriminant);
+        }
 
         for case_clause in &switch_stmt.cases {
             let mut case_failure_jumps = Vec::new();
@@ -692,6 +696,8 @@ impl<'ctx> Emitter<'ctx> {
                             OpCode::EqF64
                         } else if matches!(&element_type, Type::Primitive(PrimitiveKind::Bool)) {
                             OpCode::EqBool
+                        } else if element_type.is_reference_type() {
+                            OpCode::EqRef
                         } else {
                             OpCode::EqI32
                         };

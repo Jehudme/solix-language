@@ -1387,6 +1387,7 @@ impl ThreadManager {
                     crate::vm::fiber::FiberYieldReason::WaitThread {
                         target: Arc::clone(target),
                         deadline,
+                        wake_on_stop: false,
                     },
                 );
                 continue;
@@ -1422,6 +1423,7 @@ impl ThreadManager {
                     crate::vm::fiber::FiberYieldReason::WaitThread {
                         target: Arc::clone(target),
                         deadline: abort_deadline,
+                        wake_on_stop: false,
                     },
                 );
                 continue;

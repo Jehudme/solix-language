@@ -716,6 +716,55 @@ impl SharedHeapBuffer {
             }
         }
     }
+
+    /// Atomically adds `delta` to an object's refcount, skipping immortal `MAX_REF_COUNT` blocks
+    /// and saturating at `MAX_REF_COUNT - 1`.
+    #[inline]
+    pub fn atomic_add_ref(&self, payload_addr: u32, delta: u32) -> Result<u32, RuntimeError> {
+        if delta == 0 {
+            return Ok(0);
+        }
+        let addr_usize = payload_addr as usize;
+        if addr_usize < HEADER_SIZE || addr_usize > self.length {
+            return Err(RuntimeError::InvalidOperand {
+                operation: "atomic_add_ref",
+                reason: format!(
+                    "heap address {payload_addr} out of bounds (buffer len {})",
+                    self.length
+                ),
+            });
+        }
+        let header_word_offset = addr_usize - 4;
+        if !header_word_offset.is_multiple_of(4) {
+            return Err(RuntimeError::InvalidOperand {
+                operation: "atomic_add_ref",
+                reason: format!("unaligned block header at {header_word_offset}"),
+            });
+        }
+        // SAFETY: `header_word_offset..header_word_offset + 4` is within `0..self.length` and 4-byte aligned.
+        let atomic_word =
+            unsafe { &*(self.as_ptr().add(header_word_offset).cast::<AtomicU32>()) };
+        let mut current = atomic_word.load(Ordering::Acquire);
+        loop {
+            let ref_count = current & MAX_REF_COUNT;
+            if ref_count == MAX_REF_COUNT {
+                return Ok(MAX_REF_COUNT);
+            }
+            let next_rc = ref_count
+                .saturating_add(delta)
+                .min(MAX_REF_COUNT.saturating_sub(1));
+            let updated = (current & !MAX_REF_COUNT) | next_rc;
+            match atomic_word.compare_exchange_weak(
+                current,
+                updated,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(next_rc),
+                Err(observed) => current = observed,
+            }
+        }
+    }
 }
 
 impl Deref for SharedHeapBuffer {

@@ -38,6 +38,7 @@ pub enum FiberYieldReason {
     WaitThread {
         target: Arc<VmThreadHandle>,
         deadline: Option<Instant>,
+        wake_on_stop: bool,
     },
     /// Waiting on a `VmSyncWaitQueue` (`Mutex` contention or `ConditionVariable::wait`).
     WaitQueue {
@@ -103,7 +104,6 @@ mod imp {
         pending_jobs: VecDeque<BlockingJob>,
         idle_workers: usize,
         live_workers: usize,
-        spawning_workers: usize,
         next_job_id: u64,
     }
 
@@ -119,67 +119,81 @@ mod imp {
                     pending_jobs: VecDeque::new(),
                     idle_workers: 0,
                     live_workers: 0,
-                    spawning_workers: 0,
                     next_job_id: 1,
                 }),
                 available: Condvar::new(),
             }
         }
 
+        fn execute_job(job: BlockingJob) {
+            let work_fn = job.work;
+            let data_addr = job.user_data_addr;
+            let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+                work_fn(data_addr as *mut c_void);
+            }));
+            job.done_flag.store(true, Ordering::Release);
+            job.unparker.unpark();
+        }
+
         fn submit(self: &Arc<Self>, mut job: BlockingJob) -> Result<(), BlockingJob> {
-            let mut should_spawn = false;
             let worker_index;
-            let assigned_job_id;
             {
                 let mut guard = self
                     .state
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                assigned_job_id = guard.next_job_id;
+                job.job_id = guard.next_job_id;
                 guard.next_job_id = guard.next_job_id.wrapping_add(1).max(1);
-                job.job_id = assigned_job_id;
-                let total_workers = guard.live_workers + guard.spawning_workers;
-                if guard.idle_workers == 0 && total_workers < MAX_BLOCKING_WORKERS {
-                    guard.spawning_workers += 1;
-                    worker_index = total_workers + 1;
-                    should_spawn = true;
+                // Count already-queued pending jobs against idle workers so bursts spawn
+                // enough threads even before woken workers re-acquire `self.state`.
+                if guard.idle_workers <= guard.pending_jobs.len()
+                    && guard.live_workers < MAX_BLOCKING_WORKERS
+                {
+                    guard.live_workers += 1;
+                    worker_index = guard.live_workers;
                 } else {
-                    worker_index = 0;
-                }
-                if !should_spawn {
                     guard.pending_jobs.push_back(job);
                     self.available.notify_one();
                     return Ok(());
                 }
             }
             let pool_ref = Arc::clone(self);
+            let initial_job = Arc::new(Mutex::new(Some(job)));
+            let worker_initial_job = Arc::clone(&initial_job);
             let spawn_result = std::thread::Builder::new()
                 .name(format!("solix-blocking-{worker_index}"))
-                .spawn(move || pool_ref.worker_loop());
-            match spawn_result {
-                Ok(_) => {
-                    let mut guard = self
-                        .state
+                .spawn(move || {
+                    let first_job = worker_initial_job
                         .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    guard.spawning_workers = guard.spawning_workers.saturating_sub(1);
-                    guard.live_workers += 1;
-                    guard.pending_jobs.push_back(job);
-                    self.available.notify_one();
-                    Ok(())
-                }
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .take();
+                    if let Some(first_job) = first_job {
+                        Self::execute_job(first_job);
+                    }
+                    pool_ref.worker_loop();
+                });
+            match spawn_result {
+                Ok(_) => Ok(()),
                 Err(_) => {
                     let mut guard = self
                         .state
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    guard.spawning_workers = guard.spawning_workers.saturating_sub(1);
-                    if guard.live_workers > 0 {
-                        guard.pending_jobs.push_back(job);
-                        self.available.notify_one();
-                        Ok(())
+                    guard.live_workers = guard.live_workers.saturating_sub(1);
+                    let failed_job = initial_job
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .take();
+                    if let Some(failed_job) = failed_job {
+                        if guard.live_workers > 0 {
+                            guard.pending_jobs.push_back(failed_job);
+                            self.available.notify_one();
+                            Ok(())
+                        } else {
+                            Err(failed_job)
+                        }
                     } else {
-                        Err(job)
+                        Ok(())
                     }
                 }
             }
@@ -210,13 +224,7 @@ mod imp {
                     guard.pending_jobs.pop_front()
                 };
                 if let Some(job) = maybe_job {
-                    let work_fn = job.work;
-                    let data_addr = job.user_data_addr;
-                    let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
-                        work_fn(data_addr as *mut c_void);
-                    }));
-                    job.done_flag.store(true, Ordering::Release);
-                    job.unparker.unpark();
+                    Self::execute_job(job);
                 }
             }
         }
@@ -323,6 +331,7 @@ mod imp {
         target: Arc<VmThreadHandle>,
         wake_flag: Arc<AtomicBool>,
         deadline: Option<Instant>,
+        wake_on_stop: bool,
     }
 
     struct WaitQueueEntry {
@@ -462,6 +471,8 @@ mod imp {
             });
 
             handle.set_fiber_scheduler_unparker(self.scheduler_thread.clone());
+            // Mark newly queued fibers parked so mixed-mode STW pauses don't wait 250ms for them.
+            handle.stw_parked.store(true, Ordering::Release);
             let task = FiberTask {
                 fiber_id,
                 handle,
@@ -541,12 +552,13 @@ mod imp {
                     let expired = entry.deadline.is_some_and(|dl| current_time >= dl);
                     let flag_set = entry.wake_flag.load(Ordering::Acquire);
                     let finished = entry.target.get_state() == ThreadState::Terminated;
-                    let stopped = self.tasks.get(fiber_id).is_some_and(|t| {
-                        (t.handle.safepoint_flags.load(Ordering::Acquire)
-                            & (crate::vm::thread::BIT_STOP_INTERRUPT
-                                | crate::vm::thread::BIT_STOP_ABORT))
-                            != 0
-                    });
+                    let stopped = entry.wake_on_stop
+                        && self.tasks.get(fiber_id).is_some_and(|t| {
+                            (t.handle.safepoint_flags.load(Ordering::Acquire)
+                                & (crate::vm::thread::BIT_STOP_INTERRUPT
+                                    | crate::vm::thread::BIT_STOP_ABORT))
+                                != 0
+                        });
                     if expired || flag_set || finished || stopped {
                         self.scratch_woken.push(*fiber_id);
                     }
@@ -734,7 +746,11 @@ mod imp {
                                         self.tasks.insert(id, task);
                                         self.sleep_queue.push(Reverse((deadline, id)));
                                     }
-                                    FiberYieldReason::WaitThread { target, deadline } => {
+                                    FiberYieldReason::WaitThread {
+                                        target,
+                                        deadline,
+                                        wake_on_stop,
+                                    } => {
                                         if target.get_state() == ThreadState::Terminated {
                                             self.tasks.insert(id, task);
                                             self.ready_queue.push_back(id);
@@ -755,6 +771,7 @@ mod imp {
                                                     target,
                                                     wake_flag,
                                                     deadline,
+                                                    wake_on_stop,
                                                 },
                                             );
                                         }

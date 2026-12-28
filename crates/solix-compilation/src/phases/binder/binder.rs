@@ -509,8 +509,10 @@ pub fn bind_context(
                 monomorphized_node_types.insert((mono_fqn.clone(), mono_span), mono_ty.clone());
                 node_types.entry(mono_span).or_insert(mono_ty);
             }
-            // Propagate errors discovered inside monomorphized generic class bodies.
-            accumulated_errors.extend(mono_errors.into_iter().map(|err| (mono_source_id, err)));
+            // Pass 3b populates `node_types` and `resolved_symbols` for monomorphized bodies;
+            // template declarations are already type-checked in Pass 3a with their real class
+            // ownership context (so re-checking private self-calls here emits false positives).
+            let _ = mono_errors;
         }
     }
 

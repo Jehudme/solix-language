@@ -5214,7 +5214,7 @@ fn translate_function(
                     } else {
                         eq
                     };
-                    vars.def(&mut builder, inst.dst(), RegType::I32, res);
+                    vars.def_bool(&mut builder, inst.dst(), res);
                 } else {
                     let lhs = vars.use_val(&mut builder, inst.src1(), RegType::I32);
                     let rhs = vars.use_val(&mut builder, inst.src2(), RegType::I32);
@@ -5232,7 +5232,7 @@ fn translate_function(
                     };
                     let cmp = builder.ins().icmp(cc, lhs, rhs);
                     let res = builder.ins().uextend(types::I32, cmp);
-                    vars.def(&mut builder, inst.dst(), RegType::I32, res);
+                    vars.def_bool(&mut builder, inst.dst(), res);
                 }
             }
             OpCode::EqI64
@@ -5261,7 +5261,7 @@ fn translate_function(
                 };
                 let cmp = builder.ins().icmp(cc, lhs, rhs);
                 let res = builder.ins().uextend(types::I32, cmp);
-                vars.def(&mut builder, inst.dst(), RegType::I32, res);
+                vars.def_bool(&mut builder, inst.dst(), res);
             }
             OpCode::EqF64
             | OpCode::NeqF64
@@ -5281,7 +5281,7 @@ fn translate_function(
                 };
                 let cmp = builder.ins().fcmp(cc, lhs, rhs);
                 let res = builder.ins().uextend(types::I32, cmp);
-                vars.def(&mut builder, inst.dst(), RegType::I32, res);
+                vars.def_bool(&mut builder, inst.dst(), res);
             }
             OpCode::ConvIToF => {
                 let src_ty = inst_ty.src_ty.unwrap_or(RegType::I32);
@@ -5456,7 +5456,11 @@ fn translate_function(
                             _ => src,
                         },
                     };
-                    vars.def(&mut builder, inst.dst(), dst_ty, res);
+                    if tag == 11 && dst_ty == RegType::I32 {
+                        vars.def_bool(&mut builder, inst.dst(), res);
+                    } else {
+                        vars.def(&mut builder, inst.dst(), dst_ty, res);
+                    }
                 }
             }
             OpCode::Jump | OpCode::Switch => {
@@ -6155,7 +6159,7 @@ fn translate_function(
                                     .load(types::I8, MemFlagsData::new(), ptr, field_off);
                             let nz = builder.ins().icmp_imm_s(IntCC::NotEqual, raw, 0);
                             let val = builder.ins().uextend(types::I32, nz);
-                            vars.def(&mut builder, inst.dst(), RegType::I32, val);
+                            vars.def_bool(&mut builder, inst.dst(), val);
                         }
                         24 => {
                             let raw =
@@ -6299,7 +6303,7 @@ fn translate_function(
                     builder.ins().icmp(cc, lhs, rhs)
                 };
                 let res = builder.ins().uextend(types::I32, cmp);
-                vars.def(&mut builder, inst.dst(), RegType::I32, res);
+                vars.def_bool(&mut builder, inst.dst(), res);
             }
             OpCode::EqString | OpCode::NeqString => {
                 let lhs = vars.use_val(&mut builder, inst.src1(), RegType::Ref);
@@ -6418,7 +6422,7 @@ fn translate_function(
                 } else {
                     builder.ins().bxor_imm_u(eq_res, 1)
                 };
-                vars.def(&mut builder, inst.dst(), RegType::I32, res);
+                vars.def_bool(&mut builder, inst.dst(), res);
             }
             OpCode::ArrayLength => {
                 use crate::memory::BlockTag;
@@ -6952,8 +6956,8 @@ fn translate_function(
                     builder.ins().jump(done_blk, &[]);
 
                     builder.switch_to_block(done_blk);
-                    opt_state.checked_array_bounds =
-                        Some((inst.dst(), inst.src1(), arr_ptr, elem_sz, elem_ty_tag_u));
+                    // Slow path can mutate/reallocate heap state, so never cache pre-call `arr_ptr`.
+                    opt_state.checked_array_bounds = None;
                 }
             }
             OpCode::GetArrayJumpIfFalse | OpCode::GetArrayJumpIfTrue => {
@@ -8329,7 +8333,7 @@ fn translate_function(
                 let res_i8 = builder.inst_results(call)[0];
                 emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
                 let res_i32 = builder.ins().uextend(types::I32, res_i8);
-                vars.def(&mut builder, inst.dst(), RegType::I32, res_i32);
+                vars.def_bool(&mut builder, inst.dst(), res_i32);
             }
             OpCode::Instanceof => {
                 use crate::memory::BlockTag;
@@ -8349,7 +8353,7 @@ fn translate_function(
                         (0u8, resolved_vt)
                     } else {
                         let zero_i32 = builder.ins().iconst(types::I32, 0);
-                        vars.def(&mut builder, inst.dst(), RegType::I32, zero_i32);
+                        vars.def_bool(&mut builder, inst.dst(), zero_i32);
                         continue;
                     }
                 } else {
@@ -8442,7 +8446,7 @@ fn translate_function(
 
                     builder.switch_to_block(merge_blk);
                     let res_i32 = builder.block_params(merge_blk)[0];
-                    vars.def(&mut builder, inst.dst(), RegType::I32, res_i32);
+                    vars.def_bool(&mut builder, inst.dst(), res_i32);
                 } else {
                     let raw_val = encode_raw_word(&mut builder, src_val, src_ty);
                     let ty_code_val = builder
@@ -8457,7 +8461,7 @@ fn translate_function(
                     let res_i8 = builder.inst_results(call)[0];
                     emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
                     let res_i32 = builder.ins().uextend(types::I32, res_i8);
-                    vars.def(&mut builder, inst.dst(), RegType::I32, res_i32);
+                    vars.def_bool(&mut builder, inst.dst(), res_i32);
                 }
             }
             OpCode::UnpackCaptures => {
@@ -10870,7 +10874,7 @@ fn try_emit_direct_native_call(
                 let non_zero = builder.ins().icmp_imm_s(IntCC::NotEqual, raw_i8, 0);
                 let norm_i32 = builder.ins().uextend(types::I32, non_zero);
                 if !is_tail {
-                    vars.def(builder, call_dst as u16, RegType::I32, norm_i32);
+                    vars.def_bool(builder, call_dst as u16, norm_i32);
                 }
                 encode_raw_word(builder, norm_i32, RegType::I32)
             }

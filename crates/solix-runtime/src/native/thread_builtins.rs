@@ -861,6 +861,7 @@ fn native_join(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtime
                 crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::WaitThread {
                     target: Arc::clone(&target),
                     deadline: None,
+                    wake_on_stop: true,
                 });
         }
         drop(_join_guard);
@@ -941,6 +942,7 @@ fn native_join_timeout(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value,
                 crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::WaitThread {
                     target: Arc::clone(&target),
                     deadline,
+                    wake_on_stop: true,
                 });
         }
         drop(_join_guard);

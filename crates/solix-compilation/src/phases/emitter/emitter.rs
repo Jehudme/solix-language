@@ -3869,6 +3869,7 @@ impl<'ctx> Emitter<'ctx> {
         let target_hint = self.resolve_assignment_target_local(expr);
         let temp = self.emit_expression(expr, target_hint)?;
         if self.is_reference_expr(expr)
+            && !self.is_borrowed_reference(expr)
             && matches!(
                 expr,
                 Expression::MethodCall { .. }
@@ -4154,6 +4155,20 @@ impl<'ctx> Emitter<'ctx> {
                         Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
                         Some(span),
                     );
+                } else if dst.is_none()
+                    && value_type.is_reference_type()
+                    && !self.is_borrowed_reference(value)
+                {
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
+                        Some(span),
+                    );
+                    if !self.try_temp_ref_stack.is_empty() {
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadNull, 0, r_val, 0),
+                            Some(span),
+                        );
+                    }
                 }
                 self.allocator.free_temp(r_val);
                 return Ok(());
@@ -4183,6 +4198,20 @@ impl<'ctx> Emitter<'ctx> {
                         Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
                         Some(span),
                     );
+                } else if dst.is_none()
+                    && value_type.is_reference_type()
+                    && !self.is_borrowed_reference(value)
+                {
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
+                        Some(span),
+                    );
+                    if !self.try_temp_ref_stack.is_empty() {
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadNull, 0, r_val, 0),
+                            Some(span),
+                        );
+                    }
                 }
                 self.allocator.free_temp(r_val);
                 return Ok(());
@@ -4227,6 +4256,23 @@ impl<'ctx> Emitter<'ctx> {
             } else {
                 let mangled_static = self.mangle_extern_static_symbol(&full_sym);
                 let const_idx = self.pool.add_string(&mangled_static)?;
+                if !matches!(operator, TokenKind::OperatorAssign) {
+                    let r_cur = self.allocator.alloc_temp()?;
+                    self.emit_instruction(
+                        Instruction::format_b(OpCode::GetStaticGlobal, 0, r_cur, const_idx as u32),
+                        Some(*mem_span),
+                    );
+                    let operand_type = self.query_type(target.span());
+                    let op = self.select_compound_opcode(operator, &operand_type);
+                    let r_calc = self.allocator.alloc_temp()?;
+                    self.emit_instruction(
+                        Instruction::format_a(op, 0, r_calc, r_cur, r_val),
+                        Some(span),
+                    );
+                    self.allocator.free_temp(r_cur);
+                    self.allocator.free_temp(r_val);
+                    r_val = r_calc;
+                }
                 self.emit_instruction(
                     Instruction::format_b(OpCode::SetStaticGlobal, 0, r_val, const_idx as u32),
                     Some(*mem_span),
@@ -4239,6 +4285,20 @@ impl<'ctx> Emitter<'ctx> {
                     Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
                     Some(span),
                 );
+            } else if dst.is_none()
+                && self.query_type(value.span()).is_reference_type()
+                && !self.is_borrowed_reference(value)
+            {
+                self.emit_instruction(
+                    Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
+                    Some(*mem_span),
+                );
+                if !self.try_temp_ref_stack.is_empty() {
+                    self.emit_instruction(
+                        Instruction::format_b(OpCode::LoadNull, 0, r_val, 0),
+                        Some(*mem_span),
+                    );
+                }
             }
             self.allocator.free_temp(r_val);
         } else if let Expression::MemberAccess {

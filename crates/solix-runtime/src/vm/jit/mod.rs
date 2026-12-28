@@ -1421,13 +1421,16 @@ pub(crate) fn try_invoke_jit(
                             len > 64 && len <= 4096
                         })
                     {
-                        let _ = vm.jit_shared.enqueue_bg_compile(BgCompileRequest {
+                        let enqueued = vm.jit_shared.enqueue_bg_compile(BgCompileRequest {
                             context: std::sync::Arc::clone(&vm.context),
                             shared: std::sync::Arc::clone(&vm.jit_shared),
                             engine: std::sync::Arc::clone(&vm.jit_engine),
                             func_id,
                             osr_pc: None,
                         });
+                        if !enqueued {
+                            shared_state.store(JitSharedTable::STATE_PENDING, Ordering::Release);
+                        }
                         return None;
                     }
                 }
@@ -1440,6 +1443,10 @@ pub(crate) fn try_invoke_jit(
                     if engine_guard.is_none() {
                         let Some(engine) = JitEngine::try_new(vm) else {
                             vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                            if let Some(shared_state) = vm.jit_shared.states.get(idx) {
+                                shared_state
+                                    .store(JitSharedTable::STATE_UNSUPPORTED, Ordering::Release);
+                            }
                             if vm.jit_strict {
                                 return Some(Err(jit_strict_trap(
                                     vm,
@@ -1454,6 +1461,10 @@ pub(crate) fn try_invoke_jit(
                     let engine = engine_guard.as_mut()?;
                     let Some(slot) = engine.slots.get_mut(idx) else {
                         vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                        if let Some(shared_state) = vm.jit_shared.states.get(idx) {
+                            shared_state
+                                .store(JitSharedTable::STATE_UNSUPPORTED, Ordering::Release);
+                        }
                         if vm.jit_strict {
                             return Some(Err(jit_strict_trap(vm, func_id, "missing JIT slot")));
                         }

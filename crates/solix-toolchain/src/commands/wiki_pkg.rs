@@ -664,11 +664,22 @@ fn collect_archive_and_deps(
 
     let mut manifest_yaml: Option<String> = None;
     for index in 0..zip_reader.len() {
-        let mut entry = zip_reader.by_index(index)?;
+        let entry = zip_reader.by_index(index)?;
         let entry_name = entry.name()?.replace('\\', "/");
         if entry_name == "manifest.yaml" || entry_name == "manifest.yml" {
-            let mut text = String::new();
-            entry.read_to_string(&mut text)?;
+            const MAX_PACKAGED_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+            let mut manifest_bytes = Vec::new();
+            entry
+                .take(MAX_PACKAGED_MANIFEST_BYTES + 1)
+                .read_to_end(&mut manifest_bytes)?;
+            if manifest_bytes.len() as u64 > MAX_PACKAGED_MANIFEST_BYTES {
+                bail!(
+                    "Packaged manifest '{entry_name}' exceeds maximum size ({MAX_PACKAGED_MANIFEST_BYTES} bytes)"
+                );
+            }
+            let text = String::from_utf8(manifest_bytes).with_context(|| {
+                format!("Packaged manifest '{entry_name}' is not valid UTF-8")
+            })?;
             manifest_yaml = Some(text);
             break;
         }

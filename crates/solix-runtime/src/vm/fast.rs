@@ -2821,22 +2821,34 @@ impl VirtualMachine {
                 {
                     crate::memory::arc::inc_ref(&mut self.heap, child_addr)?;
                 }
-                let old_raw = if is_weak && self.heap.is_multithreaded() {
+                let swap_res = if is_weak && self.heap.is_multithreaded() {
                     let target_addr = if let Value::Ref(addr) = val { addr } else { 0 };
                     self.heap.write_weak_slot_mt(
                         obj_addr,
                         field_addr,
                         target_addr,
                         val.to_raw_u64(),
-                    )?
+                    )
                 } else if self.heap.is_multithreaded() {
                     self.heap
                         .buffer
-                        .atomic_swap_u64(field_addr as usize, val.to_raw_u64())?
+                        .atomic_swap_u64(field_addr as usize, val.to_raw_u64())
                 } else {
-                    let prev = self.heap.read_u64(field_addr).unwrap_or(0);
-                    self.heap.write_u64(field_addr, val.to_raw_u64())?;
-                    prev
+                    self.heap
+                        .read_u64(field_addr)
+                        .and_then(|prev| self.heap.write_u64(field_addr, val.to_raw_u64()).map(|()| prev))
+                };
+                let old_raw = match swap_res {
+                    Ok(prev) => prev,
+                    Err(err) => {
+                        if let Value::Ref(child_addr) = val
+                            && !is_weak
+                            && child_addr > 0
+                        {
+                            let _ = self.release_reference_cold(child_addr);
+                        }
+                        return Err(VmTrap::from_error(err));
+                    }
                 };
                 let old_val = Value::from_raw_u64(old_raw);
                 if is_weak && !self.heap.is_multithreaded() {
@@ -2941,21 +2953,38 @@ impl VirtualMachine {
                 }
             }
         }
-        if (is_reference_element || is_boxed_element)
+        let retained_new = if (is_reference_element || is_boxed_element)
             && !is_move
             && let Value::Ref(child_addr) = val
             && child_addr > 0
         {
             crate::memory::arc::inc_ref(&mut self.heap, child_addr).map_err(VmTrap::from_error)?;
-        }
+            Some(child_addr)
+        } else {
+            None
+        };
+        let release_on_err = |vm: &mut Self| {
+            if let Some(child_addr) = retained_new {
+                let _ = vm.release_reference_cold(child_addr);
+            } else if is_move
+                && (is_reference_element || is_boxed_element)
+                && let Value::Ref(child_addr) = val
+                && child_addr > 0
+            {
+                let _ = vm.release_reference_cold(child_addr);
+            }
+        };
 
         let old_child = if is_boxed_element && elem_size == 8 {
             let new_word = val.to_raw_u64();
             let old_raw = if self.heap.is_multithreaded() {
-                self.heap
-                    .buffer
-                    .atomic_swap_u64(elem_offset, new_word)
-                    .map_err(VmTrap::from_error)?
+                match self.heap.buffer.atomic_swap_u64(elem_offset, new_word) {
+                    Ok(prev) => prev,
+                    Err(err) => {
+                        release_on_err(self);
+                        return Err(VmTrap::from_error(err));
+                    }
+                }
             } else {
                 let elem_ptr = unsafe { self.heap.buffer.as_mut_ptr().add(elem_offset) };
                 let prev =
@@ -2974,6 +3003,7 @@ impl VirtualMachine {
                 Value::Ref(addr) => u64::from(addr),
                 Value::FnPtr(_) => val.to_raw_u64(),
                 _ => {
+                    release_on_err(self);
                     return Err(VmTrap::from_error(RuntimeError::TypeMismatch {
                         expected: "reference".to_string(),
                         found: val.type_name().to_string(),
@@ -2981,10 +3011,13 @@ impl VirtualMachine {
                 }
             };
             let old_raw = if self.heap.is_multithreaded() {
-                self.heap
-                    .buffer
-                    .atomic_swap_u64(elem_offset, new_word)
-                    .map_err(VmTrap::from_error)?
+                match self.heap.buffer.atomic_swap_u64(elem_offset, new_word) {
+                    Ok(prev) => prev,
+                    Err(err) => {
+                        release_on_err(self);
+                        return Err(VmTrap::from_error(err));
+                    }
+                }
             } else {
                 let elem_ptr = unsafe { self.heap.buffer.as_mut_ptr().add(elem_offset) };
                 let prev =
@@ -7670,7 +7703,7 @@ impl VirtualMachine {
                                     )?;
                                     reload_frame!();
                                 }
-                            } else if tag_nibble == BlockTag::ObjectPod as u8 {
+                            } else if ref_count == 1 && tag_nibble == BlockTag::ObjectPod as u8 {
                                 let payload_size = unsafe {
                                     u32::from_le(std::ptr::read_unaligned(
                                         self.heap.buffer.as_ptr().add(addr_usize - 8).cast::<u32>(),

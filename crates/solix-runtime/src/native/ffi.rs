@@ -926,12 +926,23 @@ fn resolve_field_by_offset(
     (byte_offset, field_tag)
 }
 
+fn is_valid_object_handle(vm_instance: &VirtualMachine, object_address: u32) -> bool {
+    object_address != 0
+        && vm_instance
+            .heap
+            .read_header(object_address)
+            .is_ok_and(|header| matches!(header.tag, BlockTag::Object | BlockTag::ObjectPod))
+}
+
 fn read_field_i32_resolved(
     vm_instance: &VirtualMachine,
     object_address: u32,
     actual_offset: u32,
     field_tag: u8,
 ) -> i32 {
+    if !is_valid_object_handle(vm_instance, object_address) {
+        return 0;
+    }
     let Some(field_addr) = object_address.checked_add(actual_offset) else {
         return 0;
     };
@@ -955,6 +966,9 @@ fn write_field_i32_resolved(
     field_tag: u8,
     value: i32,
 ) {
+    if !is_valid_object_handle(vm_instance, object_address) {
+        return;
+    }
     let Some(field_addr) = object_address.checked_add(actual_offset) else {
         return;
     };
@@ -1628,7 +1642,10 @@ pub unsafe extern "C" fn solix_vm_array_len(vm_context: *mut c_void, array_addre
     let header_result = vm_instance.heap.read_header(array_address);
     match header_result {
         Ok(header) if header.tag == BlockTag::String => header.size,
-        _ => vm_instance.heap.read_u32(array_address).unwrap_or(0),
+        Ok(header) if header.tag.is_array_header_layout() => {
+            vm_instance.heap.read_u32(array_address).unwrap_or(0)
+        }
+        _ => 0,
     }
 }
 
@@ -1866,6 +1883,9 @@ fn read_field_u64_impl(
     actual_offset: u32,
     field_tag: u8,
 ) -> u64 {
+    if !is_valid_object_handle(vm_instance, object_address) {
+        return 0;
+    }
     let Some(field_addr) = object_address.checked_add(actual_offset) else {
         return 0;
     };
@@ -1897,6 +1917,9 @@ fn write_field_u64_impl(
     field_tag: u8,
     raw_value: u64,
 ) {
+    if !is_valid_object_handle(vm_instance, object_address) {
+        return;
+    }
     let Some(field_addr) = object_address.checked_add(actual_offset) else {
         return;
     };

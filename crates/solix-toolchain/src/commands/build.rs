@@ -238,12 +238,13 @@ fn execute_declarative_build(
     let profile_dir = build_root.join(&resolved_profile.name);
     let output_slxp = profile_dir.join(format!("{}.slxp", manifest_data.configuration.name));
 
+    let pre_mutation_profile = resolved_profile.clone();
     if !args.force {
         let current_fp = compute_build_fingerprint(
             args,
             project_root,
             manifest_path,
-            resolved_profile,
+            &pre_mutation_profile,
             &output_slxp,
         )?;
         let fp_path = profile_dir.join(".build_fingerprint.json");
@@ -538,7 +539,7 @@ fn execute_declarative_build(
         args,
         project_root,
         manifest_path,
-        &resolved_profile,
+        &pre_mutation_profile,
         &output_slxp,
     ) {
         let _ = save_json_fingerprint(&profile_dir.join(".build_fingerprint.json"), &final_fp);
@@ -3349,6 +3350,9 @@ fn compute_build_fingerprint(
         "strip_dead_code": args.strip_dead_code,
         "no_strip_dead_code": args.no_strip_dead_code,
         "disasm": args.disasm,
+        "docs": args.docs,
+        "no_docs": args.no_docs,
+        "flags": args.flags,
     });
     let profile_hash = sha256_hex(profile_payload.to_string().as_bytes());
 

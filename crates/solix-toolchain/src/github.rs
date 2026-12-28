@@ -155,7 +155,15 @@ fn download_url_bytes(url: &str) -> Result<Vec<u8>> {
             .with_context(|| format!("Failed to read local mock URL '{}'", path.display()));
     }
     let mut cmd = create_process_command(Path::new("curl"));
-    cmd.args(["-fsSL", url]);
+    cmd.arg("-fsSL")
+        .arg("--proto")
+        .arg("=https,http")
+        .arg("--proto-redir")
+        .arg("=https,http")
+        .arg("--max-filesize")
+        .arg("16777216")
+        .arg("--")
+        .arg(url);
     let output = cmd
         .output()
         .with_context(|| format!("Failed to invoke curl for '{url}'"))?;

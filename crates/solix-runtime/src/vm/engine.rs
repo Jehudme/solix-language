@@ -1971,14 +1971,21 @@ impl VirtualMachine {
             for ((parent_addr, child_addr), decremented_count) in &batch.trial_decrements {
                 if live_reclaimed.contains(parent_addr)
                     && live_reclaimed.contains(child_addr)
-                    && let Ok(mut child_header) = self.heap.read_header(*child_addr)
-                    && child_header.ref_count != crate::memory::layout::MAX_REF_COUNT
                 {
-                    child_header.ref_count = child_header
-                        .ref_count
-                        .saturating_add(*decremented_count)
-                        .min(crate::memory::layout::MAX_REF_COUNT.saturating_sub(1));
-                    let _ = self.heap.write_header(*child_addr, child_header);
+                    if self.heap.is_multithreaded() {
+                        let _ = self
+                            .heap
+                            .buffer
+                            .atomic_add_ref(*child_addr, *decremented_count);
+                    } else if let Ok(mut child_header) = self.heap.read_header(*child_addr)
+                        && child_header.ref_count != crate::memory::layout::MAX_REF_COUNT
+                    {
+                        child_header.ref_count = child_header
+                            .ref_count
+                            .saturating_add(*decremented_count)
+                            .min(crate::memory::layout::MAX_REF_COUNT.saturating_sub(1));
+                        let _ = self.heap.write_header(*child_addr, child_header);
+                    }
                 }
             }
         }

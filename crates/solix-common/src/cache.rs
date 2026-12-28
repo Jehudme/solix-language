@@ -262,13 +262,7 @@ impl FilesystemPackageCache {
         &self.cache_root
     }
 
-    fn package_entry_dir(
-        &self,
-        package_name: &str,
-        version: PackageVersion,
-        source_archive_path: &Path,
-    ) -> PathBuf {
-        let discriminator = archive_cache_discriminator(source_archive_path);
+    fn safe_package_segment(package_name: &str) -> String {
         let safe_name: String = package_name
             .chars()
             .map(|ch| {
@@ -279,11 +273,21 @@ impl FilesystemPackageCache {
                 }
             })
             .collect();
-        let safe_name = if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
+        if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
             "package".to_string()
         } else {
             safe_name
-        };
+        }
+    }
+
+    fn package_entry_dir(
+        &self,
+        package_name: &str,
+        version: PackageVersion,
+        source_archive_path: &Path,
+    ) -> PathBuf {
+        let discriminator = archive_cache_discriminator(source_archive_path);
+        let safe_name = Self::safe_package_segment(package_name);
         self.cache_root
             .join(format!("{safe_name}-{version}-{discriminator}"))
     }
@@ -298,7 +302,8 @@ impl PackageCache for FilesystemPackageCache {
     ) -> Result<Option<BinaryProgram>, EmissionError> {
         let entry_dir = self.package_entry_dir(package_name, version, source_archive_path);
         let meta_file = entry_dir.join("meta.json");
-        let binary_file = entry_dir.join("bin").join(format!("{package_name}.slxb"));
+        let safe_name = Self::safe_package_segment(package_name);
+        let binary_file = entry_dir.join("bin").join(format!("{safe_name}.slxb"));
 
         if !meta_file.exists() || !binary_file.exists() {
             return Ok(None);
@@ -415,9 +420,10 @@ impl PackageCache for FilesystemPackageCache {
 
         static CACHE_WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq_id = CACHE_WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let target_binary = bin_dir.join(format!("{package_name}.slxb"));
+        let safe_name = Self::safe_package_segment(package_name);
+        let target_binary = bin_dir.join(format!("{safe_name}.slxb"));
         let temp_binary = bin_dir.join(format!(
-            "{package_name}.slxb.{}.{}.tmp",
+            "{safe_name}.slxb.{}.{}.tmp",
             std::process::id(),
             seq_id
         ));
