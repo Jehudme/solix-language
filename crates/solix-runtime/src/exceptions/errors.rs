@@ -175,6 +175,12 @@ pub enum RuntimeError {
     /// Execution exceeded the configured instruction / opcode budget.
     #[error("instruction budget exceeded: executed {executed} instructions (limit {budget})")]
     InstructionBudgetExceeded { budget: u64, executed: u64 },
+
+    /// Host-side runtime control operation invoked when `controllable` and metering are disabled.
+    #[error(
+        "Runtime control operation '{operation}' requires RuntimeOptions::with_controllable(true) or active metering"
+    )]
+    ControlDisabled { operation: &'static str },
 }
 
 /// Canonical numerical error codes emitted on abnormal VM termination.
@@ -247,6 +253,8 @@ pub enum RuntimeErrorCode {
     LockStateError = 34,
     /// Execution exceeded the configured instruction / opcode budget.
     InstructionBudgetExceeded = 35,
+    /// Host-side runtime control operation invoked while disabled.
+    ControlDisabled = 36,
 }
 
 impl RuntimeErrorCode {
@@ -293,6 +301,7 @@ impl RuntimeErrorCode {
             Self::LockPoisoned => "R0033",
             Self::LockStateError => "R0034",
             Self::InstructionBudgetExceeded => "R0035",
+            Self::ControlDisabled => "R0036",
         }
     }
 }
@@ -351,6 +360,7 @@ impl RuntimeError {
             Self::LockPoisoned { .. } => RuntimeErrorCode::LockPoisoned,
             Self::LockStateError { .. } => RuntimeErrorCode::LockStateError,
             Self::InstructionBudgetExceeded { .. } => RuntimeErrorCode::InstructionBudgetExceeded,
+            Self::ControlDisabled { .. } => RuntimeErrorCode::ControlDisabled,
         }
     }
 }

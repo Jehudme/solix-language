@@ -24,6 +24,8 @@ pub const BIT_STW_PAUSE: u32 = 1 << 2;
 pub const BIT_INTERRUPT_DELIVERED: u32 = 1 << 3;
 /// Safepoint flag bit: Cooperative fiber yield requested.
 pub const BIT_COOPERATIVE_YIELD: u32 = 1 << 4;
+/// Safepoint flag bit: Host-side `RuntimeController::pause()` requested.
+pub const BIT_HOST_PAUSE: u32 = 1 << 5;
 
 /// Default safepoint countdown interval between atomic safepoint polls (interpreter & JIT).
 pub const DEFAULT_SAFEPOINT_POLL_INTERVAL: u32 = 256;

@@ -2,6 +2,7 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod control;
 pub mod debug;
 pub mod engine;
 pub mod fast;
@@ -14,6 +15,8 @@ pub mod fiber;
 pub mod jit;
 pub mod platform_thread;
 pub mod thread;
+
+pub use control::{ManagedRuntime, RuntimeController, RuntimeLifecycleState};
 
 /// Restores `SOLIX_RESOURCE_ROOT` and `SOLIX_CONTAINER_KIND` when VM execution finishes.
 pub struct ScopedContainerEnvGuard {

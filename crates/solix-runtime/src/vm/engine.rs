@@ -228,6 +228,8 @@ pub struct VirtualMachine {
     pub(crate) gas_remaining: i64,
     /// Optional unified opcode budget & rate-limiting state (`None` = zero overhead).
     pub(crate) metering: Option<MeteringState>,
+    /// Shared host-side controller coordination state for this execution tree.
+    pub(crate) control: Arc<crate::vm::control::RuntimeControlState>,
     /// Lazily initialized Cranelift JIT engine (only present on supported native JIT targets).
     #[cfg(all(
         feature = "jit",
@@ -272,6 +274,8 @@ pub(crate) struct MeteringState {
     pub reserved_budget: u64,
     /// Value of `gas_remaining` at the start of the current slice.
     pub current_slice_ops: u64,
+    /// Last observed `rate_limit_generation` from `RuntimeControlState`.
+    pub observed_rate_gen: u64,
 }
 
 impl MeteringState {
@@ -284,39 +288,53 @@ impl MeteringState {
         }
     }
 
-    /// Initializes `(initial_gas, Option<MeteringState>)` from resolved runtime options.
+    /// Initializes `(initial_gas, Option<MeteringState>)` from a [`RuntimeControlState`].
     #[must_use]
-    pub(crate) fn from_options(
-        instruction_budget: Option<u64>,
-        rate_limit_ops_per_sec: Option<u64>,
+    pub(crate) fn from_control(
+        control: &crate::vm::control::RuntimeControlState,
     ) -> (i64, Option<Self>) {
-        if instruction_budget.is_none() && rate_limit_ops_per_sec.is_none() {
+        if !control.is_enabled() {
             return (i64::MAX, None);
         }
+        let rate_limit_ops_per_sec = control.rate_limit_ops_per_sec();
+        let observed_rate_gen = control.rate_limit_generation();
         let slice_size = Self::compute_slice_size(rate_limit_ops_per_sec);
+        let budget_opt = if control.budget_enabled() {
+            Some(control.budget_limit())
+        } else {
+            None
+        };
+        let budget_arc = control.budget_remaining_arc();
         let (budget_remaining, reserved_budget, current_slice_ops, initial_gas) =
-            match instruction_budget {
-                Some(budget) => {
-                    let initial_take = budget.min(slice_size);
-                    let remaining = budget.saturating_sub(initial_take);
-                    (
-                        Some(Arc::new(std::sync::atomic::AtomicU64::new(remaining))),
-                        initial_take,
-                        initial_take,
-                        i64::try_from(initial_take).unwrap_or(i64::MAX),
-                    )
-                }
-                None => (
-                    None,
+            if control.budget_enabled() {
+                let mut initial_take = 0u64;
+                let _ = budget_arc.try_update(
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                    |cur| {
+                        let take = cur.min(slice_size);
+                        initial_take = take;
+                        Some(cur - take)
+                    },
+                );
+                (
+                    Some(budget_arc),
+                    initial_take,
+                    initial_take,
+                    i64::try_from(initial_take).unwrap_or(i64::MAX),
+                )
+            } else {
+                (
+                    Some(budget_arc),
                     0,
                     slice_size,
                     i64::try_from(slice_size).unwrap_or(i64::MAX),
-                ),
+                )
             };
         (
             initial_gas,
             Some(Self {
-                instruction_budget,
+                instruction_budget: budget_opt,
                 budget_remaining,
                 executed_instructions: 0,
                 rate_limit_ops_per_sec,
@@ -325,6 +343,7 @@ impl MeteringState {
                 slice_size,
                 reserved_budget,
                 current_slice_ops,
+                observed_rate_gen,
             }),
         )
     }
@@ -342,6 +361,7 @@ impl MeteringState {
             slice_size: self.slice_size,
             reserved_budget: 0,
             current_slice_ops: 0,
+            observed_rate_gen: self.observed_rate_gen,
         }
     }
 }
@@ -380,7 +400,14 @@ impl VirtualMachine {
         )
     }
 
-    /// Cold refill / pacing / budget-exhaustion handler shared by both the interpreter and JIT.
+    /// Returns a cloneable [`RuntimeController`](crate::vm::control::RuntimeController)
+    /// governing this execution tree (entry point plus all spawned threads/fibers).
+    #[must_use]
+    pub fn controller(&self) -> crate::vm::control::RuntimeController {
+        crate::vm::control::RuntimeController::new(Arc::clone(&self.control))
+    }
+
+    /// Cold refill / pacing / pause / stop / budget-exhaustion handler shared by both interpreter and JIT.
     #[cold]
     #[inline(never)]
     pub(crate) fn refill_or_trap_budget(&mut self) -> Result<(), crate::vm::fast::VmTrap> {
@@ -400,12 +427,67 @@ impl VirtualMachine {
             metering.executed_instructions =
                 metering.executed_instructions.saturating_add(consumed);
             metering.window_ops = metering.window_ops.saturating_add(consumed);
+            self.control.record_executed(consumed);
+        }
+
+        // Check host-side stop first so stopping while paused unwinds cleanly.
+        if self.control.stop_requested() {
+            metering.current_slice_ops = 0;
+            self.gas_remaining = 0;
+            self.pending_abort = true;
+            self.metering = Some(metering);
+            return Err(crate::vm::fast::VmTrap::from_error(
+                RuntimeError::ThreadAborted {
+                    thread_id: self.thread_handle.thread_id,
+                    reason: "Execution stopped by RuntimeController".to_string(),
+                },
+            ));
+        }
+
+        // Check host-side pause.
+        if self.control.pause_requested() {
+            if crate::vm::fiber::is_in_fiber() {
+                let _ = crate::vm::fiber::suspend_current(
+                    crate::vm::fiber::FiberYieldReason::HostPaused,
+                );
+            } else {
+                self.control.wait_if_host_paused(&self.thread_handle);
+            }
+            if self.control.stop_requested() {
+                metering.current_slice_ops = 0;
+                self.gas_remaining = 0;
+                self.pending_abort = true;
+                self.metering = Some(metering);
+                return Err(crate::vm::fast::VmTrap::from_error(
+                    RuntimeError::ThreadAborted {
+                        thread_id: self.thread_handle.thread_id,
+                        reason: "Execution stopped by RuntimeController".to_string(),
+                    },
+                ));
+            }
+        }
+
+        // Reload live rate-limit configuration; reset pacing window immediately on change.
+        let cur_rate_gen = self.control.rate_limit_generation();
+        if cur_rate_gen != metering.observed_rate_gen {
+            metering.observed_rate_gen = cur_rate_gen;
+            metering.rate_limit_ops_per_sec = self.control.rate_limit_ops_per_sec();
+            metering.slice_size =
+                MeteringState::compute_slice_size(metering.rate_limit_ops_per_sec);
+            metering.window_start = std::time::Instant::now();
+            metering.window_ops = 0;
         }
 
         // Reconcile any overshoot/unused budget against the shared atomic pool.
-        if let (Some(budget), Some(shared_rem)) =
-            (metering.instruction_budget, &metering.budget_remaining)
-        {
+        let budget_enabled = self.control.budget_enabled();
+        let budget_limit = self.control.budget_limit();
+        metering.instruction_budget = if budget_enabled {
+            Some(budget_limit)
+        } else {
+            None
+        };
+        let shared_rem = self.control.budget_remaining_arc();
+        if budget_enabled {
             if consumed > metering.reserved_budget {
                 let overshoot = consumed - metering.reserved_budget;
                 let mut exceeded = false;
@@ -425,7 +507,10 @@ impl VirtualMachine {
                     let executed = metering.executed_instructions;
                     self.metering = Some(metering);
                     return Err(crate::vm::fast::VmTrap::from_error(
-                        RuntimeError::InstructionBudgetExceeded { budget, executed },
+                        RuntimeError::InstructionBudgetExceeded {
+                            budget: budget_limit,
+                            executed,
+                        },
                     ));
                 }
             } else {
@@ -435,9 +520,11 @@ impl VirtualMachine {
                 }
                 metering.reserved_budget = 0;
             }
+        } else if metering.reserved_budget > 0 {
+            metering.reserved_budget = 0;
         }
 
-        // Apply rate-limit pacing when configured (yielding fiber when running inside a fiber).
+        // Apply live rate-limit pacing when configured (wakeable on rate change/pause/stop).
         if let Some(rate) = metering.rate_limit_ops_per_sec
             && rate > 0
             && metering.window_ops > 0
@@ -450,13 +537,25 @@ impl VirtualMachine {
             if expected > elapsed {
                 let sleep_dur = expected - elapsed;
                 if crate::vm::fiber::is_in_fiber() {
-                    let _ = crate::vm::fiber::suspend_current(
-                        crate::vm::fiber::FiberYieldReason::Sleep {
-                            deadline: std::time::Instant::now() + sleep_dur,
-                        },
-                    );
+                    let deadline = std::time::Instant::now() + sleep_dur;
+                    while std::time::Instant::now() < deadline {
+                        if self.control.stop_requested()
+                            || self.control.pause_requested()
+                            || self.control.rate_limit_generation() != metering.observed_rate_gen
+                        {
+                            break;
+                        }
+                        let step_deadline = deadline
+                            .min(std::time::Instant::now() + std::time::Duration::from_millis(10));
+                        let _ = crate::vm::fiber::suspend_current(
+                            crate::vm::fiber::FiberYieldReason::Sleep {
+                                deadline: step_deadline,
+                            },
+                        );
+                    }
                 } else {
-                    std::thread::sleep(sleep_dur);
+                    self.control
+                        .sleep_interruptible(sleep_dur, metering.observed_rate_gen);
                 }
             } else if elapsed >= std::time::Duration::from_secs(1) {
                 metering.window_start = std::time::Instant::now();
@@ -465,9 +564,7 @@ impl VirtualMachine {
         }
 
         // Reserve the next execution slice.
-        if let (Some(budget), Some(shared_rem)) =
-            (metering.instruction_budget, &metering.budget_remaining)
-        {
+        if self.control.budget_enabled() {
             let want = metering.slice_size;
             let mut granted = 0u64;
             let _ = shared_rem.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
@@ -481,9 +578,13 @@ impl VirtualMachine {
                 self.gas_remaining = 0;
                 self.pending_abort = true;
                 let executed = metering.executed_instructions;
+                let limit_now = self.control.budget_limit();
                 self.metering = Some(metering);
                 return Err(crate::vm::fast::VmTrap::from_error(
-                    RuntimeError::InstructionBudgetExceeded { budget, executed },
+                    RuntimeError::InstructionBudgetExceeded {
+                        budget: limit_now,
+                        executed,
+                    },
                 ));
             }
             metering.reserved_budget = granted;
@@ -534,6 +635,22 @@ impl VirtualMachine {
     /// reference encoding limit, heap allocation for string constants fails, or
     /// `RuntimeError::HeapMemoryCorruption` if writing string data or block headers fails.
     pub fn try_new(context: RuntimeContext) -> Result<Self, RuntimeError> {
+        let resolved_rate_limit = context.resolve_rate_limit().filter(|&rate| rate > 0);
+        let enabled = context.options.controllable
+            || context.options.instruction_budget.is_some()
+            || resolved_rate_limit.is_some();
+        let control = Arc::new(crate::vm::control::RuntimeControlState::new(
+            enabled,
+            context.options.instruction_budget,
+            resolved_rate_limit,
+        ));
+        Self::try_new_with_control(Arc::new(context), control)
+    }
+
+    pub(crate) fn try_new_with_control(
+        context: Arc<RuntimeContext>,
+        control: Arc<crate::vm::control::RuntimeControlState>,
+    ) -> Result<Self, RuntimeError> {
         let total_static = context.total_static_space;
         let heap_size = context.resolve_heap_size();
         let static_size = (total_static as usize).saturating_mul(8);
@@ -647,11 +764,10 @@ impl VirtualMachine {
 
         let entry_thread_mode = context.options.entry_thread_mode;
         let guest_thread_mode = context.resolve_guest_thread_mode();
-        let resolved_rate_limit = context.resolve_rate_limit().filter(|&rate| rate > 0);
-        let (init_gas, init_metering) =
-            MeteringState::from_options(context.options.instruction_budget, resolved_rate_limit);
+        let (init_gas, init_metering) = MeteringState::from_control(&control);
+        control.register_handle(&main_thread_handle);
         Ok(Self {
-            context: Arc::new(context),
+            context,
             func_code: Arc::new(func_code),
             heap,
             native_registry: Arc::new(native_registry),
@@ -711,6 +827,7 @@ impl VirtualMachine {
             pending_abort: false,
             gas_remaining: init_gas,
             metering: init_metering,
+            control,
             #[cfg(all(
                 feature = "jit",
                 any(target_arch = "x86_64", target_arch = "aarch64"),
@@ -740,6 +857,7 @@ impl VirtualMachine {
             Some(parent_metering) => (0i64, Some(parent_metering.fork_for_worker())),
             None => (i64::MAX, None),
         };
+        self.control.register_handle(&thread_handle);
         Self {
             context: Arc::clone(&self.context),
             func_code: Arc::clone(&self.func_code),
@@ -801,6 +919,7 @@ impl VirtualMachine {
             pending_abort: false,
             gas_remaining: init_gas,
             metering: init_metering,
+            control: Arc::clone(&self.control),
             #[cfg(all(
                 feature = "jit",
                 any(target_arch = "x86_64", target_arch = "aarch64"),
@@ -888,6 +1007,14 @@ impl VirtualMachine {
     #[must_use]
     pub fn new(context: RuntimeContext) -> Self {
         Self::try_new(context).expect("Failed to initialize VirtualMachine")
+    }
+
+    #[allow(clippy::expect_used)]
+    pub(crate) fn new_with_control(
+        context: Arc<RuntimeContext>,
+        control: Arc<crate::vm::control::RuntimeControlState>,
+    ) -> Self {
+        Self::try_new_with_control(context, control).expect("Failed to initialize VirtualMachine")
     }
 
     /// Constructs and initializes a `VirtualMachine`, executing all static `@init` initializers.
@@ -2614,11 +2741,13 @@ impl VirtualMachine {
     /// # Errors
     /// Returns `RuntimeError` on execution errors or unhandled exceptions.
     pub fn run(&mut self) -> Result<Value, RuntimeError> {
+        self.control.mark_running();
         let res = self.run_internal();
         if let Err(ref error) = res {
             self.exit_code = Some(error.error_code().as_i32());
             self.halted = true;
         }
+        self.control.mark_finished(res.is_ok());
         res
     }
 

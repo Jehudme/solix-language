@@ -859,6 +859,10 @@ pub struct RunPackageArgs {
     #[arg(long, value_name = "N")]
     pub instruction_budget: Option<u64>,
 
+    /// Enable the host-side RuntimeController (pause/resume/stop/restart and live rate/budget updates)
+    #[arg(long)]
+    pub controllable: bool,
+
     /// Override bytecode speed / rate limit (ops per second); defaults to smallest `.slxb` hint
     #[arg(long, value_name = "OPS_PER_SEC")]
     pub rate_limit: Option<u64>,
@@ -1005,6 +1009,10 @@ pub struct RunSourceArgs {
     #[arg(long, value_name = "N")]
     pub instruction_budget: Option<u64>,
 
+    /// Enable the host-side RuntimeController (pause/resume/stop/restart and live rate/budget updates)
+    #[arg(long)]
+    pub controllable: bool,
+
     /// Override bytecode speed / rate limit (ops per second); defaults to smallest `.slxb` hint
     #[arg(long, value_name = "OPS_PER_SEC")]
     pub rate_limit: Option<u64>,
@@ -1147,6 +1155,10 @@ pub struct RunArgs {
     /// Enforce a total bytecode instruction / opcode budget across execution
     #[arg(long, value_name = "N")]
     pub instruction_budget: Option<u64>,
+
+    /// Enable the host-side RuntimeController (pause/resume/stop/restart and live rate/budget updates)
+    #[arg(long)]
+    pub controllable: bool,
 
     /// Override bytecode speed / rate limit (ops per second); defaults to smallest `.slxb` hint
     #[arg(long, value_name = "OPS_PER_SEC")]

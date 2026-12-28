@@ -49,6 +49,8 @@ pub enum FiberYieldReason {
     },
     /// Waiting for an offloaded blocking native call on the lazy blocking worker pool.
     WaitBlocking { done_flag: Arc<AtomicBool> },
+    /// Host-side `RuntimeController::pause()` requested; scheduler parks until resumed/stopped.
+    HostPaused,
     /// Fiber completed execution (or trapped with a runtime error).
     Finished(Result<Value, RuntimeError>),
 }
@@ -647,6 +649,26 @@ mod imp {
             let vm_ptr = std::ptr::from_mut(vm);
 
             while !self.tasks.is_empty() {
+                // Host-side controller pause/stop coordination at scheduler boundary.
+                {
+                    let vm_ctrl = unsafe { &*vm_ptr };
+                    if vm_ctrl.control.stop_requested() {
+                        for task in self.tasks.values() {
+                            task.handle
+                                .safepoint_flags
+                                .fetch_or(crate::vm::thread::BIT_STOP_ABORT, Ordering::Release);
+                        }
+                    } else if vm_ctrl.control.pause_requested() {
+                        vm_ctrl.control.wait_scheduler_if_host_paused();
+                        if vm_ctrl.control.stop_requested() {
+                            for task in self.tasks.values() {
+                                task.handle
+                                    .safepoint_flags
+                                    .fetch_or(crate::vm::thread::BIT_STOP_ABORT, Ordering::Release);
+                            }
+                        }
+                    }
+                }
                 self.drain_expired_and_woken();
 
                 if let Some(fiber_id) = self.ready_queue.pop_front() {
@@ -737,7 +759,9 @@ mod imp {
                             } else {
                                 task.coroutine = Some(coroutine);
                                 match reason {
-                                    FiberYieldReason::Preempt | FiberYieldReason::YieldNow => {
+                                    FiberYieldReason::Preempt
+                                    | FiberYieldReason::YieldNow
+                                    | FiberYieldReason::HostPaused => {
                                         self.tasks.insert(id, task);
                                         self.ready_queue.push_back(id);
                                     }

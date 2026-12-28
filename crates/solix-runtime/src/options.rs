@@ -100,6 +100,10 @@ pub struct RuntimeOptions {
     /// Optional override for guest Solix `new Thread()` execution mode.
     /// When `None`, inherits the `.slxb` binary's preferred `thread_mode` (defaulting to `ThreadMode::Os`).
     pub guest_thread_mode: Option<ThreadMode>,
+    /// Enables the host-side `RuntimeController` (`pause`, `resume`, `stop`, `restart`,
+    /// and live `rate_limit` / `instruction_budget` updates). Auto-enabled when either
+    /// `instruction_budget` or `rate_limit` is set.
+    pub controllable: bool,
 }
 
 /// Callback type for capturing guest standard output streams.
@@ -147,6 +151,7 @@ impl PartialEq for RuntimeOptions {
             && self.max_threads == other.max_threads
             && self.entry_thread_mode == other.entry_thread_mode
             && self.guest_thread_mode == other.guest_thread_mode
+            && self.controllable == other.controllable
             && match (&self.solver, &other.solver) {
                 (Some(solver_a), Some(solver_b)) => Arc::ptr_eq(solver_a, solver_b),
                 (None, None) => true,
@@ -193,6 +198,7 @@ impl Default for RuntimeOptions {
             max_threads: None,
             entry_thread_mode: ThreadMode::Fiber,
             guest_thread_mode: None,
+            controllable: false,
         }
     }
 }
@@ -469,6 +475,14 @@ impl RuntimeOptions {
     #[must_use]
     pub fn with_cycle_budget_us(mut self, budget_us: u64) -> Self {
         self.cycle_budget_us = Some(budget_us);
+        self
+    }
+
+    /// Enables or disables the host-side `RuntimeController` (`pause`, `resume`, `stop`,
+    /// `restart`, and live `rate_limit` / `instruction_budget` modification).
+    #[must_use]
+    pub fn with_controllable(mut self, controllable: bool) -> Self {
+        self.controllable = controllable;
         self
     }
 }

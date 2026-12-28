@@ -9,7 +9,8 @@ use solix_common::bytecode::BinaryProgram;
 use solix_common::{JitMode, TargetKind, ThreadMode};
 use solix_compilation::{BuildProfile, CompilationOptions, CompilationPipeline};
 use solix_runtime::{
-    NativeCFunctionPtr, RuntimeContext, RuntimeOptions, SolixCValue, VirtualMachine,
+    ManagedRuntime, NativeCFunctionPtr, RuntimeContext, RuntimeController, RuntimeOptions,
+    SolixCValue, VirtualMachine,
 };
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -40,6 +41,8 @@ pub struct SolixVmOptions {
     pub entry_thread_mode: u32,
     pub instruction_budget: u64,
     pub rate_limit: u64,
+    pub controllable: u32,
+    pub _reserved: u32,
 }
 
 /// C-ABI `SolixCompileOptions` matching `embed/c/include/solix_embed.h`.
@@ -304,7 +307,7 @@ pub unsafe extern "C" fn solix_vm_new(
                 rt_opts.entry_point = Some(entry.to_string());
             }
             let supplied_size = opts_ref.struct_size as usize;
-            if supplied_size >= std::mem::size_of::<SolixVmOptions>() {
+            if supplied_size >= std::mem::offset_of!(SolixVmOptions, controllable) {
                 match opts_ref.thread_mode {
                     1 => rt_opts = rt_opts.with_guest_thread_mode(ThreadMode::Os),
                     2 => rt_opts = rt_opts.with_guest_thread_mode(ThreadMode::Fiber),
@@ -321,6 +324,9 @@ pub unsafe extern "C" fn solix_vm_new(
                 if opts_ref.rate_limit > 0 {
                     rt_opts = rt_opts.with_rate_limit(opts_ref.rate_limit);
                 }
+            }
+            if supplied_size >= std::mem::size_of::<SolixVmOptions>() {
+                rt_opts = rt_opts.with_controllable(opts_ref.controllable != 0);
             }
         }
 
@@ -733,4 +739,617 @@ pub unsafe extern "C" fn solix_compiler_compile_source_with_options(
         STATUS_OK
     }));
     res.unwrap_or(STATUS_ERR_PANIC)
+}
+
+/// Opaque cloneable controller handle exposed to C callers.
+pub struct SolixController {
+    inner: RuntimeController,
+}
+
+/// Opaque managed runtime handle exposed to C callers.
+pub struct SolixManagedRuntime {
+    inner: ManagedRuntime,
+    last_error: Option<CString>,
+}
+
+/// Returns a new owned `SolixController` handle bound to `vm`.
+///
+/// # Safety
+/// `vm` must be a valid pointer returned by `solix_vm_new` after `solix_vm_load_slxb`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_vm_controller(vm: *const SolixVm) -> *mut SolixController {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if vm.is_null() {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: `vm` was checked non-null.
+        let vm_ref = unsafe { &*vm };
+        let Some(inner_vm) = vm_ref.vm.as_ref() else {
+            return std::ptr::null_mut();
+        };
+        Box::into_raw(Box::new(SolixController {
+            inner: inner_vm.controller(),
+        }))
+    }));
+    res.unwrap_or(std::ptr::null_mut())
+}
+
+/// Destroys a `SolixController` handle. Safe to call with `NULL`.
+///
+/// # Safety
+/// `controller` must be `NULL` or returned by `solix_vm_controller` / `solix_managed_controller`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_controller_free(controller: *mut SolixController) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !controller.is_null() {
+            // SAFETY: Caller transfers ownership of `controller`.
+            drop(unsafe { Box::from_raw(controller) });
+        }
+    }));
+}
+
+/// Returns `true` when host control / metering is enabled on `controller`.
+///
+/// # Safety
+/// `controller` must be `NULL` or a valid `SolixController` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_controller_is_enabled(controller: *const SolixController) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        if controller.is_null() {
+            return false;
+        }
+        // SAFETY: `controller` was checked non-null.
+        unsafe { &*controller }.inner.is_enabled()
+    }))
+    .unwrap_or(false)
+}
+
+/// Returns the current `SolixLifecycleState` ordinal.
+///
+/// # Safety
+/// `controller` must be `NULL` or a valid `SolixController` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_controller_state(controller: *const SolixController) -> u32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if controller.is_null() {
+            return 0;
+        }
+        // SAFETY: `controller` was checked non-null.
+        u32::from(unsafe { &*controller }.inner.state() as u8)
+    }))
+    .unwrap_or(0)
+}
+
+/// Requests pause and waits until all runnable threads/fibers park.
+///
+/// # Safety
+/// `controller` must be a valid `SolixController` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_controller_pause(controller: *mut SolixController) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if controller.is_null() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `controller` was checked non-null.
+        match unsafe { &*controller }.inner.pause() {
+            Ok(()) => STATUS_OK,
+            Err(_) => STATUS_ERR_RUNTIME,
+        }
+    }))
+    .unwrap_or(STATUS_ERR_PANIC)
+}
+
+/// Requests pause and waits up to `timeout_ms` milliseconds.
+///
+/// # Safety
+/// `controller` must be a valid `SolixController` pointer; `out_paused` may be `NULL`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_controller_pause_timeout_ms(
+    controller: *mut SolixController,
+    timeout_ms: u64,
+    out_paused: *mut bool,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if controller.is_null() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `controller` was checked non-null.
+        match unsafe { &*controller }
+            .inner
+            .pause_timeout(std::time::Duration::from_millis(timeout_ms))
+        {
+            Ok(paused) => {
+                if !out_paused.is_null() {
+                    // SAFETY: `out_paused` was checked non-null.
+                    unsafe {
+                        *out_paused = paused;
+                    }
+                }
+                STATUS_OK
+            }
+            Err(_) => STATUS_ERR_RUNTIME,
+        }
+    }))
+    .unwrap_or(STATUS_ERR_PANIC)
+}
+
+/// Resumes all paused threads/fibers.
+///
+/// # Safety
+/// `controller` must be `NULL` or a valid `SolixController` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_controller_resume(controller: *mut SolixController) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !controller.is_null() {
+            // SAFETY: `controller` was checked non-null.
+            unsafe { &*controller }.inner.resume();
+        }
+    }));
+}
+
+/// Requests immediate uncatchable termination.
+///
+/// # Safety
+/// `controller` must be `NULL` or a valid `SolixController` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_controller_stop(controller: *mut SolixController) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !controller.is_null() {
+            // SAFETY: `controller` was checked non-null.
+            unsafe { &*controller }.inner.stop();
+        }
+    }));
+}
+
+/// Requests stop and waits up to `timeout_ms` milliseconds for terminal state.
+///
+/// # Safety
+/// `controller` must be a valid `SolixController` pointer; `out_stopped` may be `NULL`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_controller_stop_and_wait_ms(
+    controller: *mut SolixController,
+    timeout_ms: u64,
+    out_stopped: *mut bool,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if controller.is_null() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `controller` was checked non-null.
+        match unsafe { &*controller }
+            .inner
+            .stop_and_wait(std::time::Duration::from_millis(timeout_ms))
+        {
+            Ok(stopped) => {
+                if !out_stopped.is_null() {
+                    // SAFETY: `out_stopped` was checked non-null.
+                    unsafe {
+                        *out_stopped = stopped;
+                    }
+                }
+                STATUS_OK
+            }
+            Err(_) => STATUS_ERR_RUNTIME,
+        }
+    }))
+    .unwrap_or(STATUS_ERR_PANIC)
+}
+
+/// Modifies the live rate limit (`ops_per_sec == 0` disables pacing).
+///
+/// # Safety
+/// `controller` must be `NULL` or a valid `SolixController` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_controller_set_rate_limit(
+    controller: *mut SolixController,
+    ops_per_sec: u64,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !controller.is_null() {
+            // SAFETY: `controller` was checked non-null.
+            unsafe { &*controller }
+                .inner
+                .set_rate_limit((ops_per_sec > 0).then_some(ops_per_sec));
+        }
+    }));
+}
+
+/// Returns the current live rate limit (`0` means unlimited).
+///
+/// # Safety
+/// `controller` must be `NULL` or a valid `SolixController` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_controller_rate_limit(controller: *const SolixController) -> u64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if controller.is_null() {
+            return 0;
+        }
+        // SAFETY: `controller` was checked non-null.
+        unsafe { &*controller }.inner.rate_limit().unwrap_or(0)
+    }))
+    .unwrap_or(0)
+}
+
+/// Replaces the live instruction budget (`enabled == false` disables budget enforcement).
+///
+/// # Safety
+/// `controller` must be `NULL` or a valid `SolixController` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_controller_set_instruction_budget(
+    controller: *mut SolixController,
+    limit: u64,
+    enabled: bool,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !controller.is_null() {
+            // SAFETY: `controller` was checked non-null.
+            unsafe { &*controller }
+                .inner
+                .set_instruction_budget(enabled.then_some(limit));
+        }
+    }));
+}
+
+/// Adds `extra_ops` instructions to the active shared budget pool.
+///
+/// # Safety
+/// `controller` must be `NULL` or a valid `SolixController` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_controller_add_instruction_budget(
+    controller: *mut SolixController,
+    extra_ops: u64,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !controller.is_null() {
+            // SAFETY: `controller` was checked non-null.
+            unsafe { &*controller }
+                .inner
+                .add_instruction_budget(extra_ops);
+        }
+    }));
+}
+
+/// Returns remaining budget instructions; sets `*out_has_budget` if non-NULL.
+///
+/// # Safety
+/// `controller` must be `NULL` or a valid `SolixController` pointer; `out_has_budget` may be `NULL`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_controller_remaining_budget(
+    controller: *const SolixController,
+    out_has_budget: *mut bool,
+) -> u64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if !out_has_budget.is_null() {
+            // SAFETY: `out_has_budget` was checked non-null.
+            unsafe {
+                *out_has_budget = false;
+            }
+        }
+        if controller.is_null() {
+            return 0;
+        }
+        // SAFETY: `controller` was checked non-null.
+        if let Some(rem) = unsafe { &*controller }.inner.remaining_budget() {
+            if !out_has_budget.is_null() {
+                // SAFETY: `out_has_budget` was checked non-null.
+                unsafe {
+                    *out_has_budget = true;
+                }
+            }
+            rem
+        } else {
+            0
+        }
+    }))
+    .unwrap_or(0)
+}
+
+/// Returns total executed instructions flushed across all threads/fibers.
+///
+/// # Safety
+/// `controller` must be `NULL` or a valid `SolixController` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_controller_executed_instructions(
+    controller: *const SolixController,
+) -> u64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if controller.is_null() {
+            return 0;
+        }
+        // SAFETY: `controller` was checked non-null.
+        unsafe { &*controller }.inner.executed_instructions()
+    }))
+    .unwrap_or(0)
+}
+
+/// Creates a `SolixManagedRuntime` loaded from an in-memory `.slxb` buffer.
+///
+/// # Safety
+/// `slxb_bytes` must be valid for `slxb_len` bytes; `options` and `err_buf` may be `NULL`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_new(
+    options: *const SolixVmOptions,
+    slxb_bytes: *const u8,
+    slxb_len: usize,
+    err_buf: *mut c_char,
+    err_cap: usize,
+) -> *mut SolixManagedRuntime {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if slxb_bytes.is_null() || slxb_len == 0 {
+            write_error_buffer(err_buf, err_cap, "slxb_bytes is null or empty");
+            return std::ptr::null_mut();
+        }
+        let mut rt_opts = RuntimeOptions::new();
+        if !options.is_null() {
+            // SAFETY: Caller guarantees `options` is valid when non-null.
+            let opts_ref = unsafe { &*options };
+            if opts_ref.abi_version != SOLIX_EMBED_ABI_VERSION
+                || (opts_ref.struct_size as usize) < SOLIX_VM_OPTIONS_V1_SIZE
+            {
+                write_error_buffer(
+                    err_buf,
+                    err_cap,
+                    "SolixVmOptions abi_version or struct_size mismatch",
+                );
+                return std::ptr::null_mut();
+            }
+            if opts_ref.heap_size > 0 {
+                rt_opts = rt_opts.with_heap_size(opts_ref.heap_size as usize);
+            }
+            rt_opts.jit_mode = Some(match opts_ref.jit_mode {
+                1 => JitMode::Tiered,
+                2 => JitMode::Eager,
+                _ => JitMode::Off,
+            });
+            rt_opts.cycle_collector = opts_ref.cycle_collector != 0;
+            if let Some(entry) = c_str_to_str(opts_ref.entry_point)
+                && !entry.is_empty()
+            {
+                rt_opts.entry_point = Some(entry.to_string());
+            }
+            let supplied_size = opts_ref.struct_size as usize;
+            if supplied_size >= std::mem::offset_of!(SolixVmOptions, controllable) {
+                match opts_ref.thread_mode {
+                    1 => rt_opts = rt_opts.with_guest_thread_mode(ThreadMode::Os),
+                    2 => rt_opts = rt_opts.with_guest_thread_mode(ThreadMode::Fiber),
+                    _ => {}
+                }
+                match opts_ref.entry_thread_mode {
+                    1 => rt_opts = rt_opts.with_entry_thread_mode(ThreadMode::Os),
+                    2 => rt_opts = rt_opts.with_entry_thread_mode(ThreadMode::Fiber),
+                    _ => {}
+                }
+                if opts_ref.instruction_budget > 0 {
+                    rt_opts = rt_opts.with_instruction_budget(opts_ref.instruction_budget);
+                }
+                if opts_ref.rate_limit > 0 {
+                    rt_opts = rt_opts.with_rate_limit(opts_ref.rate_limit);
+                }
+            }
+            if supplied_size >= std::mem::size_of::<SolixVmOptions>() {
+                rt_opts = rt_opts.with_controllable(opts_ref.controllable != 0);
+            }
+        }
+        // SAFETY: Caller guarantees `slxb_bytes[..slxb_len]` is valid.
+        let bytes = unsafe { slice::from_raw_parts(slxb_bytes, slxb_len) };
+        let program = match BinaryProgram::from_bytes(bytes) {
+            Ok(prog) => prog,
+            Err(err) => {
+                write_error_buffer(err_buf, err_cap, &err.to_string());
+                return std::ptr::null_mut();
+            }
+        };
+        let rt_opts = rt_opts.with_binary(program);
+        let context = match RuntimeContext::new(rt_opts) {
+            Ok(ctx) => std::sync::Arc::new(ctx),
+            Err(err) => {
+                write_error_buffer(err_buf, err_cap, &err.to_string());
+                return std::ptr::null_mut();
+            }
+        };
+        Box::into_raw(Box::new(SolixManagedRuntime {
+            inner: ManagedRuntime::new(context),
+            last_error: None,
+        }))
+    }));
+    res.unwrap_or(std::ptr::null_mut())
+}
+
+/// Destroys a `SolixManagedRuntime` handle. Safe to call with `NULL`.
+///
+/// # Safety
+/// `runtime` must be `NULL` or returned by `solix_managed_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_free(runtime: *mut SolixManagedRuntime) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !runtime.is_null() {
+            // SAFETY: Caller transfers ownership of `runtime`.
+            drop(unsafe { Box::from_raw(runtime) });
+        }
+    }));
+}
+
+/// Returns a new owned `SolixController` handle bound to `runtime`.
+///
+/// # Safety
+/// `runtime` must be `NULL` or a valid `SolixManagedRuntime` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_controller(
+    runtime: *const SolixManagedRuntime,
+) -> *mut SolixController {
+    catch_unwind(AssertUnwindSafe(|| {
+        if runtime.is_null() {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: `runtime` was checked non-null.
+        Box::into_raw(Box::new(SolixController {
+            inner: unsafe { &*runtime }.inner.controller(),
+        }))
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// Starts execution on a dedicated managed host thread.
+///
+/// # Safety
+/// `runtime` must be a valid `SolixManagedRuntime` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_start(runtime: *mut SolixManagedRuntime) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if runtime.is_null() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `runtime` was checked non-null.
+        let rt_ref = unsafe { &mut *runtime };
+        rt_ref.last_error = None;
+        match rt_ref.inner.start() {
+            Ok(()) => STATUS_OK,
+            Err(err) => {
+                rt_ref.last_error = Some(make_c_string_lossy(&err.to_string()));
+                STATUS_ERR_RUNTIME
+            }
+        }
+    }))
+    .unwrap_or(STATUS_ERR_PANIC)
+}
+
+/// Waits for the active managed run to finish and writes `out_result` if non-NULL.
+///
+/// # Safety
+/// `runtime` must be a valid `SolixManagedRuntime` pointer; `out_result` may be `NULL`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_wait(
+    runtime: *mut SolixManagedRuntime,
+    out_result: *mut SolixCValue,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if runtime.is_null() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `runtime` was checked non-null.
+        let rt_ref = unsafe { &mut *runtime };
+        rt_ref.last_error = None;
+        match rt_ref.inner.wait() {
+            Ok(val) => {
+                if !out_result.is_null() {
+                    // SAFETY: `out_result` was checked non-null.
+                    unsafe {
+                        *out_result = convert_runtime_value_to_c(&val);
+                    }
+                }
+                STATUS_OK
+            }
+            Err(err) => {
+                rt_ref.last_error = Some(make_c_string_lossy(&err.to_string()));
+                STATUS_ERR_RUNTIME
+            }
+        }
+    }))
+    .unwrap_or(STATUS_ERR_PANIC)
+}
+
+/// Stops the active managed run and waits up to `timeout_ms` milliseconds.
+///
+/// # Safety
+/// `runtime` must be a valid `SolixManagedRuntime` pointer; `out_stopped` may be `NULL`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_stop_ms(
+    runtime: *mut SolixManagedRuntime,
+    timeout_ms: u64,
+    out_stopped: *mut bool,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if runtime.is_null() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `runtime` was checked non-null.
+        let rt_ref = unsafe { &mut *runtime };
+        rt_ref.last_error = None;
+        match rt_ref
+            .inner
+            .stop(std::time::Duration::from_millis(timeout_ms))
+        {
+            Ok(stopped) => {
+                if !out_stopped.is_null() {
+                    // SAFETY: `out_stopped` was checked non-null.
+                    unsafe {
+                        *out_stopped = stopped;
+                    }
+                }
+                STATUS_OK
+            }
+            Err(err) => {
+                rt_ref.last_error = Some(make_c_string_lossy(&err.to_string()));
+                STATUS_ERR_RUNTIME
+            }
+        }
+    }))
+    .unwrap_or(STATUS_ERR_PANIC)
+}
+
+/// Stops any active run, resets controller/budget/heap state, and starts a fresh VM.
+///
+/// # Safety
+/// `runtime` must be a valid `SolixManagedRuntime` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_restart_ms(
+    runtime: *mut SolixManagedRuntime,
+    timeout_ms: u64,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if runtime.is_null() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `runtime` was checked non-null.
+        let rt_ref = unsafe { &mut *runtime };
+        rt_ref.last_error = None;
+        match rt_ref
+            .inner
+            .restart(std::time::Duration::from_millis(timeout_ms))
+        {
+            Ok(()) => STATUS_OK,
+            Err(err) => {
+                rt_ref.last_error = Some(make_c_string_lossy(&err.to_string()));
+                STATUS_ERR_RUNTIME
+            }
+        }
+    }))
+    .unwrap_or(STATUS_ERR_PANIC)
+}
+
+/// Returns `true` if the managed execution thread is currently running.
+///
+/// # Safety
+/// `runtime` must be `NULL` or a valid `SolixManagedRuntime` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_is_running(runtime: *const SolixManagedRuntime) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        if runtime.is_null() {
+            return false;
+        }
+        // SAFETY: `runtime` was checked non-null.
+        unsafe { &*runtime }.inner.is_running()
+    }))
+    .unwrap_or(false)
+}
+
+/// Returns the last error string on `runtime`, or `NULL`.
+///
+/// # Safety
+/// `runtime` must be `NULL` or a valid `SolixManagedRuntime` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_last_error(
+    runtime: *const SolixManagedRuntime,
+) -> *const c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        if runtime.is_null() {
+            return std::ptr::null();
+        }
+        // SAFETY: `runtime` was checked non-null.
+        unsafe { &*runtime }
+            .last_error
+            .as_ref()
+            .map_or(std::ptr::null(), |err| err.as_ptr())
+    }))
+    .unwrap_or(std::ptr::null())
 }

@@ -33,4 +33,7 @@ pub use options::{
 };
 pub use value::Value;
 pub use vm::ScopedContainerEnvGuard;
-pub use vm::{DebugSignal, VirtualMachine, VmDebugHook, VmTelemetry};
+pub use vm::{
+    DebugSignal, ManagedRuntime, RuntimeController, RuntimeLifecycleState, VirtualMachine,
+    VmDebugHook, VmTelemetry,
+};
