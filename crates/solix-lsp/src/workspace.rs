@@ -1351,9 +1351,15 @@ fn collect_slx_files_recursive(dir: &Path, result: &mut Vec<PathBuf>) {
 
     for entry in read_dir.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
             collect_slx_files_recursive(&path, result);
-        } else if path.is_file() && path.extension().is_some_and(|ext| ext == "slx") {
+        } else if meta.is_file() && path.extension().is_some_and(|ext| ext == "slx") {
             result.push(path);
         }
     }

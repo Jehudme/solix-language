@@ -441,14 +441,12 @@ impl PackageCache for FilesystemPackageCache {
 
         if let Err(io_error) = fs::rename(&temp_binary, &target_binary) {
             let _ = fs::remove_file(&temp_binary);
-            if !target_binary.exists() {
-                return Err(EmissionError::ContainerSerializationFailed {
-                    reason: format!(
-                        "Failed to atomically rename cache file to '{}': {io_error}",
-                        target_binary.display()
-                    ),
-                });
-            }
+            return Err(EmissionError::ContainerSerializationFailed {
+                reason: format!(
+                    "Failed to atomically rename cache file to '{}': {io_error}",
+                    target_binary.display()
+                ),
+            });
         }
 
         // Write meta.json via atomic rename
@@ -473,14 +471,12 @@ impl PackageCache for FilesystemPackageCache {
 
         if let Err(io_error) = fs::rename(&meta_temp, &meta_target) {
             let _ = fs::remove_file(&meta_temp);
-            if !meta_target.exists() {
-                return Err(EmissionError::ContainerSerializationFailed {
-                    reason: format!(
-                        "Failed to atomically rename meta file to '{}': {io_error}",
-                        meta_target.display()
-                    ),
-                });
-            }
+            return Err(EmissionError::ContainerSerializationFailed {
+                reason: format!(
+                    "Failed to atomically rename meta file to '{}': {io_error}",
+                    meta_target.display()
+                ),
+            });
         }
 
         Ok(())

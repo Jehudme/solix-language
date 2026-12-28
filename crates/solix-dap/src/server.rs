@@ -216,8 +216,8 @@ impl DapServer {
                                 return Ok(true);
                             }
                         };
-                    *session_temp_dir = extracted_temp_dir;
-
+                    // Defer replacing *session_temp_dir until VM initialization succeeds so a failed
+                    // second Launch never drops native libraries used by the previous VM.
                     let runtime_context = match RuntimeContext::new(runtime_options) {
                         Ok(context) => context,
                         Err(context_error) => {
@@ -242,6 +242,7 @@ impl DapServer {
                         )?;
                         return Ok(true);
                     }
+                    *session_temp_dir = extracted_temp_dir;
 
                     // Prepare entry point
                     let Some(entry_id) = created_vm.context.entry_point_function_id else {
@@ -1378,10 +1379,13 @@ impl DapServer {
 
             Command::Pause(_) => {
                 // In `handle_client_session`, the background reader thread already set
-                // `async_pause_requested` when `Command::Pause` arrived; do not re-set it there
-                // or `Continue` would immediately pause again. Set it here only for direct
-                // single-threaded `handle_request` callers.
-                if !*has_background_reader {
+                // `async_pause_requested` when `Command::Pause` arrived; clear it when already
+                // stopped so the next Continue/Step does not immediately re-pause.
+                if *has_background_reader {
+                    if virtual_machine.is_none() {
+                        async_pause_requested.store(false, Ordering::SeqCst);
+                    }
+                } else if virtual_machine.is_some() {
                     async_pause_requested.store(true, Ordering::SeqCst);
                 }
                 server.respond(request.success(ResponseBody::Pause))?;
@@ -1553,6 +1557,9 @@ fn read_next_dap_request<ReaderType: io::BufRead>(
         }
         if let Some((header_name, header_value)) = trimmed.split_once(':') {
             if header_name.trim().eq_ignore_ascii_case("Content-Length") {
+                if content_length.is_some() {
+                    anyhow::bail!("Duplicate Content-Length header in DAP request");
+                }
                 content_length = Some(header_value.trim().parse::<usize>()?);
             }
         }
@@ -1735,7 +1742,13 @@ fn collect_slx_files_recursive(dir: &Path, result: &mut Vec<PathBuf>) {
     };
     for entry in entries.flatten() {
         let entry_path = entry.path();
-        if entry_path.is_dir() {
+        let Ok(meta) = fs::symlink_metadata(&entry_path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
             collect_slx_files_recursive(&entry_path, result);
         } else if entry_path.extension().and_then(|ext| ext.to_str()) == Some("slx") {
             result.push(entry_path);

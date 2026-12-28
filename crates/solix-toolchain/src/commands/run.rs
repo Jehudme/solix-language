@@ -449,7 +449,8 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             || extension.eq_ignore_ascii_case("slxpac")
         {
             let cache_root = allocate_temp_cache_dir(&mut temp_cache_dirs)?;
-            let loaded_archive = SlxarcArchive::extract_and_load(lib_path, cache_root)
+            let loaded_archive =
+                SlxarcArchive::extract_and_load_with_options(lib_path, cache_root, !args.no_verify)
                 .with_context(|| {
                     format!(
                         "Failed to extract dependency archive '{}'",
@@ -583,7 +584,11 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
         {
             let cache_root = allocate_temp_cache_dir(&mut temp_cache_dirs)?;
             runtime_options = runtime_options.with_container_kind("package");
-            let loaded_archive = SlxarcArchive::extract_and_load(target_path, cache_root)
+            let loaded_archive = SlxarcArchive::extract_and_load_with_options(
+                target_path,
+                cache_root,
+                !args.no_verify,
+            )
                 .with_context(|| {
                     format!(
                         "Failed to extract archive container '{}'",

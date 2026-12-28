@@ -2111,7 +2111,11 @@ fn copy_shared_libs_recursive(source_dir: &Path, dest_dir: &Path) -> Result<usiz
     for entry_result in fs::read_dir(source_dir)? {
         let entry = entry_result?;
         let src_path = entry.path();
-        if src_path.is_dir() {
+        let meta = fs::symlink_metadata(&src_path)?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
             if src_path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -2120,7 +2124,7 @@ fn copy_shared_libs_recursive(source_dir: &Path, dest_dir: &Path) -> Result<usiz
                 continue;
             }
             copied += copy_shared_libs_recursive(&src_path, dest_dir)?;
-        } else if src_path.is_file()
+        } else if meta.is_file()
             && is_shared_library_file(&src_path)
             && let Some(file_name) = src_path.file_name()
         {
@@ -2684,7 +2688,7 @@ fn stage_dependency_native_libraries(
 
         if resolved_profile.is_static {
             for zip_idx in 0..zip_reader.len() {
-                let mut entry = zip_reader.by_index(zip_idx)?;
+                let entry = zip_reader.by_index(zip_idx)?;
                 if entry.is_dir() {
                     continue;
                 }
@@ -2713,8 +2717,17 @@ fn stage_dependency_native_libraries(
                     if let Some(parent_dir) = dst_path.parent() {
                         fs::create_dir_all(parent_dir)?;
                     }
+                    const MAX_NATIVE_LIB_BYTES: u64 = 256 * 1024 * 1024;
                     let mut payload = Vec::new();
-                    entry.read_to_end(&mut payload)?;
+                    entry
+                        .take(MAX_NATIVE_LIB_BYTES + 1)
+                        .read_to_end(&mut payload)?;
+                    if payload.len() as u64 > MAX_NATIVE_LIB_BYTES {
+                        anyhow::bail!(
+                            "Dependency native library entry '{}' exceeds maximum size ({MAX_NATIVE_LIB_BYTES} bytes)",
+                            entry_name
+                        );
+                    }
                     fs::write(&dst_path, payload)?;
                 }
             }

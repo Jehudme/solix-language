@@ -83,14 +83,12 @@ pub fn export_package_docs(
         };
         let store_dir = resolve_wiki_store_dir(pkg_dir_override);
         let temp_root = resolve_docs_cache_root(&store_dir).join("zip_staging");
-        let temp_portal = temp_root.join(format!("html-{}", std::process::id()));
-        if temp_portal.exists() {
-            let _ = fs::remove_dir_all(&temp_portal);
-        }
-        build_package_wiki_portal(target, pkg_dir_override, Some(&temp_portal))?;
-        let zip_result = zip_directory_to_file(&temp_portal, zip_dest);
-        let _ = fs::remove_dir_all(&temp_portal);
-        zip_result?;
+        fs::create_dir_all(&temp_root)?;
+        let temp_dir = tempfile::Builder::new()
+            .prefix("html-")
+            .tempdir_in(&temp_root)?;
+        build_package_wiki_portal(target, pkg_dir_override, Some(temp_dir.path()))?;
+        zip_directory_to_file(temp_dir.path(), zip_dest)?;
         return Ok(zip_dest.to_path_buf());
     }
     build_package_wiki_portal(target, pkg_dir_override, output_path)
@@ -445,10 +443,14 @@ fn copy_wiki_section_rewritten(src_dir: &Path, dst_dir: &Path, depth: usize) -> 
     for entry in fs::read_dir(src_dir)? {
         let entry = entry?;
         let src_path = entry.path();
+        let meta = fs::symlink_metadata(&src_path)?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         let dst_path = dst_dir.join(entry.file_name());
-        if src_path.is_dir() {
+        if meta.is_dir() {
             html_count += copy_wiki_section_rewritten(&src_path, &dst_path, depth + 1)?;
-        } else if src_path.is_file() {
+        } else if meta.is_file() {
             if src_path.extension().and_then(|ext| ext.to_str()) == Some("html") {
                 if copy_and_rewrite_wiki_html(&src_path, &dst_path)? {
                     html_count += 1;

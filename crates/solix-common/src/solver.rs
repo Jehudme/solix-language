@@ -1297,9 +1297,10 @@ impl ClientModuleSolver {
             }
 
             // 2. Cache miss: extract archive from scratch
-            let loaded_archive = crate::project::SlxpPackage::extract_and_load(
+            let loaded_archive = crate::project::SlxpPackage::extract_and_load_with_options(
                 &archive_candidate,
                 &extraction_target,
+                self.verify_checksums,
             )
             .map_err(|error| SolverError::ExtractionError {
                 reason: format!(

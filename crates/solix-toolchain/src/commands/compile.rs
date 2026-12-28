@@ -69,7 +69,13 @@ pub(crate) fn collect_slx_sources_recursively(
     entries.sort();
 
     for child_path in entries {
-        if child_path.is_dir() {
+        let Ok(meta) = fs::symlink_metadata(&child_path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
             collect_slx_sources_recursively(&child_path, collected_sources)?;
         } else if child_path
             .extension()
@@ -527,8 +533,11 @@ pub(crate) fn execute_compile_source_with_resolved(
                     "Failed to create temporary directory for package extraction: {error}"
                 )
             })?;
-        let loaded_archive =
-            solix_common::project::SlxpPackage::extract_and_load(package_path, temp_dir.path())
+        let loaded_archive = solix_common::project::SlxpPackage::extract_and_load_with_options(
+            package_path,
+            temp_dir.path(),
+            !args.no_verify,
+        )
                 .map_err(|load_error| {
                     anyhow::anyhow!(
                         "Failed to extract dependency package '{}': {load_error}",
@@ -589,8 +598,11 @@ pub(crate) fn execute_compile_source_with_resolved(
                         "Failed to create temporary directory for archive extraction: {error}"
                     )
                 })?;
-            let loaded_archive =
-                solix_common::project::SlxpPackage::extract_and_load(lib_path, temp_dir.path())
+            let loaded_archive = solix_common::project::SlxpPackage::extract_and_load_with_options(
+                lib_path,
+                temp_dir.path(),
+                !args.no_verify,
+            )
                     .map_err(|load_error| {
                         anyhow::anyhow!(
                             "Failed to extract dependency archive '{}': {load_error}",
