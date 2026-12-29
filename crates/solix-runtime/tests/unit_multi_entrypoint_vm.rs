@@ -205,6 +205,9 @@ fn test_constant_pool_string_interning_propagates_out_of_memory_error() {
     main_func.is_public = true;
     main_func
         .instructions
+        .push(Instruction::format_b(OpCode::LoadConst, 0, 0, 0));
+    main_func
+        .instructions
         .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
     binary.functions.push(main_func);
 
@@ -236,6 +239,9 @@ fn test_constant_pool_string_interning_succeeds_with_adequate_heap() {
 
     let mut main_func = CompiledFunction::new("intern_test::main", 0, 0, 1);
     main_func.is_public = true;
+    main_func
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadConst, 0, 0, 0));
     main_func
         .instructions
         .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
