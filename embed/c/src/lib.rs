@@ -417,6 +417,9 @@ unsafe fn parse_vm_options(
     true
 }
 
+/// # Safety
+/// `compiler` must be a valid `SolixCompiler` pointer; `source_name` and `source_code` must be
+/// valid null-terminated UTF-8 C strings; `out_bytes` and `out_len` must be valid writable pointers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn solix_compiler_compile_source(
     compiler: *mut SolixCompiler,
