@@ -49,8 +49,8 @@ typedef struct SolixVmOptions {
     uint32_t entry_thread_mode;  /* 0 = default (fiber), 1 = os, 2 = fiber */
     uint64_t instruction_budget; /* 0 = unlimited */
     uint64_t rate_limit;         /* ops/sec; 0 = binary hint or unlimited */
-    uint32_t controllable;       /* 0 = off, 1 = enable RuntimeController */
-    uint32_t _reserved;          /* reserved padding; set to 0 */
+    uint32_t controllable;             /* 0 = off, 1 = enable RuntimeController */
+    uint32_t disable_verify_checksums; /* 0 = verify checksums (default), 1 = skip verification */
 } SolixVmOptions;
 
 static inline SolixVmOptions solix_vm_options_default(void) {
@@ -66,7 +66,7 @@ static inline SolixVmOptions solix_vm_options_default(void) {
     opts.instruction_budget = 0;
     opts.rate_limit = 0;
     opts.controllable = 0;
-    opts._reserved = 0;
+    opts.disable_verify_checksums = 0;
     return opts;
 }
 
@@ -458,6 +458,83 @@ int32_t solix_managed_register_native(
     SolixManagedRuntime* runtime,
     const char* symbol,
     SolixNativeFunctionPtr callback
+);
+
+/**
+ * @brief Callback invoked on the agent thread when a host pause or snapshot is requested
+ * while a suspendable native call is executing on the blocking worker pool.
+ *
+ * Writes serialized state bytes into `out_payload` (up to `out_cap`) and returns the total
+ * byte length required. Returning a value greater than `out_cap` prompts a single retry with
+ * a larger buffer.
+ */
+typedef size_t (*SolixNativePauseCallback)(
+    void* user_data,
+    uint64_t thread_id,
+    uint32_t call_depth,
+    uint8_t* out_payload,
+    size_t out_cap
+);
+
+/**
+ * @brief Callback invoked on the blocking worker pool when resuming a suspended native call
+ * (either in-memory after `solix_controller_resume` or after `solix_managed_restore`).
+ */
+typedef SolixCValue (*SolixNativeResumeCallback)(
+    void* user_data,
+    uint64_t thread_id,
+    uint32_t call_depth,
+    const uint8_t* payload,
+    size_t payload_len,
+    SolixCValue* out_error
+);
+
+/**
+ * @brief Registers a suspendable host native callback under `symbol` on a
+ * `SolixManagedRuntime`.
+ *
+ * Runs `work_callback` off-thread on the blocking worker pool with `vm_ctx == NULL`,
+ * invokes `on_pause` when a host pause/snapshot is requested (persisting the returned bytes
+ * inside `native_payloads` keyed by `(thread_id, call_depth)`), and invokes `on_resume`
+ * with those exact bytes upon resume.
+ *
+ * `user_data` must be thread-safe (accessed from both the agent thread in `on_pause` and
+ * the blocking worker pool in `on_resume`) and remain valid until `solix_managed_free` completes.
+ */
+int32_t solix_managed_register_native_suspendable(
+    SolixManagedRuntime* runtime,
+    const char* symbol,
+    SolixNativeFunctionPtr work_callback,
+    SolixNativePauseCallback on_pause,
+    SolixNativeResumeCallback on_resume,
+    void* user_data
+);
+
+/**
+ * @brief Stores a serialized native suspend/resume payload for `(thread_id, call_depth)`
+ * on a restored (idle) `SolixManagedRuntime` prior to `solix_managed_start`.
+ */
+int32_t solix_managed_set_native_payload(
+    SolixManagedRuntime* runtime,
+    uint64_t thread_id,
+    uint32_t call_depth,
+    const uint8_t* payload,
+    size_t payload_len
+);
+
+/**
+ * @brief Removes and returns a saved native suspend/resume payload for `(thread_id, call_depth)`
+ * from a restored (idle) `SolixManagedRuntime`.
+ *
+ * On `SOLIX_EMBED_OK`, `*out_bytes` / `*out_len` receive the buffer (`NULL` / `0` if absent or empty).
+ * Free with `solix_free_buffer(*out_bytes, *out_len)`.
+ */
+int32_t solix_managed_take_native_payload(
+    SolixManagedRuntime* runtime,
+    uint64_t thread_id,
+    uint32_t call_depth,
+    uint8_t** out_bytes,
+    size_t* out_len
 );
 
 /**

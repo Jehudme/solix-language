@@ -7,7 +7,6 @@ use std::collections::HashSet;
 use std::ffi::c_char;
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::str::FromStr;
 
 fn json_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 8);
@@ -42,20 +41,40 @@ fn write_json_out(json: String, out_json: *mut *mut u8, out_len: *mut usize) {
 fn make_uri(source_name: &str) -> Option<tower_lsp::lsp_types::Url> {
     let safe = source_name.trim().replace('\\', "/");
     let file = if safe.is_empty() { "main.slx" } else { &safe };
-    let uri_str = if file.starts_with('/') {
-        format!("file://{file}")
+    if file.starts_with('/') {
+        tower_lsp::lsp_types::Url::from_file_path(file).ok()
     } else {
-        format!("file:///solix-embed/{file}")
-    };
-    tower_lsp::lsp_types::Url::from_str(&uri_str).ok()
+        let mut encoded = String::with_capacity(file.len());
+        for byte in file.bytes() {
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                    encoded.push(byte as char);
+                }
+                _ => {
+                    encoded.push_str(&format!("%{byte:02X}"));
+                }
+            }
+        }
+        tower_lsp::lsp_types::Url::parse(&format!("file:///solix-embed/{encoded}")).ok()
+    }
 }
 
 fn line_prefix_at(source: &str, line: u32, col: u32) -> String {
+    let target_utf16 = col as usize;
     for (cur_line, text) in source.split('\n').enumerate() {
         if cur_line == line as usize {
             let trimmed = text.trim_end_matches('\r');
-            let take = col as usize;
-            return trimmed.chars().take(take).collect();
+            let mut prefix = String::new();
+            let mut utf16_units = 0usize;
+            for ch in trimmed.chars() {
+                let width = ch.len_utf16();
+                if utf16_units + width > target_utf16 {
+                    break;
+                }
+                prefix.push(ch);
+                utf16_units += width;
+            }
+            return prefix;
         }
     }
     String::new()

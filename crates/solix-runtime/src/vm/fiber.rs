@@ -48,7 +48,10 @@ pub enum FiberYieldReason {
         deadline: Option<Instant>,
     },
     /// Waiting for an offloaded blocking native call on the lazy blocking worker pool.
-    WaitBlocking { done_flag: Arc<AtomicBool> },
+    WaitBlocking {
+        done_flag: Arc<AtomicBool>,
+        suspendable: bool,
+    },
     /// Host-side `RuntimeController::pause()` requested; scheduler parks until resumed/stopped.
     HostPaused,
     /// Fiber completed execution (or trapped with a runtime error).
@@ -350,7 +353,7 @@ mod imp {
         sleep_queue: BinaryHeap<Reverse<(Instant, u64)>>,
         waiting_threads: HashMap<u64, WaitThreadEntry>,
         waiting_queues: HashMap<u64, WaitQueueEntry>,
-        waiting_blocking: HashMap<u64, Arc<AtomicBool>>,
+        waiting_blocking: HashMap<u64, (Arc<AtomicBool>, bool)>,
         scratch_woken: Vec<u64>,
         stack_pool: Vec<DefaultStack>,
         next_fiber_id: u64,
@@ -609,7 +612,7 @@ mod imp {
 
             if !self.waiting_blocking.is_empty() {
                 self.scratch_woken.clear();
-                for (fiber_id, done_flag) in &self.waiting_blocking {
+                for (fiber_id, (done_flag, _)) in &self.waiting_blocking {
                     if done_flag.load(Ordering::Acquire) {
                         self.scratch_woken.push(*fiber_id);
                     }
@@ -658,15 +661,63 @@ mod imp {
                                 .safepoint_flags
                                 .fetch_or(crate::vm::thread::BIT_STOP_ABORT, Ordering::Release);
                         }
+                        self.scratch_woken.clear();
+                        for (&fiber_id, &(_, suspendable)) in &self.waiting_blocking {
+                            if suspendable {
+                                self.scratch_woken.push(fiber_id);
+                            }
+                        }
+                        for index in 0..self.scratch_woken.len() {
+                            let woken_id = self.scratch_woken[index];
+                            self.waiting_blocking.remove(&woken_id);
+                            if self.tasks.contains_key(&woken_id) {
+                                self.ready_queue.push_front(woken_id);
+                            }
+                        }
                     } else if vm_ctrl.control.pause_requested() {
-                        vm_ctrl
-                            .control
-                            .wait_scheduler_if_host_paused_with_vm(vm_ctrl, self.tasks.len());
-                        if vm_ctrl.control.stop_requested() {
-                            for task in self.tasks.values() {
-                                task.handle
-                                    .safepoint_flags
-                                    .fetch_or(crate::vm::thread::BIT_STOP_ABORT, Ordering::Release);
+                        self.scratch_woken.clear();
+                        for (&fiber_id, &(_, suspendable)) in &self.waiting_blocking {
+                            if suspendable {
+                                self.scratch_woken.push(fiber_id);
+                            }
+                        }
+                        if !self.scratch_woken.is_empty() {
+                            // Wake only fibers waiting on suspendable blocking workers so they
+                            // invoke `on_pause` and persist `native_payloads` without livelocking
+                            // non-suspendable `run_blocking` fibers.
+                            for index in 0..self.scratch_woken.len() {
+                                let woken_id = self.scratch_woken[index];
+                                self.waiting_blocking.remove(&woken_id);
+                                if self.tasks.contains_key(&woken_id) {
+                                    self.ready_queue.push_front(woken_id);
+                                }
+                            }
+                        } else if !(vm_ctrl.control.has_pending_suspendable_pauses()
+                            && !self.ready_queue.is_empty())
+                        {
+                            vm_ctrl
+                                .control
+                                .wait_scheduler_if_host_paused_with_vm(vm_ctrl, self.tasks.len());
+                            if vm_ctrl.control.stop_requested() {
+                                for task in self.tasks.values() {
+                                    task.handle.safepoint_flags.fetch_or(
+                                        crate::vm::thread::BIT_STOP_ABORT,
+                                        Ordering::Release,
+                                    );
+                                }
+                                self.scratch_woken.clear();
+                                for (&fiber_id, &(_, suspendable)) in &self.waiting_blocking {
+                                    if suspendable {
+                                        self.scratch_woken.push(fiber_id);
+                                    }
+                                }
+                                for index in 0..self.scratch_woken.len() {
+                                    let woken_id = self.scratch_woken[index];
+                                    self.waiting_blocking.remove(&woken_id);
+                                    if self.tasks.contains_key(&woken_id) {
+                                        self.ready_queue.push_front(woken_id);
+                                    }
+                                }
                             }
                         }
                     }
@@ -847,13 +898,17 @@ mod imp {
                                             }
                                         }
                                     }
-                                    FiberYieldReason::WaitBlocking { done_flag } => {
+                                    FiberYieldReason::WaitBlocking {
+                                        done_flag,
+                                        suspendable,
+                                    } => {
                                         if done_flag.load(Ordering::Acquire) {
                                             self.tasks.insert(id, task);
                                             self.ready_queue.push_back(id);
                                         } else {
                                             self.tasks.insert(id, task);
-                                            self.waiting_blocking.insert(id, done_flag);
+                                            self.waiting_blocking
+                                                .insert(id, (done_flag, suspendable));
                                         }
                                     }
                                     FiberYieldReason::Finished(_) => {}
@@ -936,7 +991,11 @@ mod imp {
                     continue;
                 }
                 if !self.waiting_blocking.is_empty() {
-                    std::thread::park();
+                    if vm_ref.control.is_enabled() {
+                        std::thread::park_timeout(std::time::Duration::from_millis(5));
+                    } else {
+                        std::thread::park();
+                    }
                     continue;
                 }
                 if vm_ref.heap.is_multithreaded()
@@ -979,7 +1038,7 @@ mod imp {
                 let blocking_in_flight = self
                     .waiting_blocking
                     .remove(&task.fiber_id)
-                    .is_some_and(|done_flag| !done_flag.load(Ordering::Acquire));
+                    .is_some_and(|(done_flag, _)| !done_flag.load(Ordering::Acquire));
                 let retained = std::mem::take(
                     &mut *task
                         .handle
@@ -1129,7 +1188,210 @@ mod imp {
             }
             return;
         }
-        let _ = suspend_current(FiberYieldReason::WaitBlocking { done_flag });
+        let _ = suspend_current(FiberYieldReason::WaitBlocking {
+            done_flag,
+            suspendable: false,
+        });
+    }
+
+    unsafe extern "C" fn closure_job_trampoline(user_data: *mut std::ffi::c_void) {
+        let closure_ptr = user_data.cast::<Box<dyn FnOnce() + Send + 'static>>();
+        let closure = unsafe { Box::from_raw(closure_ptr) };
+        let _ = catch_unwind(AssertUnwindSafe(closure));
+    }
+
+    fn submit_blocking_closure(closure: Box<dyn FnOnce() + Send + 'static>) -> Arc<AtomicBool> {
+        let done_flag = Arc::new(AtomicBool::new(false));
+        let boxed = Box::new(closure);
+        let raw_ptr = Box::into_raw(boxed) as usize;
+        let job = BlockingJob {
+            job_id: 0,
+            work: closure_job_trampoline,
+            user_data_addr: raw_ptr,
+            done_flag: Arc::clone(&done_flag),
+            unparker: std::thread::current(),
+        };
+        if let Err(returned_job) = global_blocking_pool().submit(job) {
+            // Fallback: run inline inside `catch_unwind` if OS refuses to spawn a worker thread.
+            let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+                (returned_job.work)(returned_job.user_data_addr as *mut std::ffi::c_void);
+            }));
+            done_flag.store(true, Ordering::Release);
+        }
+        done_flag
+    }
+
+    /// Executes a blocking native operation on the lazy blocking worker pool with cooperative
+    /// `on_pause` / `on_resume` support and snapshot-persisted `native_payloads`.
+    ///
+    /// Works identically on both OS thread agents and stackful fiber agents:
+    /// - If a saved payload already exists in `vm.native_payloads` for `(thread_id, call_depth)`
+    ///   (for example after restoring from a VM snapshot), `on_resume(saved_payload)` is dispatched
+    ///   immediately instead of `work`.
+    /// - While waiting for the offloaded worker to complete, before yielding/parking, the agent
+    ///   checks `control.pause_requested()`. When a pause or snapshot is requested, it invokes
+    ///   `on_pause()` to safely park/cancel the worker, stores the returned bytes in
+    ///   `vm.native_payloads[(thread_id, call_depth)]`, and parks cleanly so snapshots capture
+    ///   the payload.
+    /// - On resume (in-memory or restored from snapshot), the saved payload is removed and passed
+    ///   to `on_resume(payload)` on the blocking pool until completion.
+    ///
+    /// Returns `None` if execution is stopped while paused or waiting.
+    pub fn run_blocking_suspendable<T, WorkFn, OnPauseFn, OnResumeFn>(
+        vm: &mut VirtualMachine,
+        thread_id: u64,
+        call_depth: u32,
+        work: WorkFn,
+        mut on_pause: OnPauseFn,
+        on_resume: OnResumeFn,
+    ) -> Option<T>
+    where
+        T: Send + 'static,
+        WorkFn: FnOnce() -> T + Send + 'static,
+        OnPauseFn: FnMut() -> Vec<u8>,
+        OnResumeFn: FnMut(Vec<u8>) -> T + Send + 'static,
+    {
+        let resume_fn = Arc::new(Mutex::new(on_resume));
+        let in_fiber = is_in_fiber();
+        let control_ref = Arc::clone(&vm.control);
+        struct SuspendableGuard {
+            control: Arc<crate::vm::control::RuntimeControlState>,
+            active: bool,
+        }
+        impl Drop for SuspendableGuard {
+            fn drop(&mut self) {
+                if self.active {
+                    self.active = false;
+                    self.control.end_suspendable_call();
+                }
+            }
+        }
+        control_ref.begin_suspendable_call();
+        let mut guard = SuspendableGuard {
+            control: Arc::clone(&control_ref),
+            active: true,
+        };
+
+        // Allocate a fresh `result_slot` per dispatch so a late-finishing cancelled worker
+        // from an earlier pause/resume cycle cannot overwrite the newer resume result.
+        let mut result_slot: Arc<Mutex<Option<T>>> = Arc::new(Mutex::new(None));
+        let mut done_flag =
+            if let Some(saved_payload) = vm.take_native_payload(thread_id, call_depth) {
+                let slot_clone = Arc::clone(&result_slot);
+                let resume_clone = Arc::clone(&resume_fn);
+                submit_blocking_closure(Box::new(move || {
+                    let mut callback = resume_clone
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let value = callback(saved_payload);
+                    *slot_clone
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(value);
+                }))
+            } else {
+                let slot_clone = Arc::clone(&result_slot);
+                submit_blocking_closure(Box::new(move || {
+                    let value = work();
+                    *slot_clone
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(value);
+                }))
+            };
+
+        loop {
+            if done_flag.load(Ordering::Acquire) {
+                let _ = vm.take_native_payload(thread_id, call_depth);
+                return result_slot
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
+            }
+
+            if vm.control.stop_requested() {
+                let _ = vm.take_native_payload(thread_id, call_depth);
+                return None;
+            }
+
+            if vm.control.pause_requested() {
+                // Re-check completion before invoking `on_pause` to avoid unnecessary suspend.
+                if done_flag.load(Ordering::Acquire) {
+                    let _ = vm.take_native_payload(thread_id, call_depth);
+                    return result_slot
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .take();
+                }
+
+                let payload = on_pause();
+                vm.set_native_payload(thread_id, call_depth, payload);
+                if guard.active {
+                    guard.active = false;
+                    guard.control.end_suspendable_call();
+                }
+
+                if in_fiber {
+                    while vm.control.pause_requested() && !vm.control.stop_requested() {
+                        let _ = suspend_current(FiberYieldReason::HostPaused);
+                    }
+                } else {
+                    let control = Arc::clone(&vm.control);
+                    let handle = Arc::clone(&vm.thread_handle);
+                    control.wait_if_host_paused_with_vm(&handle, vm);
+                }
+
+                if vm.control.stop_requested() {
+                    let _ = vm.take_native_payload(thread_id, call_depth);
+                    return None;
+                }
+
+                guard.control.begin_suspendable_call();
+                guard.active = true;
+                let saved_payload = vm
+                    .take_native_payload(thread_id, call_depth)
+                    .unwrap_or_default();
+                result_slot = Arc::new(Mutex::new(None));
+                let slot_clone = Arc::clone(&result_slot);
+                let resume_clone = Arc::clone(&resume_fn);
+                done_flag = submit_blocking_closure(Box::new(move || {
+                    let mut callback = resume_clone
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let value = callback(saved_payload);
+                    *slot_clone
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(value);
+                }));
+                continue;
+            }
+
+            if in_fiber {
+                let _ = suspend_current(FiberYieldReason::WaitBlocking {
+                    done_flag: Arc::clone(&done_flag),
+                    suspendable: true,
+                });
+            } else {
+                // Mark `stw_parked` strictly around the OS blocking sleep so STW GC never stalls.
+                let track_stw = vm.heap.is_multithreaded();
+                if track_stw {
+                    vm.thread_handle.stw_parked.store(true, Ordering::SeqCst);
+                }
+                std::thread::park_timeout(Duration::from_millis(5));
+                if track_stw {
+                    loop {
+                        vm.thread_handle.stw_parked.store(false, Ordering::SeqCst);
+                        if (vm.thread_handle.safepoint_flags.load(Ordering::SeqCst)
+                            & crate::vm::thread::BIT_STW_PAUSE)
+                            == 0
+                        {
+                            break;
+                        }
+                        vm.thread_handle.stw_parked.store(true, Ordering::SeqCst);
+                        vm.thread_manager
+                            .wait_if_stw_paused_for(Some(&vm.thread_handle));
+                    }
+                }
+            }
+        }
     }
 
     /// Placeholder helper keeping `FiberExecState` initialization allocation-free of `Option`.
@@ -1147,7 +1409,7 @@ mod imp {
 ))]
 pub use imp::{
     FiberScheduler, current_fiber_id, is_in_fiber, maybe_preempt_on_safepoint, queue_child_fiber,
-    run_blocking, suspend_current,
+    run_blocking, run_blocking_suspendable, suspend_current,
 };
 
 #[cfg(not(all(
@@ -1237,6 +1499,50 @@ mod stub {
     ) {
         unsafe { work(user_data) };
     }
+    /// Runs `work` (or `on_resume` when a saved payload exists) with cooperative pause/resume
+    /// on targets without stackful fiber support.
+    pub fn run_blocking_suspendable<T, WorkFn, OnPauseFn, OnResumeFn>(
+        vm: &mut VirtualMachine,
+        thread_id: u64,
+        call_depth: u32,
+        work: WorkFn,
+        mut on_pause: OnPauseFn,
+        mut on_resume: OnResumeFn,
+    ) -> Option<T>
+    where
+        T: Send + 'static,
+        WorkFn: FnOnce() -> T + Send + 'static,
+        OnPauseFn: FnMut() -> Vec<u8>,
+        OnResumeFn: FnMut(Vec<u8>) -> T + Send + 'static,
+    {
+        if vm.control.stop_requested() {
+            let _ = vm.take_native_payload(thread_id, call_depth);
+            return None;
+        }
+        let mut paused_once = false;
+        while vm.control.pause_requested() {
+            paused_once = true;
+            let payload = on_pause();
+            vm.set_native_payload(thread_id, call_depth, payload);
+            let control = Arc::clone(&vm.control);
+            let handle = Arc::clone(&vm.thread_handle);
+            control.wait_if_host_paused_with_vm(&handle, vm);
+            if vm.control.stop_requested() {
+                let _ = vm.take_native_payload(thread_id, call_depth);
+                return None;
+            }
+        }
+        if paused_once {
+            let saved_payload = vm
+                .take_native_payload(thread_id, call_depth)
+                .unwrap_or_default();
+            return Some(on_resume(saved_payload));
+        }
+        if let Some(saved_payload) = vm.take_native_payload(thread_id, call_depth) {
+            return Some(on_resume(saved_payload));
+        }
+        Some(work())
+    }
 }
 
 #[cfg(not(all(
@@ -1246,7 +1552,7 @@ mod stub {
 )))]
 pub use stub::{
     FiberScheduler, current_fiber_id, is_in_fiber, maybe_preempt_on_safepoint, queue_child_fiber,
-    run_blocking, suspend_current,
+    run_blocking, run_blocking_suspendable, suspend_current,
 };
 
 #[cfg(all(

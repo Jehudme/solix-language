@@ -236,8 +236,9 @@ fn test_dynamic_string_concatenation_does_not_leak_interned_strings() {
         RuntimeContext::new(runtime_options).expect("Runtime context construction should succeed");
     let mut virtual_machine = VirtualMachine::new(runtime_context);
 
-    // Initial interned strings in VM should only reflect the 3 strings from constant pool
-    assert_eq!(virtual_machine.interned_string_addrs.len(), 3);
+    // Initial interned strings in VM should only include the 2 `LoadConst` string literals
+    // (the `CallSymbol` name `__builtin_str_concat` stays in host memory).
+    assert_eq!(virtual_machine.interned_string_addrs.len(), 2);
 
     let execution_result = virtual_machine.run().expect("VM run should succeed");
     assert!(matches!(execution_result, Value::Ref(_)));
@@ -245,7 +246,7 @@ fn test_dynamic_string_concatenation_does_not_leak_interned_strings() {
     // Dynamic string concatenation must NOT push to interned_string_addrs
     assert_eq!(
         virtual_machine.interned_string_addrs.len(),
-        3,
+        2,
         "Dynamic string concatenation should not leak into interned_string_addrs"
     );
 }

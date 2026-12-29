@@ -17,7 +17,7 @@ All host-facing handles are opaque (`SolixCompiler*`, `SolixVm*`), and every `ex
 ## Opaque Handles & ABI Versioning
 
 - **Version Query:** `solix_embed_abi_version()` returns `SOLIX_EMBED_ABI_VERSION` (`1`).
-- **`SolixVmOptions`:** Initialized with `solix_vm_options_default()`, carrying `abi_version`, `struct_size`, `heap_size` (`0` = binary hint or default 64 MiB; non-zero overrides binary hints via `with_heap_size`), `jit_mode` (`0` = off, `1` = tiered, `2` = eager), `cycle_collector` (`0` = off, `1` = on), optional `entry_point`, and backward-compatibly appended `struct_size`-gated fields: `thread_mode` (`0` = binary default, `1` = os, `2` = fiber), `entry_thread_mode` (`0` = default fiber, `1` = os, `2` = fiber), `instruction_budget` (`0` = unlimited), and `rate_limit` (ops/sec, `0` = binary hint or unlimited). `solix_vm_new` rejects mismatched `abi_version` or `struct_size` smaller than the v1 prefix.
+- **`SolixVmOptions`:** Initialized with `solix_vm_options_default()`, carrying `abi_version`, `struct_size`, `heap_size` (`0` = binary hint or default 64 MiB; non-zero overrides binary hints via `with_heap_size`), `jit_mode` (`0` = off, `1` = tiered, `2` = eager), `cycle_collector` (`0` = off, `1` = on), optional `entry_point`, and backward-compatibly appended `struct_size`-gated fields: `thread_mode` (`0` = binary default, `1` = os, `2` = fiber), `entry_thread_mode` (`0` = default fiber, `1` = os, `2` = fiber), `instruction_budget` (`0` = unlimited), `rate_limit` (ops/sec, `0` = binary hint or unlimited), `controllable` (`0` = off, `1` = enable `RuntimeController`), and `disable_verify_checksums` (`0` = verify checksums by default, `1` = opt out of dependency checksum verification). Replacing the trailing reserved `uint32_t` keeps `SOLIX_EMBED_ABI_VERSION` at `1` and preserves `sizeof(SolixVmOptions)`. `solix_vm_new` rejects mismatched `abi_version` or `struct_size` smaller than the v1 prefix.
 - **`SolixCompileOptions`:** Initialized with `solix_compile_options_default()`, carrying `abi_version`, `struct_size`, `jit_mode`, `thread_mode` (`0` = os, `1` = fiber), `heap_size` (recommended hint, `0` = unset), `rate_limit` (recommended ops/sec hint, `0` = unset), `debug_symbols`, `optimization_level` (`0..=3`), `target_kind` (`0` = library, `1` = executable), `strip_dead_code`, optional `entry_point`, and optional `package_name`.
 - **Compiler Lifecycle:**
   - `solix_compiler_new()` / `solix_compiler_free(compiler)`
@@ -43,6 +43,14 @@ All host-facing handles are opaque (`SolixCompiler*`, `SolixVm*`), and every `ex
     4. Restore a paused runtime via `SolixManagedRuntime* rt2 = solix_managed_restore(buf, len, err, sizeof(err))`.
     5. Re-register required host native callbacks via `solix_managed_register_native(rt2, symbol, cb)` while paused (native function pointers are never serialized).
     6. Call `solix_managed_start(rt2)` and `solix_controller_resume(ctrl2)` (in either order), then `solix_managed_wait(rt2, &result)` to continue from the exact paused instruction.
+
+### Suspendable Native Callbacks and `native_payloads`
+
+Embedding hosts may register blocking native functions that cooperate with host pause/snapshot requests without stalling `solix_controller_pause`:
+
+- `solix_managed_register_native_suspendable(runtime, symbol, work_callback, on_pause, on_resume, user_data)`: Registers a callback dispatched via `run_blocking_suspendable`. `work_callback` runs on the blocking worker pool with `vm_ctx == NULL`. When pause or snapshot is requested, `on_pause(user_data, thread_id, call_depth, out_payload, out_cap)` writes serialized state bytes into `out_payload` (returning the required byte length; returning more than `out_cap` triggers one resize retry). On resume (in-memory or after `solix_managed_restore`), `on_resume(user_data, thread_id, call_depth, payload, payload_len, out_error)` executes on the blocking pool with the exact persisted bytes.
+- `solix_managed_set_native_payload(runtime, thread_id, call_depth, payload, payload_len)`: Writes a payload entry onto a paused/restored `SolixManagedRuntime` prior to `solix_managed_start`.
+- `solix_managed_take_native_payload(runtime, thread_id, call_depth, out_bytes, out_len)`: Reads and removes a saved payload entry from a paused/restored `SolixManagedRuntime`. Free returned buffers with `solix_free_buffer(*out_bytes, *out_len)`.
 
 ## C11 Host Callback Example
 
