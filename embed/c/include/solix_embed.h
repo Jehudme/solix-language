@@ -304,6 +304,24 @@ SolixManagedRuntime* solix_managed_new_with_addons(
     size_t err_cap
 );
 
+/**
+ * @brief Creates a `SolixManagedRuntime` from `binary_count` in-memory `.slxb` buffers
+ * (e.g. multiple inserted Program Discs) plus `addon_count` `.slxp` / `.slxb` file paths.
+ *
+ * All binaries are loaded into the same `RuntimeContext`; the runtime automatically resolves
+ * the highest-priority `@EntryPoint(priority)` across the loaded binaries.
+ */
+SolixManagedRuntime* solix_managed_new_with_binaries(
+    const SolixVmOptions* options,
+    const uint8_t* const* slxb_ptrs,
+    const size_t* slxb_lens,
+    size_t binary_count,
+    const char* const* addon_paths,
+    size_t addon_count,
+    char* err_buf,
+    size_t err_cap
+);
+
 /** @brief Destroys a `SolixManagedRuntime` handle (stops and joins if still running). */
 void solix_managed_free(SolixManagedRuntime* runtime);
 

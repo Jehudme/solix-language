@@ -1214,9 +1214,48 @@ pub unsafe extern "C" fn solix_managed_new_with_addons(
     err_buf: *mut c_char,
     err_cap: usize,
 ) -> *mut SolixManagedRuntime {
+    if slxb_bytes.is_null() || slxb_len == 0 {
+        write_error_buffer(err_buf, err_cap, "slxb_bytes is null or empty");
+        return std::ptr::null_mut();
+    }
+    let ptrs = [slxb_bytes];
+    let lens = [slxb_len];
+    // SAFETY: Forward single-buffer slice to `solix_managed_new_with_binaries`.
+    unsafe {
+        solix_managed_new_with_binaries(
+            options,
+            ptrs.as_ptr(),
+            lens.as_ptr(),
+            1,
+            addon_paths,
+            addon_count,
+            err_buf,
+            err_cap,
+        )
+    }
+}
+
+/// Creates a `SolixManagedRuntime` loaded from `binary_count` in-memory `.slxb` buffers
+/// plus `addon_count` dependency `.slxp` / `.slxb` file paths on disk.
+///
+/// # Safety
+/// When `binary_count > 0`, `slxb_ptrs` and `slxb_lens` must point to `binary_count` valid
+/// buffer pointers and byte lengths. When `addon_count > 0`, `addon_paths` must point to
+/// `addon_count` valid NUL-terminated C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_new_with_binaries(
+    options: *const SolixVmOptions,
+    slxb_ptrs: *const *const u8,
+    slxb_lens: *const usize,
+    binary_count: usize,
+    addon_paths: *const *const c_char,
+    addon_count: usize,
+    err_buf: *mut c_char,
+    err_cap: usize,
+) -> *mut SolixManagedRuntime {
     let res = catch_unwind(AssertUnwindSafe(|| {
-        if slxb_bytes.is_null() || slxb_len == 0 {
-            write_error_buffer(err_buf, err_cap, "slxb_bytes is null or empty");
+        if slxb_ptrs.is_null() || slxb_lens.is_null() || binary_count == 0 {
+            write_error_buffer(err_buf, err_cap, "No .slxb binaries provided");
             return std::ptr::null_mut();
         }
         let mut rt_opts = RuntimeOptions::new();
@@ -1270,7 +1309,7 @@ pub unsafe extern "C" fn solix_managed_new_with_addons(
                 rt_opts = rt_opts.with_controllable(opts_ref.controllable != 0);
             }
         }
-        // Load addon dependency binaries first so the root binary resolves them.
+        // Load addon dependency binaries first so discs can resolve them.
         if !addon_paths.is_null() && addon_count > 0 {
             // SAFETY: Caller guarantees `addon_paths[..addon_count]` are valid pointers.
             let path_ptrs = unsafe { slice::from_raw_parts(addon_paths, addon_count) };
@@ -1322,16 +1361,62 @@ pub unsafe extern "C" fn solix_managed_new_with_addons(
                 }
             }
         }
-        // SAFETY: Caller guarantees `slxb_bytes[..slxb_len]` is valid.
-        let bytes = unsafe { slice::from_raw_parts(slxb_bytes, slxb_len) };
-        let program = match BinaryProgram::from_bytes(bytes) {
-            Ok(prog) => prog,
-            Err(err) => {
-                write_error_buffer(err_buf, err_cap, &err.to_string());
-                return std::ptr::null_mut();
+        // SAFETY: Caller guarantees `slxb_ptrs[..binary_count]` and `slxb_lens[..binary_count]` are valid.
+        let ptr_slice = unsafe { slice::from_raw_parts(slxb_ptrs, binary_count) };
+        let len_slice = unsafe { slice::from_raw_parts(slxb_lens, binary_count) };
+        let mut best_entry: Option<(i32, String)> = None;
+        for idx in 0..binary_count {
+            let ptr = ptr_slice[idx];
+            let len = len_slice[idx];
+            if ptr.is_null() || len == 0 {
+                continue;
             }
-        };
-        let rt_opts = rt_opts.with_binary(program);
+            // SAFETY: Caller guarantees `ptr[..len]` is valid for the duration of the call.
+            let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+            match BinaryProgram::from_bytes(bytes) {
+                Ok(prog) => {
+                    if rt_opts.entry_point.is_none() {
+                        for entry in &prog.attributes.entries {
+                            if entry.target_kind
+                                != solix_common::bytecode::AttributeTargetKind::Function
+                                || entry.attribute.attr_symbol != "solix::core::EntryPoint"
+                            {
+                                continue;
+                            }
+                            let priority = match entry.attribute.field("priority") {
+                                Some(solix_common::bytecode::AttributeValue::Int(raw_prio)) => {
+                                    i32::try_from(*raw_prio).unwrap_or(0)
+                                }
+                                _ => 0,
+                            };
+                            let symbol = if !entry.target_symbol.is_empty() {
+                                entry.target_symbol.clone()
+                            } else if let Some(func) = prog.functions.get(entry.target_id as usize) {
+                                func.symbol.clone()
+                            } else {
+                                continue;
+                            };
+                            if best_entry
+                                .as_ref()
+                                .is_none_or(|(best_prio, _)| priority > *best_prio)
+                            {
+                                best_entry = Some((priority, symbol));
+                            }
+                        }
+                    }
+                    rt_opts = rt_opts.with_binary(prog);
+                }
+                Err(err) => {
+                    write_error_buffer(err_buf, err_cap, &err.to_string());
+                    return std::ptr::null_mut();
+                }
+            }
+        }
+        if rt_opts.entry_point.is_none()
+            && let Some((_, sym)) = best_entry
+        {
+            rt_opts.entry_point = Some(sym);
+        }
         let context = match RuntimeContext::new(rt_opts) {
             Ok(ctx) => std::sync::Arc::new(ctx),
             Err(err) => {
