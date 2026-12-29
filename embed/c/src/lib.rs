@@ -1545,3 +1545,118 @@ pub unsafe extern "C" fn solix_managed_last_error(
     }))
     .unwrap_or(std::ptr::null())
 }
+
+/// Registers a host C callback function under `symbol` on a `SolixManagedRuntime`.
+///
+/// Call before `solix_managed_start` so the VM binds the symbol into its native registry.
+///
+/// # Safety
+/// `runtime` and `symbol` must be valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_register_native(
+    runtime: *mut SolixManagedRuntime,
+    symbol: *const c_char,
+    callback: Option<NativeCFunctionPtr>,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if runtime.is_null() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `runtime` was checked non-null.
+        let rt_ref = unsafe { &mut *runtime };
+        rt_ref.last_error = None;
+        let Some(sym_str) = c_str_to_str(symbol) else {
+            rt_ref.last_error = Some(make_c_string_lossy("Invalid or null native symbol"));
+            return STATUS_ERR_INVALID_ARG;
+        };
+        let Some(cb_fn) = callback else {
+            rt_ref.last_error = Some(make_c_string_lossy("Null native callback pointer"));
+            return STATUS_ERR_INVALID_ARG;
+        };
+        match rt_ref.inner.register_native_c(sym_str.to_string(), cb_fn) {
+            Ok(()) => STATUS_OK,
+            Err(err) => {
+                rt_ref.last_error = Some(make_c_string_lossy(&err.to_string()));
+                STATUS_ERR_RUNTIME
+            }
+        }
+    }))
+    .unwrap_or(STATUS_ERR_PANIC)
+}
+
+/// Reads a guest UTF-8 string from `vm_ctx` at `heap_addr` into `out_buf`.
+///
+/// Returns the full byte length of the guest string (even if `out_buf` is NULL or smaller).
+///
+/// # Safety
+/// `vm_ctx` must be a valid `SolixVmContext` pointer passed to a native callback;
+/// when `out_buf` is non-null, it must be writable for `out_cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_ctx_read_string(
+    vm_ctx: *const std::ffi::c_void,
+    heap_addr: u32,
+    out_buf: *mut u8,
+    out_cap: usize,
+) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        if vm_ctx.is_null() || heap_addr == 0 {
+            return 0;
+        }
+        let ctx_ptr = vm_ctx.cast::<solix_runtime::SolixVmContext>();
+        if !ctx_ptr.is_aligned() {
+            return 0;
+        }
+        // SAFETY: Caller passes the `SolixVmContext` provided by the VM.
+        let ctx = unsafe { &*ctx_ptr };
+        if ctx.magic != solix_runtime::native::ffi::SOLIX_VM_CONTEXT_MAGIC {
+            return 0;
+        }
+        // SAFETY: `ctx.read_bytes` is initialized by the VM.
+        let total_len = unsafe { (ctx.read_bytes)(ctx.vm_ptr, heap_addr, std::ptr::null_mut(), 0) };
+        if total_len == u32::MAX {
+            return 0;
+        }
+        if !out_buf.is_null() && out_cap > 0 && total_len > 0 {
+            let cap = total_len.min(out_cap.min(u32::MAX as usize) as u32);
+            // SAFETY: Caller guarantees `out_buf` is writable for `out_cap` bytes.
+            let _ = unsafe { (ctx.read_bytes)(ctx.vm_ptr, heap_addr, out_buf, cap) };
+        }
+        total_len as usize
+    }))
+    .unwrap_or(0)
+}
+
+/// Allocates a guest UTF-8 string on the VM heap and returns its `u32` heap address.
+///
+/// # Safety
+/// `vm_ctx` must be a valid `SolixVmContext` pointer passed to a native callback;
+/// when `utf8` is non-null and `len > 0`, `utf8` must be readable for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_ctx_alloc_string(
+    vm_ctx: *const std::ffi::c_void,
+    utf8: *const u8,
+    len: usize,
+) -> u32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if vm_ctx.is_null() {
+            return 0;
+        }
+        let ctx_ptr = vm_ctx.cast::<solix_runtime::SolixVmContext>();
+        if !ctx_ptr.is_aligned() {
+            return 0;
+        }
+        // SAFETY: Caller passes the `SolixVmContext` provided by the VM.
+        let ctx = unsafe { &*ctx_ptr };
+        if ctx.magic != solix_runtime::native::ffi::SOLIX_VM_CONTEXT_MAGIC {
+            return 0;
+        }
+        if utf8.is_null() || len == 0 {
+            // SAFETY: Empty slice pointer is valid for length 0.
+            return unsafe { (ctx.alloc_string)(ctx.vm_ptr, b"".as_ptr(), 0) };
+        }
+        let clamped_len = len.min(u32::MAX as usize) as u32;
+        // SAFETY: `ctx.alloc_string` is initialized by the VM and `utf8` is valid for `clamped_len`.
+        unsafe { (ctx.alloc_string)(ctx.vm_ptr, utf8, clamped_len) }
+    }))
+    .unwrap_or(0)
+}

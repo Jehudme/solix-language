@@ -652,6 +652,34 @@ impl ManagedRuntime {
         self.last_error.as_ref()
     }
 
+    /// Registers a host C-ABI native callback on the underlying [`RuntimeContext`].
+    ///
+    /// Must be called while the managed runtime is idle (not running).
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::ThreadStateError`] if the runtime is running or its context
+    /// is currently shared.
+    pub fn register_native_c(
+        &mut self,
+        symbol: impl Into<String>,
+        callback: crate::NativeCFunctionPtr,
+    ) -> Result<(), RuntimeError> {
+        if self.is_running() {
+            return Err(RuntimeError::ThreadStateError {
+                reason: "Cannot register native callbacks while ManagedRuntime is running"
+                    .to_string(),
+            });
+        }
+        let Some(ctx) = Arc::get_mut(&mut self.context) else {
+            return Err(RuntimeError::ThreadStateError {
+                reason: "Cannot register native callbacks while RuntimeContext is shared"
+                    .to_string(),
+            });
+        };
+        ctx.native_registry.register_c(symbol, callback);
+        Ok(())
+    }
+
     /// Starts executing the program on a dedicated host thread governed by [`Self::controller`].
     ///
     /// # Errors
