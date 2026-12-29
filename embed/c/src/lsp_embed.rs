@@ -117,7 +117,8 @@ fn collect_dep_completions(
     }
 }
 
-/// Runs headless `solix-lsp` diagnostics on `source_code`.
+/// Runs headless compiler-accurate diagnostics on `source_code` using `compiler`'s
+/// registered header-only addon & disc dependencies.
 ///
 /// # Safety
 /// All non-null pointers must be valid for the duration of the call.
@@ -144,68 +145,34 @@ pub unsafe extern "C" fn solix_lsp_diagnostics(
         let Some(code_str) = c_str_to_str(source_code) else {
             return STATUS_ERR_INVALID_ARG;
         };
-        let Some(uri) = make_uri(name_str) else {
-            return STATUS_ERR_INVALID_ARG;
-        };
-        let dep_names: HashSet<String> = if !compiler.is_null() {
+
+        let mut comp_options = solix_compilation::CompilationOptions::new()
+            .with_profile(solix_compilation::BuildProfile::Debug)
+            .with_target_kind(solix_common::TargetKind::Library)
+            .with_strip_dead_code(false)
+            .with_source(name_str, code_str);
+        if !compiler.is_null() {
             // SAFETY: `compiler` was checked non-null.
             let comp_ref = unsafe { &*compiler };
-            let mut names = HashSet::new();
-            for prog in &comp_ref.dependencies {
-                if !prog.package_name.is_empty() {
-                    let pkg = prog.package_name.as_str();
-                    names.insert(pkg.to_string());
-                    for seg in pkg.split("::") {
-                        names.insert(seg.to_string());
-                    }
-                }
-                for cls in &prog.classes {
-                    names.insert(cls.symbol.clone());
-                    if let Some(short) = cls.symbol.rsplit("::").next() {
-                        names.insert(short.to_string());
-                    }
-                }
-                for func in &prog.functions {
-                    let base = func.symbol.split('(').next().unwrap_or(&func.symbol);
-                    names.insert(base.to_string());
-                    if let Some(idx) = base.rfind("::") {
-                        let owner = &base[..idx];
-                        names.insert(owner.to_string());
-                        if let Some(short) = owner.rsplit("::").next() {
-                            names.insert(short.to_string());
-                        }
-                    }
-                }
-            }
-            names
-        } else {
-            HashSet::new()
+            comp_options.dependency_binaries = comp_ref.dependencies.clone();
+        }
+        let mut context =
+            solix_compilation::CompilationContext::CompilationContext::new(comp_options);
+        let mut pipeline = solix_compilation::CompilationPipeline::standard();
+        let diags = match pipeline.execute(&mut context) {
+            Ok(()) => Vec::new(),
+            Err(errs) => errs,
         };
-        let workspace = WorkspaceManager::new(None, None);
-        let snapshot = workspace.did_open(uri, 1, code_str.to_string());
 
         let mut json = String::from("[");
         let mut first = true;
-        for diag in snapshot.diagnostics {
-            // Filter out false unresolved-symbol/module errors for symbols provided by registered header dependencies.
-            let lower_msg = diag.message.to_ascii_lowercase();
-            let is_unresolved = lower_msg.contains("not found")
-                || lower_msg.contains("unresolved")
-                || lower_msg.contains("unknown")
-                || lower_msg.contains("cannot resolve")
-                || lower_msg.contains("undefined");
-            if is_unresolved
-                && dep_names
-                    .iter()
-                    .any(|name| !name.is_empty() && diag.message.contains(name.as_str()))
-            {
-                continue;
-            }
+        for diag in diags {
+            let lsp_diag = solix_lsp::diagnostics::compilation_diagnostic_to_lsp(code_str, &diag);
             if !first {
                 json.push(',');
             }
             first = false;
-            let sev = match diag.severity {
+            let sev = match lsp_diag.severity {
                 Some(tower_lsp::lsp_types::DiagnosticSeverity::ERROR) => 1,
                 Some(tower_lsp::lsp_types::DiagnosticSeverity::WARNING) => 2,
                 _ => 3,
@@ -213,12 +180,12 @@ pub unsafe extern "C" fn solix_lsp_diagnostics(
             let _ = write!(
                 json,
                 "{{\"startLine\":{},\"startCol\":{},\"endLine\":{},\"endCol\":{},\"severity\":{},\"message\":\"{}\"}}",
-                diag.range.start.line,
-                diag.range.start.character,
-                diag.range.end.line,
-                diag.range.end.character,
+                lsp_diag.range.start.line,
+                lsp_diag.range.start.character,
+                lsp_diag.range.end.line,
+                lsp_diag.range.end.character,
                 sev,
-                json_escape(&diag.message)
+                json_escape(&lsp_diag.message)
             );
         }
         json.push(']');
