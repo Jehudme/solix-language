@@ -65,15 +65,24 @@ When runtime control is enabled, the fast interpreter loop (`crates/solix-runtim
 
 ### Snapshot Capture (`ManagedRuntime::snapshot`)
 
-`crates/solix-runtime/src/vm/control.rs` coordinates a `SnapshotMailbox` on `RuntimeControlState` so the host can capture state directly from the parked worker thread (or single-fiber scheduler) without unparking guest code. The snapshot serializer (`crates/solix-runtime/src/vm/snapshot.rs`) writes a versioned `SLXSNAP\0` header (`SNAPSHOT_VERSION = 1`, payload length, and SHA-256 digest) containing:
+`crates/solix-runtime/src/vm/control.rs` coordinates a `SnapshotMailbox` on `RuntimeControlState` so the host can capture state directly from the parked worker thread (or single-fiber scheduler) without unparking guest code. The snapshot serializer (`crates/solix-runtime/src/vm/snapshot.rs`) writes a versioned `SLXSNAP\0` header (`SNAPSHOT_VERSION = 2`, payload length, and SHA-256 digest; version `1` snapshots remain readable on restore with empty `native_payloads`) containing:
 
 - Embedded `BinaryProgram` `.slxb` bytes and `RuntimeOptions`.
 - Controller state (executed instructions, instruction budget, rate limit, and heap usage).
 - Sparse 4 KB heap pages and ARC metadata (`freed_bits`, free list, unsplit blocks, active TLABs, and weak tracker).
 - Static slots, interned strings, register stack, call frames, stdout buffer, purple buffer, and metering state.
+- `native_payloads`: a `BTreeMap<(u64, u32), Vec<u8>>` keyed by `(thread_id, call_depth)` holding serialized state bytes written by cooperative blocking native pause hooks.
 
 Snapshots are rejected with `RuntimeError::ThreadStateError` if the VM is not paused, has multiple concurrent threads or fibers, is executing a destructor, or holds live loaded shared libraries.
 
+### Cooperative Suspendable Native Calls (`run_blocking_suspendable`)
+
+Blocking host callbacks that may be in flight during a host pause or snapshot can execute via `solix_runtime::vm::fiber::run_blocking_suspendable(vm, thread_id, call_depth, work, on_pause, on_resume)`. The helper runs identically on both OS thread agents and stackful fiber agents:
+
+- On initial invocation, `work` is offloaded to the lazy blocking worker pool. If a saved payload already exists in `vm.native_payloads` for `(thread_id, call_depth)` (for example after `ManagedRuntime::restore`), `on_resume(saved_payload)` is dispatched immediately instead of `work`.
+- Before yielding or parking while waiting for the worker, the agent checks `control.pause_requested()`. When pause is requested, the fiber scheduler wakes fibers parked in `WaitBlocking` first so every active suspendable native call executes `on_pause()`, stores the returned bytes into `vm.native_payloads[(thread_id, call_depth)]`, and parks cleanly at the host pause safepoint so snapshots capture the exact payloads.
+- Upon resume (either in-memory or after `ManagedRuntime::restore`), the saved payload is taken out of `vm.native_payloads`, passed to `on_resume(payload)` on the blocking worker pool, and cleared once the call finishes. If execution is stopped while paused, `run_blocking_suspendable` clears the entry and returns `None`.
+
 ### Snapshot Restoration (`ManagedRuntime::restore`)
 
-`ManagedRuntime::restore` validates the header magic, version, exact payload length, trailing bytes, SHA-256 checksum, static slot bounds, and call-frame bounds (`function_id`, `pc`, and register windows). Restored runtimes start in `RuntimeLifecycleState::Paused`, allowing the embedding host to re-register native callbacks via `register_native_c()` before calling `start()` or `resume()`. See [C Embedding Specification](../ffi/c_embedding.md) for the C ABI surface.
+`ManagedRuntime::restore` validates the header magic, version (`1` or `2`), exact payload length, trailing bytes, SHA-256 checksum, static slot bounds, and call-frame bounds (`function_id`, `pc`, and register windows). Restored runtimes start in `RuntimeLifecycleState::Paused`, allowing the embedding host to re-register native callbacks via `register_native_c()` or `register_native_suspendable_c()`, inspect or inject `native_payloads`, and call `start()` or `resume()`. See [C Embedding Specification](../ffi/c_embedding.md) for the C ABI surface.

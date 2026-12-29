@@ -1576,7 +1576,9 @@ version = "4.1.0"
 dependencies = [
  "solix-common",
  "solix-compilation",
+ "solix-lsp",
  "solix-runtime",
+ "tower-lsp",
 ]
 
 [[package]]

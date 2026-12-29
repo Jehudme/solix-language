@@ -365,6 +365,170 @@ pub(crate) fn build_vm_context_pair(
     (vm_handle, context_wrapper)
 }
 
+/// Upper bound on payload bytes allocated during `on_pause` resize retry (16 MiB).
+const MAX_SUSPENDABLE_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
+
+/// C-ABI callback invoked when a host pause or snapshot is requested while a suspendable
+/// native call is executing on the blocking worker pool.
+///
+/// Writes serialized state bytes into `out_payload` (up to `out_cap`) and returns the total
+/// byte length required. Returning a value greater than `out_cap` prompts a single retry with
+/// a larger buffer (capped at `MAX_SUSPENDABLE_PAYLOAD_BYTES`).
+pub type NativePauseCFunctionPtr = unsafe extern "C-unwind" fn(
+    user_data: *mut c_void,
+    thread_id: u64,
+    call_depth: u32,
+    out_payload: *mut u8,
+    out_cap: usize,
+) -> usize;
+
+/// C-ABI callback invoked on the blocking worker pool when resuming a suspended native call
+/// (either in-memory after `resume()` or after `ManagedRuntime::restore()`).
+pub type NativeResumeCFunctionPtr = unsafe extern "C-unwind" fn(
+    user_data: *mut c_void,
+    thread_id: u64,
+    call_depth: u32,
+    payload: *const u8,
+    payload_len: usize,
+    out_error: *mut SolixCValue,
+) -> SolixCValue;
+
+/// Copy-safe descriptor for a suspendable C-ABI native call executed via
+/// [`crate::vm::fiber::run_blocking_suspendable`].
+#[derive(Clone, Copy, Debug)]
+pub struct SuspendableNativeSpec {
+    /// Blocking worker entry point executed on initial invocation (receives `NULL` `vm_ctx`).
+    pub work: NativeCFunctionPtr,
+    /// Cooperative pause hook invoked on the agent thread when host pause/snapshot is requested.
+    pub on_pause: NativePauseCFunctionPtr,
+    /// Blocking worker entry point invoked on resume with the saved `native_payloads` bytes.
+    pub on_resume: NativeResumeCFunctionPtr,
+    /// Opaque host pointer forwarded to `on_pause` and `on_resume`.
+    pub user_data_addr: usize,
+}
+
+/// Invokes a suspendable C-ABI native call via [`crate::vm::fiber::run_blocking_suspendable`].
+pub fn invoke_suspendable_c_native(
+    spec: SuspendableNativeSpec,
+    vm: &mut VirtualMachine,
+    arguments: &[Value],
+) -> Result<Value, RuntimeError> {
+    let thread_id = vm.thread_handle.thread_id;
+    let call_depth = vm.call_frames.len() as u32;
+    let converted_arguments: Vec<SolixCValue> =
+        arguments.iter().map(SolixCValue::from_value).collect();
+    let work_fn = spec.work;
+    let on_pause_fn = spec.on_pause;
+    let on_resume_fn = spec.on_resume;
+    let user_data_addr = spec.user_data_addr;
+
+    let outcome = crate::vm::fiber::run_blocking_suspendable(
+        vm,
+        thread_id,
+        call_depth,
+        move || {
+            let mut out_error = SolixCValue::null();
+            let call_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                work_fn(
+                    std::ptr::null_mut(),
+                    converted_arguments.as_ptr(),
+                    converted_arguments.len() as u32,
+                    &mut out_error,
+                )
+            }));
+            (call_res.ok(), out_error)
+        },
+        move || {
+            let mut payload_buf = vec![0u8; 256];
+            let needed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                on_pause_fn(
+                    user_data_addr as *mut c_void,
+                    thread_id,
+                    call_depth,
+                    payload_buf.as_mut_ptr(),
+                    payload_buf.len(),
+                )
+            }))
+            .unwrap_or(0);
+            if needed > payload_buf.len() {
+                if needed > MAX_SUSPENDABLE_PAYLOAD_BYTES {
+                    return Vec::new();
+                }
+                let extra = needed - payload_buf.len();
+                if payload_buf.try_reserve_exact(extra).is_err() {
+                    return Vec::new();
+                }
+                payload_buf.resize(needed, 0u8);
+                let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                    on_pause_fn(
+                        user_data_addr as *mut c_void,
+                        thread_id,
+                        call_depth,
+                        payload_buf.as_mut_ptr(),
+                        payload_buf.len(),
+                    )
+                }))
+                .unwrap_or(0);
+                payload_buf.truncate(written.min(payload_buf.len()));
+            } else {
+                payload_buf.truncate(needed);
+            }
+            payload_buf
+        },
+        move |payload: Vec<u8>| {
+            let mut out_error = SolixCValue::null();
+            let call_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                on_resume_fn(
+                    user_data_addr as *mut c_void,
+                    thread_id,
+                    call_depth,
+                    payload.as_ptr(),
+                    payload.len(),
+                    &mut out_error,
+                )
+            }));
+            (call_res.ok(), out_error)
+        },
+    );
+
+    let Some((maybe_result, out_error)) = outcome else {
+        return Err(RuntimeError::ThreadAborted {
+            thread_id,
+            reason: "Execution stopped while in suspendable native call".to_string(),
+        });
+    };
+    let Some(result) = maybe_result else {
+        if out_error.tag == 5 && out_error.payload != 0 {
+            let _ = vm.release_reference(out_error.payload as u32);
+        }
+        return Err(RuntimeError::NativeFunctionError {
+            name: "suspendable_native_c_call".to_string(),
+            reason: "suspendable native callback panicked across C-ABI boundary".to_string(),
+        });
+    };
+    if out_error.tag != 0 {
+        if result.tag == 5 && result.payload != 0 {
+            let _ = vm.release_reference(result.payload as u32);
+        }
+        let reason_text = if out_error.tag == 5 && out_error.payload != 0 {
+            let error_address = out_error.payload as u32;
+            let text = vm
+                .heap
+                .read_string(error_address)
+                .unwrap_or_else(|_| "error signaled by suspendable native C callback".to_string());
+            let _ = vm.release_reference(error_address);
+            text
+        } else {
+            "error signaled by suspendable native C callback".to_string()
+        };
+        return Err(RuntimeError::NativeFunctionError {
+            name: "suspendable_native_c_call".to_string(),
+            reason: reason_text,
+        });
+    }
+    Ok(result.to_value())
+}
+
 /// Invokes a dynamically loaded C-ABI function (`NativeCFunctionPtr`).
 pub fn invoke_c_native(
     function_ptr: NativeCFunctionPtr,

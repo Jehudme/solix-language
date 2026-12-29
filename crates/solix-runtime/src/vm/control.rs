@@ -79,9 +79,13 @@ pub(crate) struct RuntimeControlState {
     budget_enabled: AtomicBool,
     budget_limit: AtomicU64,
     budget_remaining: Arc<AtomicU64>,
+    budget_generation: AtomicU64,
     executed_instructions: AtomicU64,
     heap_used_bytes: AtomicU64,
     parked_threads: AtomicUsize,
+    /// Number of in-flight suspendable blocking native calls that have not yet
+    /// executed `on_pause` and parked for the current pause request.
+    pending_suspendable_pauses: AtomicUsize,
     park_mutex: Mutex<()>,
     park_condvar: Condvar,
     snapshot_mutex: Mutex<SnapshotMailbox>,
@@ -113,9 +117,11 @@ impl RuntimeControlState {
             budget_enabled: AtomicBool::new(budget_enabled),
             budget_limit: AtomicU64::new(budget_limit),
             budget_remaining: Arc::new(AtomicU64::new(budget_remaining)),
+            budget_generation: AtomicU64::new(0),
             executed_instructions: AtomicU64::new(0),
             heap_used_bytes: AtomicU64::new(0),
             parked_threads: AtomicUsize::new(0),
+            pending_suspendable_pauses: AtomicUsize::new(0),
             park_mutex: Mutex::new(()),
             park_condvar: Condvar::new(),
             snapshot_mutex: Mutex::new(SnapshotMailbox::default()),
@@ -148,9 +154,11 @@ impl RuntimeControlState {
             budget_enabled: AtomicBool::new(budget_enabled),
             budget_limit: AtomicU64::new(budget_limit),
             budget_remaining: Arc::new(AtomicU64::new(budget_remaining)),
+            budget_generation: AtomicU64::new(0),
             executed_instructions: AtomicU64::new(executed_instructions),
             heap_used_bytes: AtomicU64::new(heap_used_bytes),
             parked_threads: AtomicUsize::new(0),
+            pending_suspendable_pauses: AtomicUsize::new(0),
             park_mutex: Mutex::new(()),
             park_condvar: Condvar::new(),
             snapshot_mutex: Mutex::new(SnapshotMailbox::default()),
@@ -193,7 +201,7 @@ impl RuntimeControlState {
         // Wake the parked VM thread so it serializes itself while still paused.
         self.park_condvar.notify_all();
 
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now().checked_add(timeout);
         loop {
             if let Some(result) = mailbox.response.take() {
                 return result;
@@ -205,16 +213,20 @@ impl RuntimeControlState {
                     reason: "VM stopped before snapshot could be captured".to_string(),
                 });
             }
-            let now = Instant::now();
-            if now >= deadline {
-                mailbox.pending = false;
-                self.snapshot_requested.store(false, Ordering::Release);
-                return Err(RuntimeError::ThreadStateError {
-                    reason: "Timed out waiting for paused VM thread to capture snapshot"
-                        .to_string(),
-                });
-            }
-            let wait_step = (deadline - now).min(Duration::from_millis(50));
+            let wait_step = if let Some(target_deadline) = deadline {
+                let now = Instant::now();
+                if now >= target_deadline {
+                    mailbox.pending = false;
+                    self.snapshot_requested.store(false, Ordering::Release);
+                    return Err(RuntimeError::ThreadStateError {
+                        reason: "Timed out waiting for paused VM thread to capture snapshot"
+                            .to_string(),
+                    });
+                }
+                (target_deadline - now).min(Duration::from_millis(50))
+            } else {
+                Duration::from_millis(50)
+            };
             let (next_mailbox, _) = self
                 .snapshot_condvar
                 .wait_timeout(mailbox, wait_step)
@@ -236,6 +248,33 @@ impl RuntimeControlState {
     pub(crate) fn set_state(&self, next: RuntimeLifecycleState) {
         self.lifecycle.store(next as u8, Ordering::Release);
         self.park_condvar.notify_all();
+    }
+
+    /// Atomically transitions `lifecycle` from `expected` to `next`.
+    #[inline]
+    pub(crate) fn transition_state(
+        &self,
+        expected: RuntimeLifecycleState,
+        next: RuntimeLifecycleState,
+    ) -> bool {
+        let ok = self
+            .lifecycle
+            .compare_exchange(
+                expected as u8,
+                next as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok();
+        if ok {
+            self.park_condvar.notify_all();
+        }
+        ok
+    }
+
+    #[inline(always)]
+    pub(crate) fn budget_generation(&self) -> u64 {
+        self.budget_generation.load(Ordering::Acquire)
     }
 
     #[inline(always)]
@@ -303,7 +342,6 @@ impl RuntimeControlState {
         }
     }
 
-    #[allow(dead_code)]
     pub(crate) fn unregister_handle(&self, handle: &Arc<VmThreadHandle>) {
         if let Ok(mut guard) = self.active_handles.lock() {
             guard.retain(|existing| !Arc::ptr_eq(existing, handle));
@@ -311,7 +349,26 @@ impl RuntimeControlState {
         self.park_condvar.notify_all();
     }
 
+    pub(crate) fn begin_suspendable_call(&self) {
+        self.pending_suspendable_pauses
+            .fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn end_suspendable_call(&self) {
+        self.pending_suspendable_pauses
+            .fetch_sub(1, Ordering::AcqRel);
+        self.park_condvar.notify_all();
+    }
+
+    #[inline(always)]
+    pub(crate) fn has_pending_suspendable_pauses(&self) -> bool {
+        self.pending_suspendable_pauses.load(Ordering::Acquire) > 0
+    }
+
     pub(crate) fn all_runnable_parked(&self) -> bool {
+        if self.pending_suspendable_pauses.load(Ordering::Acquire) > 0 {
+            return false;
+        }
         let Ok(guard) = self.active_handles.lock() else {
             return true;
         };
@@ -320,14 +377,12 @@ impl RuntimeControlState {
         }
         guard.iter().all(|handle| {
             let thread_state = handle.get_state();
-            thread_state != ThreadState::Running
-                || handle.stw_parked.load(Ordering::Acquire)
-                || self.parked_threads.load(Ordering::Acquire) > 0
-                    && handle.stw_parked.load(Ordering::Acquire)
+            thread_state != ThreadState::Running || handle.stw_parked.load(Ordering::Acquire)
         })
     }
 
     /// Parks the calling OS thread until `pause_requested` is cleared or `stop_requested` is set.
+    #[allow(dead_code)]
     pub(crate) fn wait_if_host_paused(&self, handle: &VmThreadHandle) {
         if !self.pause_requested.load(Ordering::Acquire)
             || self.stop_requested.load(Ordering::Acquire)
@@ -340,9 +395,14 @@ impl RuntimeControlState {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         handle.stw_parked.store(true, Ordering::SeqCst);
         self.parked_threads.fetch_add(1, Ordering::AcqRel);
-        if self.all_runnable_parked() && self.state() == RuntimeLifecycleState::Pausing {
-            self.lifecycle
-                .store(RuntimeLifecycleState::Paused as u8, Ordering::Release);
+        if self.pause_requested.load(Ordering::Acquire)
+            && self.all_runnable_parked()
+            && self.state() == RuntimeLifecycleState::Pausing
+        {
+            let _ = self.transition_state(
+                RuntimeLifecycleState::Pausing,
+                RuntimeLifecycleState::Paused,
+            );
         }
         self.park_condvar.notify_all();
 
@@ -373,9 +433,14 @@ impl RuntimeControlState {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         handle.stw_parked.store(true, Ordering::SeqCst);
         self.parked_threads.fetch_add(1, Ordering::AcqRel);
-        if self.all_runnable_parked() && self.state() == RuntimeLifecycleState::Pausing {
-            self.lifecycle
-                .store(RuntimeLifecycleState::Paused as u8, Ordering::Release);
+        if self.pause_requested.load(Ordering::Acquire)
+            && self.all_runnable_parked()
+            && self.state() == RuntimeLifecycleState::Pausing
+        {
+            let _ = self.transition_state(
+                RuntimeLifecycleState::Pausing,
+                RuntimeLifecycleState::Paused,
+            );
         }
         self.park_condvar.notify_all();
 
@@ -418,9 +483,16 @@ impl RuntimeControlState {
             .park_mutex
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if self.state() == RuntimeLifecycleState::Pausing {
-            self.lifecycle
-                .store(RuntimeLifecycleState::Paused as u8, Ordering::Release);
+        vm.thread_handle.stw_parked.store(true, Ordering::SeqCst);
+        self.parked_threads.fetch_add(1, Ordering::AcqRel);
+        if self.pause_requested.load(Ordering::Acquire)
+            && self.all_runnable_parked()
+            && self.state() == RuntimeLifecycleState::Pausing
+        {
+            let _ = self.transition_state(
+                RuntimeLifecycleState::Pausing,
+                RuntimeLifecycleState::Paused,
+            );
         }
         self.park_condvar.notify_all();
 
@@ -449,6 +521,8 @@ impl RuntimeControlState {
                 .wait(guard)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
+        self.parked_threads.fetch_sub(1, Ordering::AcqRel);
+        vm.thread_handle.stw_parked.store(false, Ordering::SeqCst);
         drop(guard);
     }
 
@@ -464,9 +538,11 @@ impl RuntimeControlState {
             .park_mutex
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if self.state() == RuntimeLifecycleState::Pausing {
-            self.lifecycle
-                .store(RuntimeLifecycleState::Paused as u8, Ordering::Release);
+        if self.all_runnable_parked() && self.state() == RuntimeLifecycleState::Pausing {
+            let _ = self.transition_state(
+                RuntimeLifecycleState::Pausing,
+                RuntimeLifecycleState::Paused,
+            );
         }
         self.park_condvar.notify_all();
 
@@ -517,10 +593,7 @@ impl RuntimeControlState {
 
     /// Marks the active execution as started (`Running`).
     pub(crate) fn mark_running(&self) {
-        let current = self.state();
-        if current == RuntimeLifecycleState::Idle {
-            self.set_state(RuntimeLifecycleState::Running);
-        }
+        let _ = self.transition_state(RuntimeLifecycleState::Idle, RuntimeLifecycleState::Running);
     }
 
     /// Marks the active execution as finished (`Stopped` or `Faulted`) and wakes waiters.
@@ -616,20 +689,26 @@ impl RuntimeController {
         }
 
         self.state.pause_requested.store(true, Ordering::Release);
-        self.state.set_flag_on_all_handles(BIT_HOST_PAUSE);
-        if current == RuntimeLifecycleState::Running {
-            self.state
-                .lifecycle
-                .store(RuntimeLifecycleState::Pausing as u8, Ordering::Release);
+        if self.state.stop_requested.load(Ordering::Acquire) {
+            self.state.pause_requested.store(false, Ordering::Release);
+            return Ok(false);
         }
+        self.state.set_flag_on_all_handles(BIT_HOST_PAUSE);
+        if self.state.stop_requested.load(Ordering::Acquire) {
+            self.state.pause_requested.store(false, Ordering::Release);
+            self.state.clear_flag_on_all_handles(BIT_HOST_PAUSE);
+            return Ok(false);
+        }
+        let _ = self.state.transition_state(
+            RuntimeLifecycleState::Running,
+            RuntimeLifecycleState::Pausing,
+        );
+        let _ = self
+            .state
+            .transition_state(RuntimeLifecycleState::Idle, RuntimeLifecycleState::Pausing);
         self.state.park_condvar.notify_all();
 
-        let use_infinite = timeout == Duration::MAX;
-        let deadline = if use_infinite {
-            None
-        } else {
-            Some(Instant::now() + timeout)
-        };
+        let deadline = Instant::now().checked_add(timeout);
         let mut guard = self
             .state
             .park_mutex
@@ -637,16 +716,34 @@ impl RuntimeController {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
             let now_state = self.state.state();
-            if now_state == RuntimeLifecycleState::Paused
-                || now_state.is_terminal()
-                || self.state.all_runnable_parked()
-            {
-                if !now_state.is_terminal() {
-                    self.state
-                        .lifecycle
-                        .store(RuntimeLifecycleState::Paused as u8, Ordering::Release);
-                }
+            if now_state == RuntimeLifecycleState::Paused || now_state.is_terminal() {
                 return Ok(true);
+            }
+            if self.state.stop_requested.load(Ordering::Acquire)
+                || now_state == RuntimeLifecycleState::Stopping
+            {
+                return Ok(false);
+            }
+            if !self.state.pause_requested.load(Ordering::Acquire) {
+                return Ok(false);
+            }
+            if self.state.all_runnable_parked() {
+                if !self.state.pause_requested.load(Ordering::Acquire) {
+                    return Ok(false);
+                }
+                let _ = self.state.transition_state(
+                    RuntimeLifecycleState::Pausing,
+                    RuntimeLifecycleState::Paused,
+                );
+                let _ = self.state.transition_state(
+                    RuntimeLifecycleState::Running,
+                    RuntimeLifecycleState::Paused,
+                );
+                let _ = self
+                    .state
+                    .transition_state(RuntimeLifecycleState::Idle, RuntimeLifecycleState::Paused);
+                let updated = self.state.state();
+                return Ok(updated == RuntimeLifecycleState::Paused || updated.is_terminal());
             }
             if let Some(target_deadline) = deadline {
                 let now = Instant::now();
@@ -676,17 +773,19 @@ impl RuntimeController {
         if !self.state.is_enabled() {
             return;
         }
+        if self.state.stop_requested.load(Ordering::Acquire) {
+            return;
+        }
         self.state.pause_requested.store(false, Ordering::Release);
         self.state.clear_flag_on_all_handles(BIT_HOST_PAUSE);
-        let current = self.state.state();
-        if matches!(
-            current,
-            RuntimeLifecycleState::Pausing | RuntimeLifecycleState::Paused
-        ) {
-            self.state
-                .lifecycle
-                .store(RuntimeLifecycleState::Running as u8, Ordering::Release);
-        }
+        let _ = self.state.transition_state(
+            RuntimeLifecycleState::Paused,
+            RuntimeLifecycleState::Running,
+        );
+        let _ = self.state.transition_state(
+            RuntimeLifecycleState::Pausing,
+            RuntimeLifecycleState::Running,
+        );
         self.state.park_condvar.notify_all();
     }
 
@@ -697,11 +796,15 @@ impl RuntimeController {
         self.state.pause_requested.store(false, Ordering::Release);
         self.state.set_flag_on_all_handles(BIT_STOP_ABORT);
         self.state.clear_flag_on_all_handles(BIT_HOST_PAUSE);
-        let current = self.state.state();
-        if !current.is_terminal() {
-            self.state
-                .lifecycle
-                .store(RuntimeLifecycleState::Stopping as u8, Ordering::Release);
+        let mut current = self.state.state();
+        while !current.is_terminal() && current != RuntimeLifecycleState::Stopping {
+            if self
+                .state
+                .transition_state(current, RuntimeLifecycleState::Stopping)
+            {
+                break;
+            }
+            current = self.state.state();
         }
         self.state.park_condvar.notify_all();
     }
@@ -719,7 +822,7 @@ impl RuntimeController {
             });
         }
         self.stop();
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now().checked_add(timeout);
         let mut guard = self
             .state
             .park_mutex
@@ -729,11 +832,15 @@ impl RuntimeController {
             if self.state.state().is_terminal() {
                 return Ok(true);
             }
-            let now = Instant::now();
-            if now >= deadline {
-                return Ok(false);
-            }
-            let wait_step = (deadline - now).min(Duration::from_millis(5));
+            let wait_step = if let Some(target_deadline) = deadline {
+                let now = Instant::now();
+                if now >= target_deadline {
+                    return Ok(false);
+                }
+                (target_deadline - now).min(Duration::from_millis(5))
+            } else {
+                Duration::from_millis(5)
+            };
             let (next_guard, _) = self
                 .state
                 .park_condvar
@@ -764,6 +871,30 @@ impl RuntimeController {
 
     /// Replaces the instruction budget on the fly (`None` = unlimited).
     pub fn set_instruction_budget(&self, limit: Option<u64>) {
+        // Odd/even seqlock: bump to odd before mutating fields, then back to even after
+        // so `refill_or_trap_budget` never observes a mismatched (old_gen, new_fields) pair.
+        let mut gen_val = self.state.budget_generation.load(Ordering::Acquire);
+        loop {
+            if (gen_val & 1) == 1 {
+                std::hint::spin_loop();
+                gen_val = self.state.budget_generation.load(Ordering::Acquire);
+                continue;
+            }
+            if self
+                .state
+                .budget_generation
+                .compare_exchange(
+                    gen_val,
+                    gen_val.wrapping_add(1),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                break;
+            }
+            gen_val = self.state.budget_generation.load(Ordering::Acquire);
+        }
         match limit {
             Some(value) => {
                 self.state.budget_limit.store(value, Ordering::Release);
@@ -776,6 +907,9 @@ impl RuntimeController {
                 self.state.budget_remaining.store(0, Ordering::Release);
             }
         }
+        self.state
+            .budget_generation
+            .store(gen_val.wrapping_add(2), Ordering::Release);
         self.state.park_condvar.notify_all();
     }
 
@@ -785,12 +919,17 @@ impl RuntimeController {
             return;
         }
         if self.state.budget_enabled.load(Ordering::Acquire) {
-            self.state
-                .budget_remaining
-                .fetch_add(extra_ops, Ordering::Release);
-            self.state
-                .budget_limit
-                .fetch_add(extra_ops, Ordering::Relaxed);
+            let _ = self.state.budget_remaining.try_update(
+                Ordering::AcqRel,
+                Ordering::Acquire,
+                |cur| Some(cur.saturating_add(extra_ops)),
+            );
+            let _ =
+                self.state
+                    .budget_limit
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                        Some(cur.saturating_add(extra_ops))
+                    });
         }
     }
 
@@ -957,6 +1096,88 @@ impl ManagedRuntime {
         };
         ctx.native_registry.register_c(symbol, callback);
         Ok(())
+    }
+
+    /// Registers a suspendable host C-ABI native callback executed via
+    /// [`crate::vm::fiber::run_blocking_suspendable`].
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::ThreadStateError`] if the runtime is running or its context
+    /// is currently shared.
+    pub fn register_native_suspendable_c(
+        &mut self,
+        symbol: impl Into<String>,
+        spec: crate::native::ffi::SuspendableNativeSpec,
+    ) -> Result<(), RuntimeError> {
+        if self.is_running() {
+            return Err(RuntimeError::ThreadStateError {
+                reason: "Cannot register native callbacks while ManagedRuntime is running"
+                    .to_string(),
+            });
+        }
+        if let Some(ref mut vm) = self.restored_vm {
+            let mut reg = (*vm.native_registry).clone();
+            reg.register_suspendable_c(symbol, spec);
+            vm.native_registry = Arc::new(reg);
+            vm.extern_call_cache.clear();
+            return Ok(());
+        }
+        let Some(ctx) = Arc::get_mut(&mut self.context) else {
+            return Err(RuntimeError::ThreadStateError {
+                reason: "Cannot register native callbacks while RuntimeContext is shared"
+                    .to_string(),
+            });
+        };
+        ctx.native_registry.register_suspendable_c(symbol, spec);
+        Ok(())
+    }
+
+    /// Stores a serialized native suspend/resume payload for `(thread_id, call_depth)` on a
+    /// restored (idle) managed runtime prior to [`Self::start`].
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::ThreadStateError`] if no restored VM is attached.
+    pub fn set_native_payload(
+        &mut self,
+        thread_id: u64,
+        call_depth: u32,
+        payload: Vec<u8>,
+    ) -> Result<(), RuntimeError> {
+        if self.is_running() {
+            return Err(RuntimeError::ThreadStateError {
+                reason: "Cannot set native payload while ManagedRuntime is running".to_string(),
+            });
+        }
+        let Some(ref mut vm) = self.restored_vm else {
+            return Err(RuntimeError::ThreadStateError {
+                reason: "No restored VM attached to ManagedRuntime".to_string(),
+            });
+        };
+        vm.set_native_payload(thread_id, call_depth, payload);
+        Ok(())
+    }
+
+    /// Removes and returns a saved native suspend/resume payload for `(thread_id, call_depth)`
+    /// from a restored (idle) managed runtime.
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::ThreadStateError`] if the runtime is running or has no restored VM.
+    pub fn take_native_payload(
+        &mut self,
+        thread_id: u64,
+        call_depth: u32,
+    ) -> Result<Option<Vec<u8>>, RuntimeError> {
+        if self.is_running() {
+            return Err(RuntimeError::ThreadStateError {
+                reason: "Cannot take native payload while ManagedRuntime is running".to_string(),
+            });
+        }
+        let Some(ref mut vm) = self.restored_vm else {
+            return Err(RuntimeError::ThreadStateError {
+                reason: "No restored VM attached to ManagedRuntime".to_string(),
+            });
+        };
+        Ok(vm.take_native_payload(thread_id, call_depth))
     }
 
     /// Starts executing the program on a dedicated host thread governed by [`Self::controller`].

@@ -1845,13 +1845,168 @@ impl VirtualHeap {
             .ok_or_else(|| RuntimeError::BinaryLoadError {
                 reason: "Snapshot heap size overflows usize".to_string(),
             })?;
+        if total_size > u32::MAX as usize {
+            return Err(RuntimeError::BinaryLoadError {
+                reason: format!(
+                    "Snapshot heap size {total_size} exceeds maximum addressable 32-bit heap ({})",
+                    u32::MAX
+                ),
+            });
+        }
+        if snap.bump_cursor > snap.tlab_limit || snap.tlab_limit > snap.dynamic_capacity {
+            return Err(RuntimeError::BinaryLoadError {
+                reason: format!(
+                    "Snapshot TLAB bounds invalid: bump_cursor={}, tlab_limit={}, dynamic_capacity={}",
+                    snap.bump_cursor, snap.tlab_limit, snap.dynamic_capacity
+                ),
+            });
+        }
+        if snap.global_bump_cursor > snap.dynamic_capacity {
+            return Err(RuntimeError::BinaryLoadError {
+                reason: format!(
+                    "Snapshot global_bump_cursor {} exceeds dynamic_capacity {}",
+                    snap.global_bump_cursor, snap.dynamic_capacity
+                ),
+            });
+        }
+        for &(tlab_id, start, limit) in &snap.active_tlabs {
+            if start > limit || limit > snap.dynamic_capacity {
+                return Err(RuntimeError::BinaryLoadError {
+                    reason: format!(
+                        "Snapshot active TLAB {tlab_id} range {start}..{limit} exceeds dynamic_capacity {}",
+                        snap.dynamic_capacity
+                    ),
+                });
+            }
+        }
         let mut buffer = SharedHeapBuffer::new_zeroed(total_size);
         buffer.restore_sparse_pages(&snap.sparse_pages)?;
         buffer.restore_sparse_freed_bits(&snap.sparse_freed_bits)?;
 
-        let free_map: std::collections::BTreeMap<usize, usize> =
-            snap.free_by_offset.iter().copied().collect();
-        let unsplit_map: HashMap<u32, usize> = snap.unsplit_block_sizes.iter().copied().collect();
+        let mut free_map: std::collections::BTreeMap<usize, usize> =
+            std::collections::BTreeMap::new();
+        for &(offset, size) in &snap.free_by_offset {
+            if free_map.insert(offset, size).is_some() {
+                return Err(RuntimeError::BinaryLoadError {
+                    reason: format!("Snapshot free list contains duplicate offset {offset}"),
+                });
+            }
+        }
+        let mut unsplit_map: HashMap<u32, usize> = HashMap::new();
+        for &(addr, size) in &snap.unsplit_block_sizes {
+            let addr_usize = addr as usize;
+            let min_payload = snap.static_size.saturating_add(HEADER_SIZE);
+            if addr_usize < min_payload || size < HEADER_SIZE + ALIGNMENT {
+                return Err(RuntimeError::BinaryLoadError {
+                    reason: format!(
+                        "Snapshot unsplit block ({addr}, {size}) has invalid address or size"
+                    ),
+                });
+            }
+            let block_offset = addr_usize - HEADER_SIZE - snap.static_size;
+            let block_end =
+                block_offset
+                    .checked_add(size)
+                    .ok_or_else(|| RuntimeError::BinaryLoadError {
+                        reason: format!("Snapshot unsplit block overflows usize at address {addr}"),
+                    })?;
+            if block_end > snap.dynamic_capacity {
+                return Err(RuntimeError::BinaryLoadError {
+                    reason: format!(
+                        "Snapshot unsplit block {block_offset}..{block_end} exceeds dynamic_capacity {}",
+                        snap.dynamic_capacity
+                    ),
+                });
+            }
+            if unsplit_map.insert(addr, size).is_some() {
+                return Err(RuntimeError::BinaryLoadError {
+                    reason: format!(
+                        "Snapshot unsplit_block_sizes contains duplicate address {addr}"
+                    ),
+                });
+            }
+        }
+        if snap.weak_tracker.is_some() && !snap.has_unsplit_or_weak {
+            return Err(RuntimeError::BinaryLoadError {
+                reason: "Snapshot has weak_tracker with has_unsplit_or_weak=false".to_string(),
+            });
+        }
+        let expected_weak_or_unsplit = unsplit_map.len() + usize::from(snap.has_unsplit_or_weak);
+        if snap.weak_or_unsplit_count != expected_weak_or_unsplit {
+            return Err(RuntimeError::BinaryLoadError {
+                reason: format!(
+                    "Snapshot weak_or_unsplit_count {} does not match expected {expected_weak_or_unsplit}",
+                    snap.weak_or_unsplit_count
+                ),
+            });
+        }
+        // Validate quick_lists chains against heap bounds, alignment, cycles, and counts.
+        let max_quick_steps = snap.dynamic_capacity / ALIGNMENT;
+        let min_payload = snap.static_size.saturating_add(HEADER_SIZE);
+        for (class_index, &head) in snap.quick_lists.iter().enumerate() {
+            let mut visited = std::collections::HashSet::new();
+            let mut current = head;
+            let mut observed_count = 0u32;
+            while current != 0 {
+                let current_usize = current as usize;
+                if current_usize < min_payload
+                    || !current_usize.is_multiple_of(ALIGNMENT)
+                    || current_usize > total_size
+                    || !visited.insert(current)
+                    || (observed_count as usize) > max_quick_steps
+                {
+                    return Err(RuntimeError::BinaryLoadError {
+                        reason: format!(
+                            "Snapshot quick_lists[{class_index}] contains invalid or cyclic node {current}"
+                        ),
+                    });
+                }
+                let header_addr = current_usize - HEADER_SIZE;
+                let payload_size = buffer.read_u32_le_at(header_addr)? as usize;
+                let block_size = HEADER_SIZE
+                    .checked_add(align_up(payload_size).max(ALIGNMENT))
+                    .ok_or_else(|| RuntimeError::BinaryLoadError {
+                        reason: format!(
+                            "Snapshot quick_lists[{class_index}] block size overflows at {header_addr}"
+                        ),
+                    })?;
+                let expected_bin_size = (class_index + 1).saturating_mul(ALIGNMENT);
+                let block_end = header_addr.checked_add(block_size).ok_or_else(|| {
+                    RuntimeError::BinaryLoadError {
+                        reason: format!(
+                            "Snapshot quick_lists[{class_index}] block overflows at {header_addr}"
+                        ),
+                    }
+                })?;
+                let bin_end = header_addr.checked_add(expected_bin_size).ok_or_else(|| {
+                    RuntimeError::BinaryLoadError {
+                        reason: format!(
+                            "Snapshot quick_lists[{class_index}] bin range overflows at {header_addr}"
+                        ),
+                    }
+                })?;
+                if block_size < HEADER_SIZE + ALIGNMENT
+                    || block_end > total_size
+                    || bin_end > total_size
+                {
+                    return Err(RuntimeError::BinaryLoadError {
+                        reason: format!(
+                            "Snapshot quick_lists[{class_index}] block {header_addr}..{block_end} out of bounds"
+                        ),
+                    });
+                }
+                current = buffer.read_u32_le_at(current_usize)?;
+                observed_count = observed_count.saturating_add(1);
+            }
+            if observed_count != u32::from(snap.quick_list_counts[class_index]) {
+                return Err(RuntimeError::BinaryLoadError {
+                    reason: format!(
+                        "Snapshot quick_lists[{class_index}] length {observed_count} != count {}",
+                        snap.quick_list_counts[class_index]
+                    ),
+                });
+            }
+        }
         let tlab_map: HashMap<u64, (usize, usize)> = snap
             .active_tlabs
             .iter()
@@ -1874,7 +2029,7 @@ impl VirtualHeap {
             })
         });
         let shared_state = SharedAllocatorState {
-            free_list: FreeListManager::from_free_map(snap.dynamic_capacity, free_map),
+            free_list: FreeListManager::from_free_map(snap.dynamic_capacity, free_map)?,
             global_bump_cursor: snap.global_bump_cursor,
             current_allocated_bytes: snap.current_allocated_bytes,
             peak_allocated_bytes: snap.peak_allocated_bytes,

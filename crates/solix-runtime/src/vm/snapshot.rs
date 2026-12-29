@@ -28,7 +28,7 @@ use std::time::Instant;
 pub const SNAPSHOT_MAGIC: [u8; 8] = *b"SLXSNAP\0";
 
 /// Current binary wire format version for VM snapshots.
-pub const SNAPSHOT_VERSION: u32 = 1;
+pub const SNAPSHOT_VERSION: u32 = 2;
 
 /// Fixed byte length of the snapshot header:
 /// `magic(8) + version(4) + flags(4) + payload_len(8) + sha256(32) = 56`.
@@ -282,9 +282,17 @@ impl<'a> SnapshotReader<'a> {
         Ok(Value::from_tagged_parts(u64::from(tag), payload))
     }
 
+    fn capped_capacity(&self, count: usize, min_elem_bytes: usize) -> usize {
+        let remaining = self.data.len().saturating_sub(self.pos);
+        if min_elem_bytes == 0 {
+            return count.min(65_536);
+        }
+        count.min(remaining / min_elem_bytes)
+    }
+
     fn read_values(&mut self) -> Result<Vec<Value>, RuntimeError> {
         let len = self.read_usize()?;
-        let mut out = Vec::with_capacity(len.min(1024 * 1024));
+        let mut out = Vec::with_capacity(self.capped_capacity(len, 9));
         for _ in 0..len {
             out.push(self.read_value()?);
         }
@@ -475,21 +483,21 @@ fn read_heap_snapshot(reader: &mut SnapshotReader<'_>) -> Result<HeapSnapshot, R
     let weak_tracker = if reader.read_bool()? {
         let next_generation = reader.read_u64()?;
         let live_len = reader.read_usize()?;
-        let mut live_targets = Vec::with_capacity(live_len.min(65_536));
+        let mut live_targets = Vec::with_capacity(reader.capped_capacity(live_len, 12));
         for _ in 0..live_len {
             live_targets.push((reader.read_u32()?, reader.read_u64()?));
         }
         let gen_len = reader.read_usize()?;
-        let mut slot_generations = Vec::with_capacity(gen_len.min(65_536));
+        let mut slot_generations = Vec::with_capacity(reader.capped_capacity(gen_len, 16));
         for _ in 0..gen_len {
             slot_generations.push((reader.read_u32()?, reader.read_u32()?, reader.read_u64()?));
         }
         let owners_len = reader.read_usize()?;
-        let mut slots_by_owner = Vec::with_capacity(owners_len.min(65_536));
+        let mut slots_by_owner = Vec::with_capacity(reader.capped_capacity(owners_len, 12));
         for _ in 0..owners_len {
             let owner = reader.read_u32()?;
             let slen = reader.read_usize()?;
-            let mut slots = Vec::with_capacity(slen.min(65_536));
+            let mut slots = Vec::with_capacity(reader.capped_capacity(slen, 4));
             for _ in 0..slen {
                 slots.push(reader.read_u32()?);
             }
@@ -508,14 +516,14 @@ fn read_heap_snapshot(reader: &mut SnapshotReader<'_>) -> Result<HeapSnapshot, R
     let weak_or_unsplit_count = reader.read_usize()?;
 
     let page_count = reader.read_usize()?;
-    let mut sparse_pages = Vec::with_capacity(page_count.min(65_536));
+    let mut sparse_pages = Vec::with_capacity(reader.capped_capacity(page_count, 12));
     for _ in 0..page_count {
         let page_idx = reader.read_u32()?;
         let bytes = reader.read_bytes()?;
         sparse_pages.push((page_idx, bytes));
     }
     let word_count = reader.read_usize()?;
-    let mut sparse_freed_bits = Vec::with_capacity(word_count.min(65_536));
+    let mut sparse_freed_bits = Vec::with_capacity(reader.capped_capacity(word_count, 12));
     for _ in 0..word_count {
         sparse_freed_bits.push((reader.read_u32()?, reader.read_u64()?));
     }
@@ -686,6 +694,14 @@ impl VirtualMachine {
             None => w.write_bool(false),
         }
 
+        // 6. Native suspend/resume payloads (added in snapshot version 2).
+        w.write_u64(self.native_payloads.len() as u64);
+        for (&(thread_id, call_depth), payload) in &self.native_payloads {
+            w.write_u64(thread_id);
+            w.write_u32(call_depth);
+            w.write_bytes(payload);
+        }
+
         Ok(w.finish())
     }
 
@@ -712,11 +728,17 @@ impl VirtualMachine {
             });
         }
         let version = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
-        if version != SNAPSHOT_VERSION {
+        if version != 1 && version != SNAPSHOT_VERSION {
             return Err(RuntimeError::BinaryLoadError {
                 reason: format!(
-                    "Unsupported snapshot version {version} (expected {SNAPSHOT_VERSION})"
+                    "Unsupported snapshot version {version} (expected 1 or {SNAPSHOT_VERSION})"
                 ),
+            });
+        }
+        let header_flags = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
+        if header_flags != 0 {
+            return Err(RuntimeError::BinaryLoadError {
+                reason: format!("Unsupported snapshot header flags: 0x{header_flags:08x}"),
             });
         }
         let payload_len = u64::from_le_bytes([
@@ -862,7 +884,7 @@ impl VirtualMachine {
         let native_calls_count = reader.read_u64()?;
         let quickened_instructions_count = reader.read_u64()?;
         let purple_len = reader.read_usize()?;
-        let mut purple_buffer = Vec::with_capacity(purple_len.min(65_536));
+        let mut purple_buffer = Vec::with_capacity(reader.capped_capacity(purple_len, 4));
         for _ in 0..purple_len {
             purple_buffer.push(reader.read_u32()?);
         }
@@ -882,6 +904,25 @@ impl VirtualMachine {
             None
         };
 
+        let mut restored_native_payloads = std::collections::BTreeMap::new();
+        if version >= 2 {
+            let payload_count = reader.read_usize()?;
+            let max_entries = reader.capped_capacity(payload_count, 20);
+            if payload_count > max_entries {
+                return Err(RuntimeError::BinaryLoadError {
+                    reason: format!(
+                        "Snapshot native_payloads count {payload_count} exceeds remaining payload bytes"
+                    ),
+                });
+            }
+            for _ in 0..payload_count {
+                let thread_id = reader.read_u64()?;
+                let call_depth = reader.read_u32()?;
+                let payload_bytes = reader.read_bytes()?;
+                restored_native_payloads.insert((thread_id, call_depth), payload_bytes);
+            }
+        }
+
         reader.finish()?;
 
         // Construct RuntimeContext, RuntimeControlState, VirtualMachine.
@@ -900,6 +941,15 @@ impl VirtualMachine {
         let mut vm = Self::try_new_with_control(Arc::clone(&context), Arc::clone(&control))?;
 
         // Validate and restore heap.
+        let expected_static_size = vm.heap.static_size();
+        if heap_snap.static_size != expected_static_size {
+            return Err(RuntimeError::BinaryLoadError {
+                reason: format!(
+                    "Snapshot static_size {} does not match binary static_size {expected_static_size}",
+                    heap_snap.static_size
+                ),
+            });
+        }
         vm.heap = VirtualHeap::restore_from_snapshot(&heap_snap)?;
 
         // Validate static slot count.
@@ -918,12 +968,28 @@ impl VirtualMachine {
 
         // Rebuild call frames with validated function IDs, PCs, and register windows.
         let mut frames = Vec::with_capacity(raw_frames.len());
+        let binary_count = vm.context.options.binaries.len();
         for (func_id, pc, reg_base, reg_count, closure_raw, binary_id, caller_dst) in raw_frames {
+            if (binary_id as usize) >= binary_count {
+                return Err(RuntimeError::BinaryLoadError {
+                    reason: format!(
+                        "Snapshot call frame binary_id {binary_id} exceeds loaded binary count {binary_count}"
+                    ),
+                });
+            }
             let Some(span) = vm.func_code.get(func_id as usize) else {
                 return Err(RuntimeError::BinaryLoadError {
                     reason: format!("Snapshot call frame references invalid function_id {func_id}"),
                 });
             };
+            if binary_id != span.binary_id {
+                return Err(RuntimeError::BinaryLoadError {
+                    reason: format!(
+                        "Snapshot call frame binary_id {binary_id} does not match function #{func_id} binary_id {}",
+                        span.binary_id
+                    ),
+                });
+            }
             if (pc as usize) > span.inst_len {
                 return Err(RuntimeError::BinaryLoadError {
                     reason: format!(
@@ -970,6 +1036,7 @@ impl VirtualMachine {
         vm.purple_seen = purple_buffer.iter().copied().collect();
         vm.purple_buffer = purple_buffer;
         vm.gas_remaining = gas_remaining;
+        vm.native_payloads = restored_native_payloads;
 
         vm.metering = metering_raw.map(
             |(
@@ -992,6 +1059,7 @@ impl VirtualMachine {
                 reserved_budget,
                 current_slice_ops,
                 observed_rate_gen,
+                observed_budget_gen: control.budget_generation(),
             },
         );
 
@@ -1010,7 +1078,8 @@ impl VirtualMachine {
             crate::vm::thread::ActiveThreadScopeGuard::push(Arc::clone(&self.thread_handle));
         self.control.register_handle(&self.thread_handle);
         if self.control.pause_requested() {
-            self.control.wait_if_host_paused(&self.thread_handle);
+            self.control
+                .wait_if_host_paused_with_vm(&self.thread_handle, self);
         }
         if self.control.stop_requested() {
             let err = RuntimeError::ThreadAborted {

@@ -3,7 +3,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use crate::exceptions::RuntimeError;
-use crate::native::ffi::NativeCFunctionPtr;
+use crate::native::ffi::{NativeCFunctionPtr, SuspendableNativeSpec};
 use crate::value::Value;
 use crate::vm::engine::VirtualMachine;
 use std::collections::HashMap;
@@ -13,6 +13,8 @@ use std::collections::HashMap;
 pub enum NativeCallback {
     /// Dynamic C-ABI function pointer callback.
     CAbi(NativeCFunctionPtr),
+    /// Suspendable C-ABI callback executed via `run_blocking_suspendable`.
+    SuspendableC(SuspendableNativeSpec),
 }
 
 impl NativeCallback {
@@ -25,6 +27,9 @@ impl NativeCallback {
         match self {
             Self::CAbi(c_function) => {
                 crate::native::ffi::invoke_c_native(*c_function, vm, arguments)
+            }
+            Self::SuspendableC(spec) => {
+                crate::native::ffi::invoke_suspendable_c_native(*spec, vm, arguments)
             }
         }
     }
@@ -137,6 +142,16 @@ impl NativeRegistry {
     /// Registers a dynamic C-ABI callback.
     pub fn register_c(&mut self, symbol: impl Into<String>, callback: NativeCFunctionPtr) {
         self.register(symbol, callback);
+    }
+
+    /// Registers a suspendable C-ABI callback executed via `run_blocking_suspendable`.
+    pub fn register_suspendable_c(
+        &mut self,
+        symbol: impl Into<String>,
+        spec: SuspendableNativeSpec,
+    ) {
+        self.functions
+            .insert(symbol.into(), NativeCallback::SuspendableC(spec));
     }
 
     /// Registers an unboxed scalar/void C-ABI entry point for zero-boxing JIT calls.

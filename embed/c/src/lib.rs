@@ -45,7 +45,7 @@ pub struct SolixVmOptions {
     pub instruction_budget: u64,
     pub rate_limit: u64,
     pub controllable: u32,
-    pub _reserved: u32,
+    pub disable_verify_checksums: u32,
 }
 
 /// C-ABI `SolixCompileOptions` matching `embed/c/include/solix_embed.h`.
@@ -253,15 +253,17 @@ unsafe fn add_dependency_slxp_impl(
             return STATUS_ERR_INVALID_ARG;
         };
         let archive_path = std::path::Path::new(path_str);
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |dur| dur.as_nanos());
-        let temp_dir =
-            std::env::temp_dir().join(format!("solix-embed-dep-{}-{stamp}", std::process::id()));
+        let temp_dir = match create_unique_temp_dir("solix-embed-dep") {
+            Ok(dir) => dir,
+            Err(err) => {
+                compiler_ref.last_error = Some(make_c_string_lossy(&err.to_string()));
+                return STATUS_ERR_COMPILE;
+            }
+        };
         let loaded = solix_common::SlxarcArchive::extract_and_load_with_options(
             archive_path,
             &temp_dir,
-            false,
+            true,
         );
         let _ = std::fs::remove_dir_all(&temp_dir);
         match loaded {
@@ -297,6 +299,124 @@ unsafe fn add_dependency_slxp_impl(
 ///
 /// # Safety
 /// All non-null pointers must be valid for the duration of the call.
+/// Atomically creates a unique temporary directory with `create_dir` (no race or overwrite).
+fn create_unique_temp_dir(prefix: &str) -> std::io::Result<std::path::PathBuf> {
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let base = std::env::temp_dir();
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let seq = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |dur| dur.as_nanos());
+        let candidate = base.join(format!("{prefix}-{pid}-{stamp}-{seq}"));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "Failed to allocate unique temporary directory",
+    ))
+}
+
+/// Safely reads versioned fields from a caller-provided `SolixVmOptions` pointer
+/// without forming a Rust reference over truncated or unaligned storage.
+unsafe fn parse_vm_options(
+    options: *const SolixVmOptions,
+    rt_opts: &mut RuntimeOptions,
+    err_buf: *mut c_char,
+    err_cap: usize,
+) -> bool {
+    if options.is_null() {
+        return true;
+    }
+    if !options.is_aligned() {
+        write_error_buffer(err_buf, err_cap, "SolixVmOptions pointer is unaligned");
+        return false;
+    }
+    // SAFETY: Caller guarantees at least the V1 header fields (`abi_version`, `struct_size`)
+    // are readable when `options` is non-null.
+    let abi_version = unsafe { std::ptr::addr_of!((*options).abi_version).read() };
+    let struct_size = unsafe { std::ptr::addr_of!((*options).struct_size).read() };
+    let supplied_size = struct_size as usize;
+    if abi_version != SOLIX_EMBED_ABI_VERSION || supplied_size < SOLIX_VM_OPTIONS_V1_SIZE {
+        write_error_buffer(
+            err_buf,
+            err_cap,
+            "SolixVmOptions abi_version or struct_size mismatch",
+        );
+        return false;
+    }
+    // SAFETY: Verified `supplied_size >= SOLIX_VM_OPTIONS_V1_SIZE`.
+    let heap_size_raw = unsafe { std::ptr::addr_of!((*options).heap_size).read() };
+    let jit_mode_raw = unsafe { std::ptr::addr_of!((*options).jit_mode).read() };
+    let cycle_collector_raw = unsafe { std::ptr::addr_of!((*options).cycle_collector).read() };
+    let entry_point_ptr = unsafe { std::ptr::addr_of!((*options).entry_point).read() };
+
+    if heap_size_raw > 0 {
+        let Ok(heap_size) = usize::try_from(heap_size_raw) else {
+            write_error_buffer(err_buf, err_cap, "SolixVmOptions heap_size overflows usize");
+            return false;
+        };
+        *rt_opts = rt_opts.clone().with_heap_size(heap_size);
+    }
+    rt_opts.jit_mode = Some(match jit_mode_raw {
+        1 => JitMode::Tiered,
+        2 => JitMode::Eager,
+        _ => JitMode::Off,
+    });
+    rt_opts.cycle_collector = cycle_collector_raw != 0;
+    if let Some(entry) = c_str_to_str(entry_point_ptr)
+        && !entry.is_empty()
+    {
+        rt_opts.entry_point = Some(entry.to_string());
+    }
+    if supplied_size >= std::mem::offset_of!(SolixVmOptions, controllable) {
+        // SAFETY: Verified `supplied_size` covers fields up to `controllable`.
+        let thread_mode = unsafe { std::ptr::addr_of!((*options).thread_mode).read() };
+        let entry_thread_mode = unsafe { std::ptr::addr_of!((*options).entry_thread_mode).read() };
+        let instruction_budget =
+            unsafe { std::ptr::addr_of!((*options).instruction_budget).read() };
+        let rate_limit = unsafe { std::ptr::addr_of!((*options).rate_limit).read() };
+        match thread_mode {
+            1 => *rt_opts = rt_opts.clone().with_guest_thread_mode(ThreadMode::Os),
+            2 => *rt_opts = rt_opts.clone().with_guest_thread_mode(ThreadMode::Fiber),
+            _ => {}
+        }
+        match entry_thread_mode {
+            1 => *rt_opts = rt_opts.clone().with_entry_thread_mode(ThreadMode::Os),
+            2 => *rt_opts = rt_opts.clone().with_entry_thread_mode(ThreadMode::Fiber),
+            _ => {}
+        }
+        if instruction_budget > 0 {
+            *rt_opts = rt_opts.clone().with_instruction_budget(instruction_budget);
+        }
+        if rate_limit > 0 {
+            *rt_opts = rt_opts.clone().with_rate_limit(rate_limit);
+        }
+    }
+    if supplied_size
+        >= std::mem::offset_of!(SolixVmOptions, controllable) + std::mem::size_of::<u32>()
+    {
+        // SAFETY: Verified `supplied_size` covers `controllable`.
+        let controllable = unsafe { std::ptr::addr_of!((*options).controllable).read() };
+        *rt_opts = rt_opts.clone().with_controllable(controllable != 0);
+    }
+    if supplied_size
+        >= std::mem::offset_of!(SolixVmOptions, disable_verify_checksums)
+            + std::mem::size_of::<u32>()
+    {
+        // SAFETY: Verified `supplied_size` covers `disable_verify_checksums`.
+        let disable_verify =
+            unsafe { std::ptr::addr_of!((*options).disable_verify_checksums).read() };
+        rt_opts.verify_checksums = disable_verify == 0;
+    }
+    true
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn solix_compiler_compile_source(
     compiler: *mut SolixCompiler,
@@ -308,6 +428,11 @@ pub unsafe extern "C" fn solix_compiler_compile_source(
     let res = catch_unwind(AssertUnwindSafe(|| {
         if compiler.is_null() || out_bytes.is_null() || out_len.is_null() {
             return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `out_bytes` and `out_len` were checked non-null.
+        unsafe {
+            *out_bytes = std::ptr::null_mut();
+            *out_len = 0;
         }
         // SAFETY: `compiler` was checked non-null and points to a live `SolixCompiler`.
         let compiler_ref = unsafe { &mut *compiler };
@@ -421,55 +546,9 @@ pub unsafe extern "C" fn solix_vm_new(
 ) -> *mut SolixVm {
     let res = catch_unwind(AssertUnwindSafe(|| {
         let mut rt_opts = RuntimeOptions::default();
-        if !options.is_null() {
-            // SAFETY: Caller guarantees `options` is valid when non-null.
-            let opts_ref = unsafe { &*options };
-            if opts_ref.abi_version != SOLIX_EMBED_ABI_VERSION
-                || (opts_ref.struct_size as usize) < SOLIX_VM_OPTIONS_V1_SIZE
-            {
-                write_error_buffer(
-                    err_buf,
-                    err_cap,
-                    "SolixVmOptions abi_version or struct_size mismatch",
-                );
-                return std::ptr::null_mut();
-            }
-            if opts_ref.heap_size > 0 {
-                rt_opts = rt_opts.with_heap_size(opts_ref.heap_size as usize);
-            }
-            rt_opts.jit_mode = Some(match opts_ref.jit_mode {
-                1 => JitMode::Tiered,
-                2 => JitMode::Eager,
-                _ => JitMode::Off,
-            });
-            rt_opts.cycle_collector = opts_ref.cycle_collector != 0;
-            if let Some(entry) = c_str_to_str(opts_ref.entry_point)
-                && !entry.is_empty()
-            {
-                rt_opts.entry_point = Some(entry.to_string());
-            }
-            let supplied_size = opts_ref.struct_size as usize;
-            if supplied_size >= std::mem::offset_of!(SolixVmOptions, controllable) {
-                match opts_ref.thread_mode {
-                    1 => rt_opts = rt_opts.with_guest_thread_mode(ThreadMode::Os),
-                    2 => rt_opts = rt_opts.with_guest_thread_mode(ThreadMode::Fiber),
-                    _ => {}
-                }
-                match opts_ref.entry_thread_mode {
-                    1 => rt_opts = rt_opts.with_entry_thread_mode(ThreadMode::Os),
-                    2 => rt_opts = rt_opts.with_entry_thread_mode(ThreadMode::Fiber),
-                    _ => {}
-                }
-                if opts_ref.instruction_budget > 0 {
-                    rt_opts = rt_opts.with_instruction_budget(opts_ref.instruction_budget);
-                }
-                if opts_ref.rate_limit > 0 {
-                    rt_opts = rt_opts.with_rate_limit(opts_ref.rate_limit);
-                }
-            }
-            if supplied_size >= std::mem::size_of::<SolixVmOptions>() {
-                rt_opts = rt_opts.with_controllable(opts_ref.controllable != 0);
-            }
+        // SAFETY: `parse_vm_options` checks null, alignment, and `struct_size` before reading.
+        if !unsafe { parse_vm_options(options, &mut rt_opts, err_buf, err_cap) } {
+            return std::ptr::null_mut();
         }
 
         Box::into_raw(Box::new(SolixVm {
@@ -804,16 +883,25 @@ pub unsafe extern "C" fn solix_compiler_compile_source_with_options(
         comp_options.dependency_binaries = compiler_ref.dependencies.clone();
 
         if !options.is_null() {
-            // SAFETY: Caller guarantees `options` is valid when non-null.
-            let opts_ref = unsafe { &*options };
-            if opts_ref.abi_version != SOLIX_EMBED_ABI_VERSION
-                || (opts_ref.struct_size as usize) < std::mem::size_of::<SolixCompileOptions>()
+            if !options.is_aligned() {
+                compiler_ref.last_error = Some(make_c_string_lossy(
+                    "SolixCompileOptions pointer is unaligned",
+                ));
+                return STATUS_ERR_INVALID_ARG;
+            }
+            // SAFETY: Caller guarantees at least `abi_version` and `struct_size` are readable.
+            let abi_version = unsafe { std::ptr::addr_of!((*options).abi_version).read() };
+            let struct_size = unsafe { std::ptr::addr_of!((*options).struct_size).read() };
+            if abi_version != SOLIX_EMBED_ABI_VERSION
+                || (struct_size as usize) < std::mem::size_of::<SolixCompileOptions>()
             {
                 compiler_ref.last_error = Some(make_c_string_lossy(
                     "SolixCompileOptions abi_version or struct_size mismatch",
                 ));
                 return STATUS_ERR_INVALID_ARG;
             }
+            // SAFETY: Alignment and `struct_size >= size_of::<SolixCompileOptions>()` verified above.
+            let opts_ref = unsafe { &*options };
             comp_options = comp_options
                 .with_jit_mode(match opts_ref.jit_mode {
                     0 => JitMode::Off,
@@ -1310,63 +1398,26 @@ pub unsafe extern "C" fn solix_managed_new_with_binaries(
             return std::ptr::null_mut();
         }
         let mut rt_opts = RuntimeOptions::new();
-        if !options.is_null() {
-            // SAFETY: Caller guarantees `options` is valid when non-null.
-            let opts_ref = unsafe { &*options };
-            if opts_ref.abi_version != SOLIX_EMBED_ABI_VERSION
-                || (opts_ref.struct_size as usize) < SOLIX_VM_OPTIONS_V1_SIZE
-            {
-                write_error_buffer(
-                    err_buf,
-                    err_cap,
-                    "SolixVmOptions abi_version or struct_size mismatch",
-                );
-                return std::ptr::null_mut();
-            }
-            if opts_ref.heap_size > 0 {
-                rt_opts = rt_opts.with_heap_size(opts_ref.heap_size as usize);
-            }
-            rt_opts.jit_mode = Some(match opts_ref.jit_mode {
-                1 => JitMode::Tiered,
-                2 => JitMode::Eager,
-                _ => JitMode::Off,
-            });
-            rt_opts.cycle_collector = opts_ref.cycle_collector != 0;
-            if let Some(entry) = c_str_to_str(opts_ref.entry_point)
-                && !entry.is_empty()
-            {
-                rt_opts.entry_point = Some(entry.to_string());
-            }
-            let supplied_size = opts_ref.struct_size as usize;
-            if supplied_size >= std::mem::offset_of!(SolixVmOptions, controllable) {
-                match opts_ref.thread_mode {
-                    1 => rt_opts = rt_opts.with_guest_thread_mode(ThreadMode::Os),
-                    2 => rt_opts = rt_opts.with_guest_thread_mode(ThreadMode::Fiber),
-                    _ => {}
-                }
-                match opts_ref.entry_thread_mode {
-                    1 => rt_opts = rt_opts.with_entry_thread_mode(ThreadMode::Os),
-                    2 => rt_opts = rt_opts.with_entry_thread_mode(ThreadMode::Fiber),
-                    _ => {}
-                }
-                if opts_ref.instruction_budget > 0 {
-                    rt_opts = rt_opts.with_instruction_budget(opts_ref.instruction_budget);
-                }
-                if opts_ref.rate_limit > 0 {
-                    rt_opts = rt_opts.with_rate_limit(opts_ref.rate_limit);
-                }
-            }
-            if supplied_size >= std::mem::size_of::<SolixVmOptions>() {
-                rt_opts = rt_opts.with_controllable(opts_ref.controllable != 0);
-            }
+        // SAFETY: `parse_vm_options` checks null, alignment, and `struct_size` before reading.
+        if !unsafe { parse_vm_options(options, &mut rt_opts, err_buf, err_cap) } {
+            return std::ptr::null_mut();
         }
         // Load addon dependency binaries first so discs can resolve them.
+        if addon_count > 0 && addon_paths.is_null() {
+            write_error_buffer(
+                err_buf,
+                err_cap,
+                "Null addon_paths with non-zero addon_count",
+            );
+            return std::ptr::null_mut();
+        }
         if !addon_paths.is_null() && addon_count > 0 {
             // SAFETY: Caller guarantees `addon_paths[..addon_count]` are valid pointers.
             let path_ptrs = unsafe { slice::from_raw_parts(addon_paths, addon_count) };
             for &path_ptr in path_ptrs {
                 let Some(path_str) = c_str_to_str(path_ptr) else {
-                    continue;
+                    write_error_buffer(err_buf, err_cap, "Invalid or null addon path");
+                    return std::ptr::null_mut();
                 };
                 let archive_path = std::path::Path::new(path_str);
                 let lower = path_str.to_lowercase();
@@ -1385,15 +1436,17 @@ pub unsafe extern "C" fn solix_managed_new_with_binaries(
                         }
                     }
                 } else {
-                    let stamp = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |dur| dur.as_nanos());
-                    let temp_dir = std::env::temp_dir()
-                        .join(format!("solix-embed-rt-dep-{}-{stamp}", std::process::id()));
+                    let temp_dir = match create_unique_temp_dir("solix-embed-rt-dep") {
+                        Ok(dir) => dir,
+                        Err(err) => {
+                            write_error_buffer(err_buf, err_cap, &err.to_string());
+                            return std::ptr::null_mut();
+                        }
+                    };
                     let loaded = solix_common::SlxarcArchive::extract_and_load_with_options(
                         archive_path,
                         &temp_dir,
-                        false,
+                        rt_opts.verify_checksums,
                     );
                     let _ = std::fs::remove_dir_all(&temp_dir);
                     match loaded {
@@ -1815,6 +1868,159 @@ pub unsafe extern "C" fn solix_managed_register_native(
     .unwrap_or(STATUS_ERR_PANIC)
 }
 
+/// Registers a suspendable host C-ABI callback under `symbol` on a `SolixManagedRuntime`.
+///
+/// Runs `work_callback` off-thread on the blocking pool (with `vm_ctx == NULL`), invokes
+/// `on_pause` when a host pause/snapshot is requested (persisting payload bytes inside
+/// `native_payloads`), and invokes `on_resume` with those exact bytes on resume.
+///
+/// # Safety
+/// `runtime`, `symbol`, `work_callback`, `on_pause`, and `on_resume` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_register_native_suspendable(
+    runtime: *mut SolixManagedRuntime,
+    symbol: *const c_char,
+    work_callback: Option<NativeCFunctionPtr>,
+    on_pause: Option<solix_runtime::native::ffi::NativePauseCFunctionPtr>,
+    on_resume: Option<solix_runtime::native::ffi::NativeResumeCFunctionPtr>,
+    user_data: *mut std::ffi::c_void,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if runtime.is_null() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `runtime` was checked non-null.
+        let rt_ref = unsafe { &mut *runtime };
+        rt_ref.last_error = None;
+        let Some(sym_str) = c_str_to_str(symbol) else {
+            rt_ref.last_error = Some(make_c_string_lossy("Invalid or null native symbol"));
+            return STATUS_ERR_INVALID_ARG;
+        };
+        let (Some(work), Some(pause_cb), Some(resume_cb)) = (work_callback, on_pause, on_resume)
+        else {
+            rt_ref.last_error = Some(make_c_string_lossy(
+                "Null suspendable native callback pointer",
+            ));
+            return STATUS_ERR_INVALID_ARG;
+        };
+        let spec = solix_runtime::native::ffi::SuspendableNativeSpec {
+            work,
+            on_pause: pause_cb,
+            on_resume: resume_cb,
+            user_data_addr: user_data as usize,
+        };
+        match rt_ref
+            .inner
+            .register_native_suspendable_c(sym_str.to_string(), spec)
+        {
+            Ok(()) => STATUS_OK,
+            Err(err) => {
+                rt_ref.last_error = Some(make_c_string_lossy(&err.to_string()));
+                STATUS_ERR_RUNTIME
+            }
+        }
+    }))
+    .unwrap_or(STATUS_ERR_PANIC)
+}
+
+/// Stores a serialized native suspend/resume payload for `(thread_id, call_depth)`
+/// on a restored (idle) `SolixManagedRuntime`.
+///
+/// # Safety
+/// `runtime` must be valid; when `payload_len > 0`, `payload` must be readable for `payload_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_set_native_payload(
+    runtime: *mut SolixManagedRuntime,
+    thread_id: u64,
+    call_depth: u32,
+    payload: *const u8,
+    payload_len: usize,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if runtime.is_null() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `runtime` was checked non-null.
+        let rt_ref = unsafe { &mut *runtime };
+        rt_ref.last_error = None;
+        let bytes = if payload_len == 0 {
+            Vec::new()
+        } else if payload.is_null() {
+            rt_ref.last_error = Some(make_c_string_lossy(
+                "Null payload pointer with non-zero payload_len",
+            ));
+            return STATUS_ERR_INVALID_ARG;
+        } else {
+            // SAFETY: Caller guarantees `payload[..payload_len]` is readable.
+            unsafe { slice::from_raw_parts(payload, payload_len) }.to_vec()
+        };
+        match rt_ref
+            .inner
+            .set_native_payload(thread_id, call_depth, bytes)
+        {
+            Ok(()) => STATUS_OK,
+            Err(err) => {
+                rt_ref.last_error = Some(make_c_string_lossy(&err.to_string()));
+                STATUS_ERR_RUNTIME
+            }
+        }
+    }))
+    .unwrap_or(STATUS_ERR_PANIC)
+}
+
+/// Removes and returns a saved native suspend/resume payload for `(thread_id, call_depth)`
+/// from a restored (idle) `SolixManagedRuntime`.
+///
+/// On `SOLIX_EMBED_OK`, `*out_bytes` / `*out_len` receive the buffer (`NULL` / `0` if absent).
+/// Free with `solix_free_buffer(*out_bytes, *out_len)`.
+///
+/// # Safety
+/// `runtime`, `out_bytes`, and `out_len` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_take_native_payload(
+    runtime: *mut SolixManagedRuntime,
+    thread_id: u64,
+    call_depth: u32,
+    out_bytes: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if runtime.is_null() || out_bytes.is_null() || out_len.is_null() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `out_bytes` and `out_len` were checked non-null.
+        unsafe {
+            *out_bytes = std::ptr::null_mut();
+            *out_len = 0;
+        }
+        // SAFETY: `runtime` was checked non-null.
+        let rt_ref = unsafe { &mut *runtime };
+        rt_ref.last_error = None;
+        match rt_ref.inner.take_native_payload(thread_id, call_depth) {
+            Ok(Some(bytes)) => {
+                if !bytes.is_empty() {
+                    let mut boxed = bytes.into_boxed_slice();
+                    let len = boxed.len();
+                    let raw_ptr = boxed.as_mut_ptr();
+                    std::mem::forget(boxed);
+                    // SAFETY: `out_bytes` and `out_len` were checked non-null.
+                    unsafe {
+                        *out_bytes = raw_ptr;
+                        *out_len = len;
+                    }
+                }
+                STATUS_OK
+            }
+            Ok(None) => STATUS_OK,
+            Err(err) => {
+                rt_ref.last_error = Some(make_c_string_lossy(&err.to_string()));
+                STATUS_ERR_RUNTIME
+            }
+        }
+    }))
+    .unwrap_or(STATUS_ERR_PANIC)
+}
+
 /// Reads a guest UTF-8 string from `vm_ctx` at `heap_addr` into `out_buf`.
 ///
 /// Returns the full byte length of the guest string (even if `out_buf` is NULL or smaller).
@@ -1881,13 +2087,71 @@ pub unsafe extern "C" fn solix_ctx_alloc_string(
         if ctx.magic != solix_runtime::native::ffi::SOLIX_VM_CONTEXT_MAGIC {
             return 0;
         }
-        if utf8.is_null() || len == 0 {
+        if len == 0 {
             // SAFETY: Empty slice pointer is valid for length 0.
             return unsafe { (ctx.alloc_string)(ctx.vm_ptr, b"".as_ptr(), 0) };
         }
-        let clamped_len = len.min(u32::MAX as usize) as u32;
-        // SAFETY: `ctx.alloc_string` is initialized by the VM and `utf8` is valid for `clamped_len`.
-        unsafe { (ctx.alloc_string)(ctx.vm_ptr, utf8, clamped_len) }
+        if utf8.is_null() {
+            return 0;
+        }
+        let Ok(str_len) = u32::try_from(len) else {
+            return 0;
+        };
+        // SAFETY: `ctx.alloc_string` is initialized by the VM and `utf8` is valid for `str_len`.
+        unsafe { (ctx.alloc_string)(ctx.vm_ptr, utf8, str_len) }
     }))
     .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn default_vm_options() -> SolixVmOptions {
+        SolixVmOptions {
+            abi_version: SOLIX_EMBED_ABI_VERSION,
+            struct_size: std::mem::size_of::<SolixVmOptions>() as u32,
+            heap_size: 0,
+            jit_mode: 0,
+            cycle_collector: 1,
+            entry_point: std::ptr::null(),
+            thread_mode: 0,
+            entry_thread_mode: 0,
+            instruction_budget: 0,
+            rate_limit: 0,
+            controllable: 0,
+            disable_verify_checksums: 0,
+        }
+    }
+
+    #[test]
+    fn vm_options_disable_verify_checksums_default_and_opt_out() {
+        let mut opts = default_vm_options();
+        // SAFETY: `opts` is valid for the duration of `solix_vm_new`.
+        let default_vm = unsafe { solix_vm_new(&opts, std::ptr::null_mut(), 0) };
+        assert!(!default_vm.is_null());
+        // SAFETY: `default_vm` was returned non-null by `solix_vm_new`.
+        assert!(unsafe { &*default_vm }.options.verify_checksums);
+        // SAFETY: `default_vm` is owned by this test and freed once.
+        unsafe { solix_vm_free(default_vm) };
+
+        opts.disable_verify_checksums = 1;
+        // SAFETY: `opts` is valid for the duration of `solix_vm_new`.
+        let no_verify_vm = unsafe { solix_vm_new(&opts, std::ptr::null_mut(), 0) };
+        assert!(!no_verify_vm.is_null());
+        // SAFETY: `no_verify_vm` was returned non-null by `solix_vm_new`.
+        assert!(!unsafe { &*no_verify_vm }.options.verify_checksums);
+        // SAFETY: `no_verify_vm` is owned by this test and freed once.
+        unsafe { solix_vm_free(no_verify_vm) };
+
+        // Older callers passing a smaller `struct_size` keep default verification enabled.
+        opts.struct_size = std::mem::offset_of!(SolixVmOptions, disable_verify_checksums) as u32;
+        // SAFETY: `opts` is valid for the duration of `solix_vm_new`.
+        let legacy_vm = unsafe { solix_vm_new(&opts, std::ptr::null_mut(), 0) };
+        assert!(!legacy_vm.is_null());
+        // SAFETY: `legacy_vm` was returned non-null by `solix_vm_new`.
+        assert!(unsafe { &*legacy_vm }.options.verify_checksums);
+        // SAFETY: `legacy_vm` is owned by this test and freed once.
+        unsafe { solix_vm_free(legacy_vm) };
+    }
 }

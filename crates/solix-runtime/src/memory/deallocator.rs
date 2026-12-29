@@ -174,17 +174,46 @@ impl FreeListManager {
         self.free_by_offset.get(&0) == Some(&self.total_capacity)
     }
 
-    /// Reconstructs a `FreeListManager` from a serialized `free_by_offset` map.
-    #[must_use]
+    /// Reconstructs and validates a `FreeListManager` from a serialized `free_by_offset` map.
     pub(crate) fn from_free_map(
         total_capacity: usize,
         free_by_offset: BTreeMap<usize, usize>,
-    ) -> Self {
+    ) -> Result<Self, crate::exceptions::RuntimeError> {
         let mut manager = Self::new_empty(total_capacity);
+        let mut prev_end: Option<usize> = None;
         for (offset, size) in free_by_offset {
+            if size == 0 {
+                return Err(crate::exceptions::RuntimeError::BinaryLoadError {
+                    reason: format!(
+                        "Snapshot free list contains zero-sized block at offset {offset}"
+                    ),
+                });
+            }
+            let block_end = offset.checked_add(size).ok_or_else(|| {
+                crate::exceptions::RuntimeError::BinaryLoadError {
+                    reason: format!("Snapshot free list block overflows usize at offset {offset}"),
+                }
+            })?;
+            if block_end > total_capacity {
+                return Err(crate::exceptions::RuntimeError::BinaryLoadError {
+                    reason: format!(
+                        "Snapshot free list block {offset}..{block_end} exceeds heap capacity {total_capacity}"
+                    ),
+                });
+            }
+            if let Some(last_end) = prev_end
+                && offset <= last_end
+            {
+                return Err(crate::exceptions::RuntimeError::BinaryLoadError {
+                    reason: format!(
+                        "Snapshot free list blocks overlap or are uncoalesced at offset {offset} (previous ends at {last_end})"
+                    ),
+                });
+            }
+            prev_end = Some(block_end);
             manager.insert_free_block(offset, size);
         }
-        manager
+        Ok(manager)
     }
 
     /// Inserts a block into the offset index, and into the segregated size-class bin if allocatable.

@@ -230,6 +230,9 @@ pub struct VirtualMachine {
     pub(crate) metering: Option<MeteringState>,
     /// Shared host-side controller coordination state for this execution tree.
     pub(crate) control: Arc<crate::vm::control::RuntimeControlState>,
+    /// Serialized suspend/resume state payloads for blocking native calls,
+    /// keyed by `(thread_id, call_depth)`. Persisted inside VM snapshots.
+    pub(crate) native_payloads: std::collections::BTreeMap<(u64, u32), Vec<u8>>,
     /// Lazily initialized Cranelift JIT engine (only present on supported native JIT targets).
     #[cfg(all(
         feature = "jit",
@@ -276,6 +279,8 @@ pub(crate) struct MeteringState {
     pub current_slice_ops: u64,
     /// Last observed `rate_limit_generation` from `RuntimeControlState`.
     pub observed_rate_gen: u64,
+    /// Last observed `budget_generation` from `RuntimeControlState`.
+    pub observed_budget_gen: u64,
 }
 
 impl MeteringState {
@@ -344,6 +349,7 @@ impl MeteringState {
                 reserved_budget,
                 current_slice_ops,
                 observed_rate_gen,
+                observed_budget_gen: control.budget_generation(),
             }),
         )
     }
@@ -362,6 +368,7 @@ impl MeteringState {
             reserved_budget: 0,
             current_slice_ops: 0,
             observed_rate_gen: self.observed_rate_gen,
+            observed_budget_gen: self.observed_budget_gen,
         }
     }
 }
@@ -390,14 +397,17 @@ impl VirtualMachine {
     /// Returns the remaining shared instruction budget, if an instruction budget is configured.
     #[must_use]
     pub fn remaining_instruction_budget(&self) -> Option<u64> {
+        if !self.control.budget_enabled() {
+            return None;
+        }
         let metering = self.metering.as_ref()?;
         let shared_rem = metering.budget_remaining.as_ref()?;
+        let base_rem = shared_rem.load(std::sync::atomic::Ordering::Acquire);
+        if metering.observed_budget_gen != self.control.budget_generation() {
+            return Some(base_rem);
+        }
         let unconsumed = u64::try_from(self.gas_remaining.max(0)).unwrap_or(0);
-        Some(
-            shared_rem
-                .load(std::sync::atomic::Ordering::Acquire)
-                .saturating_add(unconsumed.min(metering.reserved_budget)),
-        )
+        Some(base_rem.saturating_add(unconsumed.min(metering.reserved_budget)))
     }
 
     /// Returns a cloneable [`RuntimeController`](crate::vm::control::RuntimeController)
@@ -495,16 +505,33 @@ impl VirtualMachine {
             metering.window_ops = 0;
         }
 
-        // Reconcile any overshoot/unused budget against the shared atomic pool.
-        let budget_enabled = self.control.budget_enabled();
-        let budget_limit = self.control.budget_limit();
+        // Reconcile any overshoot/unused budget against the shared atomic pool using
+        // a seqlock read loop so we never mix fields from two different `set_instruction_budget` calls.
+        let (cur_budget_gen, budget_enabled, budget_limit) = loop {
+            let gen_before = self.control.budget_generation();
+            if (gen_before & 1) == 1 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let enabled_sample = self.control.budget_enabled();
+            let limit_sample = self.control.budget_limit();
+            let gen_after = self.control.budget_generation();
+            if gen_before == gen_after {
+                break (gen_before, enabled_sample, limit_sample);
+            }
+        };
         metering.instruction_budget = if budget_enabled {
             Some(budget_limit)
         } else {
             None
         };
         let shared_rem = self.control.budget_remaining_arc();
-        if budget_enabled {
+        if cur_budget_gen != metering.observed_budget_gen {
+            // Host replaced the live budget pool mid-slice: discard stale reservation/overshoot
+            // so we neither inflate the new budget nor falsely trap.
+            metering.observed_budget_gen = cur_budget_gen;
+            metering.reserved_budget = 0;
+        } else if budget_enabled {
             if consumed > metering.reserved_budget {
                 let overshoot = consumed - metering.reserved_budget;
                 let mut exceeded = false;
@@ -845,6 +872,7 @@ impl VirtualMachine {
             gas_remaining: init_gas,
             metering: init_metering,
             control,
+            native_payloads: std::collections::BTreeMap::new(),
             #[cfg(all(
                 feature = "jit",
                 any(target_arch = "x86_64", target_arch = "aarch64"),
@@ -937,6 +965,7 @@ impl VirtualMachine {
             gas_remaining: init_gas,
             metering: init_metering,
             control: Arc::clone(&self.control),
+            native_payloads: std::collections::BTreeMap::new(),
             #[cfg(all(
                 feature = "jit",
                 any(target_arch = "x86_64", target_arch = "aarch64"),
@@ -956,6 +985,32 @@ impl VirtualMachine {
             ))]
             jit_shared: Arc::clone(&self.jit_shared),
         }
+    }
+
+    /// Stores a serialized native suspend/resume payload for `(thread_id, call_depth)`.
+    pub fn set_native_payload(&mut self, thread_id: u64, call_depth: u32, payload: Vec<u8>) {
+        self.native_payloads
+            .insert((thread_id, call_depth), payload);
+    }
+
+    /// Removes and returns the saved native suspend/resume payload for `(thread_id, call_depth)`.
+    #[must_use]
+    pub fn take_native_payload(&mut self, thread_id: u64, call_depth: u32) -> Option<Vec<u8>> {
+        self.native_payloads.remove(&(thread_id, call_depth))
+    }
+
+    /// Returns a shared slice reference to the saved native payload for `(thread_id, call_depth)`.
+    #[must_use]
+    pub fn get_native_payload(&self, thread_id: u64, call_depth: u32) -> Option<&[u8]> {
+        self.native_payloads
+            .get(&(thread_id, call_depth))
+            .map(Vec::as_slice)
+    }
+
+    /// Returns all currently stored native suspend/resume payloads.
+    #[must_use]
+    pub fn native_payloads(&self) -> &std::collections::BTreeMap<(u64, u32), Vec<u8>> {
+        &self.native_payloads
     }
 
     /// Transitions the VM into multithreaded mode before spawning the first OS worker thread.
@@ -1543,6 +1598,7 @@ impl VirtualMachine {
         self.heap.flush_thread_local_state();
         self.thread_manager
             .mark_thread_finished(&self.thread_handle);
+        self.control.unregister_handle(&self.thread_handle);
         if self.thread_handle.handle_dropped.load(Ordering::SeqCst) {
             let exc = self
                 .thread_handle

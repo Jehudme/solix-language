@@ -686,6 +686,7 @@ fn native_start(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtim
             );
             let cleanup_error = release_retained_values(vm, &retained).err();
             vm.thread_manager.mark_thread_finished(&handle);
+            vm.control.unregister_handle(&handle);
             let reason = if let Some(cleanup_error) = cleanup_error {
                 format!(
                     "Failed to spawn OS thread: {io_err}; \
