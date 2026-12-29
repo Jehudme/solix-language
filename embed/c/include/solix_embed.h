@@ -136,6 +136,16 @@ int32_t solix_compiler_add_dependency_slxp(
 );
 
 /**
+ * @brief Loads only the header metadata (classes, function signatures, attributes, exports)
+ * of every `.slxb` inside a `.slxp` / `.slxarc` archive on disk, clearing function bytecode
+ * bodies so compile-time linking never carries addon implementation bytecode.
+ */
+int32_t solix_compiler_add_dependency_header_slxp(
+    SolixCompiler* compiler,
+    const char* path
+);
+
+/**
  * @brief Compiles a Solix source string into an in-memory `.slxb` byte buffer.
  *
  * On `SOLIX_EMBED_OK`, `*out_bytes` and `*out_len` receive the compiled `.slxb`

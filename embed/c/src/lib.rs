@@ -215,6 +215,29 @@ pub unsafe extern "C" fn solix_compiler_add_dependency_slxp(
     compiler: *mut SolixCompiler,
     path: *const c_char,
 ) -> i32 {
+    // SAFETY: Forward to shared loader helper.
+    unsafe { add_dependency_slxp_impl(compiler, path, false) }
+}
+
+/// Loads only header metadata (classes, function signatures, attributes, exports) from every
+/// `.slxb` inside a `.slxp` / `.slxarc` archive on disk, clearing bytecode instruction bodies.
+///
+/// # Safety
+/// `compiler` and `path` must be valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_compiler_add_dependency_header_slxp(
+    compiler: *mut SolixCompiler,
+    path: *const c_char,
+) -> i32 {
+    // SAFETY: Forward to shared loader helper with header-only stripping enabled.
+    unsafe { add_dependency_slxp_impl(compiler, path, true) }
+}
+
+unsafe fn add_dependency_slxp_impl(
+    compiler: *mut SolixCompiler,
+    path: *const c_char,
+    header_only: bool,
+) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
         if compiler.is_null() {
             return STATUS_ERR_INVALID_ARG;
@@ -248,7 +271,16 @@ pub unsafe extern "C" fn solix_compiler_add_dependency_slxp(
                     )));
                     return STATUS_ERR_COMPILE;
                 }
-                compiler_ref.dependencies.extend(archive.binaries);
+                for mut bin in archive.binaries {
+                    if header_only {
+                        for func in &mut bin.functions {
+                            func.instructions.clear();
+                            func.source_map.clear();
+                        }
+                        bin.constant_pool.values.clear();
+                    }
+                    compiler_ref.dependencies.push(bin);
+                }
                 STATUS_OK
             }
             Err(err) => {
