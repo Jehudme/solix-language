@@ -51,14 +51,12 @@ fn make_uri(source_name: &str) -> Option<tower_lsp::lsp_types::Url> {
 }
 
 fn line_prefix_at(source: &str, line: u32, col: u32) -> String {
-    let mut cur_line = 0u32;
-    for text in source.split('\n') {
-        if cur_line == line {
+    for (cur_line, text) in source.split('\n').enumerate() {
+        if cur_line == line as usize {
             let trimmed = text.trim_end_matches('\r');
             let take = col as usize;
             return trimmed.chars().take(take).collect();
         }
-        cur_line += 1;
     }
     String::new()
 }
