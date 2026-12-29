@@ -17,10 +17,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SOLIX_FFI_VERSION_MAJOR 3
-#define SOLIX_FFI_VERSION_MINOR 13
-#define SOLIX_FFI_VERSION_PATCH 2
-#define SOLIX_FFI_VERSION "3.13.2"
+#define SOLIX_FFI_VERSION_MAJOR 4
+#define SOLIX_FFI_VERSION_MINOR 1
+#define SOLIX_FFI_VERSION_PATCH 0
+#define SOLIX_FFI_VERSION "4.1.0"
 
 #ifdef __cplusplus
 extern "C" {
