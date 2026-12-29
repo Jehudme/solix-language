@@ -46,32 +46,32 @@ impl SnapshotWriter {
         }
     }
 
-    fn write_u8(&mut self, v: u8) {
-        self.buf.push(v);
+    fn write_u8(&mut self, value: u8) {
+        self.buf.push(value);
     }
 
-    fn write_bool(&mut self, v: bool) {
-        self.write_u8(u8::from(v));
+    fn write_bool(&mut self, value: bool) {
+        self.write_u8(u8::from(value));
     }
 
-    fn write_u16(&mut self, v: u16) {
-        self.buf.extend_from_slice(&v.to_le_bytes());
+    fn write_u16(&mut self, value: u16) {
+        self.buf.extend_from_slice(&value.to_le_bytes());
     }
 
-    fn write_u32(&mut self, v: u32) {
-        self.buf.extend_from_slice(&v.to_le_bytes());
+    fn write_u32(&mut self, value: u32) {
+        self.buf.extend_from_slice(&value.to_le_bytes());
     }
 
-    fn write_i32(&mut self, v: i32) {
-        self.buf.extend_from_slice(&v.to_le_bytes());
+    fn write_i32(&mut self, value: i32) {
+        self.buf.extend_from_slice(&value.to_le_bytes());
     }
 
-    fn write_u64(&mut self, v: u64) {
-        self.buf.extend_from_slice(&v.to_le_bytes());
+    fn write_u64(&mut self, value: u64) {
+        self.buf.extend_from_slice(&value.to_le_bytes());
     }
 
-    fn write_i64(&mut self, v: i64) {
-        self.buf.extend_from_slice(&v.to_le_bytes());
+    fn write_i64(&mut self, value: i64) {
+        self.buf.extend_from_slice(&value.to_le_bytes());
     }
 
     fn write_bytes(&mut self, bytes: &[u8]) {
@@ -79,12 +79,12 @@ impl SnapshotWriter {
         self.buf.extend_from_slice(bytes);
     }
 
-    fn write_str(&mut self, s: &str) {
-        self.write_bytes(s.as_bytes());
+    fn write_str(&mut self, text: &str) {
+        self.write_bytes(text.as_bytes());
     }
 
-    fn write_opt_str(&mut self, s: Option<&str>) {
-        match s {
+    fn write_opt_str(&mut self, opt: Option<&str>) {
+        match opt {
             Some(val) => {
                 self.write_bool(true);
                 self.write_str(val);
@@ -93,8 +93,8 @@ impl SnapshotWriter {
         }
     }
 
-    fn write_opt_u64(&mut self, v: Option<u64>) {
-        match v {
+    fn write_opt_u64(&mut self, opt: Option<u64>) {
+        match opt {
             Some(val) => {
                 self.write_bool(true);
                 self.write_u64(val);
@@ -103,8 +103,8 @@ impl SnapshotWriter {
         }
     }
 
-    fn write_opt_i32(&mut self, v: Option<i32>) {
-        match v {
+    fn write_opt_i32(&mut self, opt: Option<i32>) {
+        match opt {
             Some(val) => {
                 self.write_bool(true);
                 self.write_i32(val);
@@ -113,8 +113,8 @@ impl SnapshotWriter {
         }
     }
 
-    fn write_opt_u8(&mut self, v: Option<u8>) {
-        match v {
+    fn write_opt_u8(&mut self, opt: Option<u8>) {
+        match opt {
             Some(val) => {
                 self.write_bool(true);
                 self.write_u8(val);
@@ -123,16 +123,16 @@ impl SnapshotWriter {
         }
     }
 
-    fn write_value(&mut self, v: &Value) {
-        let (tag, payload) = v.to_tagged_parts();
+    fn write_value(&mut self, value: &Value) {
+        let (tag, payload) = value.to_tagged_parts();
         self.write_u8(tag as u8);
         self.write_u64(payload);
     }
 
     fn write_values(&mut self, values: &[Value]) {
         self.write_u64(values.len() as u64);
-        for v in values {
-            self.write_value(v);
+        for value in values {
+            self.write_value(value);
         }
     }
 
@@ -197,31 +197,31 @@ impl<'a> SnapshotReader<'a> {
     }
 
     fn read_u16(&mut self) -> Result<u16, RuntimeError> {
-        let b = self.take(2)?;
-        Ok(u16::from_le_bytes([b[0], b[1]]))
+        let bytes = self.take(2)?;
+        Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
     }
 
     fn read_u32(&mut self) -> Result<u32, RuntimeError> {
-        let b = self.take(4)?;
-        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        let bytes = self.take(4)?;
+        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
     fn read_i32(&mut self) -> Result<i32, RuntimeError> {
-        let b = self.take(4)?;
-        Ok(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        let bytes = self.take(4)?;
+        Ok(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
     fn read_u64(&mut self) -> Result<u64, RuntimeError> {
-        let b = self.take(8)?;
+        let bytes = self.take(8)?;
         Ok(u64::from_le_bytes([
-            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
         ]))
     }
 
     fn read_i64(&mut self) -> Result<i64, RuntimeError> {
-        let b = self.take(8)?;
+        let bytes = self.take(8)?;
         Ok(i64::from_le_bytes([
-            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
         ]))
     }
 
@@ -385,22 +385,22 @@ fn write_heap_snapshot(w: &mut SnapshotWriter, heap: &HeapSnapshot) {
             w.write_bool(true);
             w.write_u64(wt.next_generation);
             w.write_u64(wt.live_targets.len() as u64);
-            for &(k, v) in &wt.live_targets {
-                w.write_u32(k);
-                w.write_u64(v);
+            for &(addr, generation) in &wt.live_targets {
+                w.write_u32(addr);
+                w.write_u64(generation);
             }
             w.write_u64(wt.slot_generations.len() as u64);
-            for &(k, addr, g) in &wt.slot_generations {
-                w.write_u32(k);
+            for &(slot, addr, generation) in &wt.slot_generations {
+                w.write_u32(slot);
                 w.write_u32(addr);
-                w.write_u64(g);
+                w.write_u64(generation);
             }
             w.write_u64(wt.slots_by_owner.len() as u64);
-            for (k, slots) in &wt.slots_by_owner {
-                w.write_u32(*k);
+            for (owner, slots) in &wt.slots_by_owner {
+                w.write_u32(*owner);
                 w.write_u64(slots.len() as u64);
-                for &s in slots {
-                    w.write_u32(s);
+                for &slot in slots {
+                    w.write_u32(slot);
                 }
             }
         }
@@ -421,73 +421,77 @@ fn write_heap_snapshot(w: &mut SnapshotWriter, heap: &HeapSnapshot) {
     }
 }
 
-fn read_heap_snapshot(r: &mut SnapshotReader<'_>) -> Result<HeapSnapshot, RuntimeError> {
-    let static_size = r.read_usize()?;
-    let dynamic_capacity = r.read_usize()?;
-    let safe_mode = r.read_bool()?;
-    let bump_cursor = r.read_usize()?;
-    let tlab_limit = r.read_usize()?;
-    let tlab_id = r.read_u64()?;
-    let tlab_epoch = r.read_u64()?;
-    let tlab_is_fresh = r.read_bool()?;
+fn read_heap_snapshot(reader: &mut SnapshotReader<'_>) -> Result<HeapSnapshot, RuntimeError> {
+    let static_size = reader.read_usize()?;
+    let dynamic_capacity = reader.read_usize()?;
+    let safe_mode = reader.read_bool()?;
+    let bump_cursor = reader.read_usize()?;
+    let tlab_limit = reader.read_usize()?;
+    let tlab_id = reader.read_u64()?;
+    let tlab_epoch = reader.read_u64()?;
+    let tlab_is_fresh = reader.read_bool()?;
     let mut quick_lists = [0u32; 32];
     for slot in &mut quick_lists {
-        *slot = r.read_u32()?;
+        *slot = reader.read_u32()?;
     }
     let mut quick_list_counts = [0u16; 32];
     for slot in &mut quick_list_counts {
-        *slot = r.read_u16()?;
+        *slot = reader.read_u16()?;
     }
-    let local_alloc_count = r.read_u64()?;
-    let local_dealloc_count = r.read_u64()?;
-    let local_live_delta = r.read_i64()? as isize;
-    let local_bytes_delta = r.read_i64()? as isize;
-    let local_peak_delta = r.read_i64()? as isize;
-    let global_bump_cursor = r.read_usize()?;
-    let current_allocated_bytes = r.read_i64()? as isize;
-    let peak_allocated_bytes = r.read_usize()?;
-    let total_allocations_count = r.read_u64()?;
-    let total_deallocations_count = r.read_u64()?;
-    let active_live_objects = r.read_i64()? as isize;
+    let local_alloc_count = reader.read_u64()?;
+    let local_dealloc_count = reader.read_u64()?;
+    let local_live_delta = reader.read_i64()? as isize;
+    let local_bytes_delta = reader.read_i64()? as isize;
+    let local_peak_delta = reader.read_i64()? as isize;
+    let global_bump_cursor = reader.read_usize()?;
+    let current_allocated_bytes = reader.read_i64()? as isize;
+    let peak_allocated_bytes = reader.read_usize()?;
+    let total_allocations_count = reader.read_u64()?;
+    let total_deallocations_count = reader.read_u64()?;
+    let active_live_objects = reader.read_i64()? as isize;
 
-    let free_len = r.read_usize()?;
+    let free_len = reader.read_usize()?;
     let mut free_by_offset = Vec::with_capacity(free_len.min(65_536));
     for _ in 0..free_len {
-        free_by_offset.push((r.read_usize()?, r.read_usize()?));
+        free_by_offset.push((reader.read_usize()?, reader.read_usize()?));
     }
-    let unsplit_len = r.read_usize()?;
+    let unsplit_len = reader.read_usize()?;
     let mut unsplit_block_sizes = Vec::with_capacity(unsplit_len.min(65_536));
     for _ in 0..unsplit_len {
-        unsplit_block_sizes.push((r.read_u32()?, r.read_usize()?));
+        unsplit_block_sizes.push((reader.read_u32()?, reader.read_usize()?));
     }
-    let has_unsplit_or_weak = r.read_bool()?;
-    let tlabs_len = r.read_usize()?;
+    let has_unsplit_or_weak = reader.read_bool()?;
+    let tlabs_len = reader.read_usize()?;
     let mut active_tlabs = Vec::with_capacity(tlabs_len.min(1024));
     for _ in 0..tlabs_len {
-        active_tlabs.push((r.read_u64()?, r.read_usize()?, r.read_usize()?));
+        active_tlabs.push((
+            reader.read_u64()?,
+            reader.read_usize()?,
+            reader.read_usize()?,
+        ));
     }
-    let next_tlab_id = r.read_u64()?;
+    let next_tlab_id = reader.read_u64()?;
 
-    let weak_tracker = if r.read_bool()? {
-        let next_generation = r.read_u64()?;
-        let live_len = r.read_usize()?;
+    let weak_tracker = if reader.read_bool()? {
+        let next_generation = reader.read_u64()?;
+        let live_len = reader.read_usize()?;
         let mut live_targets = Vec::with_capacity(live_len.min(65_536));
         for _ in 0..live_len {
-            live_targets.push((r.read_u32()?, r.read_u64()?));
+            live_targets.push((reader.read_u32()?, reader.read_u64()?));
         }
-        let gen_len = r.read_usize()?;
+        let gen_len = reader.read_usize()?;
         let mut slot_generations = Vec::with_capacity(gen_len.min(65_536));
         for _ in 0..gen_len {
-            slot_generations.push((r.read_u32()?, r.read_u32()?, r.read_u64()?));
+            slot_generations.push((reader.read_u32()?, reader.read_u32()?, reader.read_u64()?));
         }
-        let owners_len = r.read_usize()?;
+        let owners_len = reader.read_usize()?;
         let mut slots_by_owner = Vec::with_capacity(owners_len.min(65_536));
         for _ in 0..owners_len {
-            let owner = r.read_u32()?;
-            let slen = r.read_usize()?;
+            let owner = reader.read_u32()?;
+            let slen = reader.read_usize()?;
             let mut slots = Vec::with_capacity(slen.min(65_536));
             for _ in 0..slen {
-                slots.push(r.read_u32()?);
+                slots.push(reader.read_u32()?);
             }
             slots_by_owner.push((owner, slots));
         }
@@ -501,19 +505,19 @@ fn read_heap_snapshot(r: &mut SnapshotReader<'_>) -> Result<HeapSnapshot, Runtim
         None
     };
 
-    let weak_or_unsplit_count = r.read_usize()?;
+    let weak_or_unsplit_count = reader.read_usize()?;
 
-    let page_count = r.read_usize()?;
+    let page_count = reader.read_usize()?;
     let mut sparse_pages = Vec::with_capacity(page_count.min(65_536));
     for _ in 0..page_count {
-        let page_idx = r.read_u32()?;
-        let bytes = r.read_bytes()?;
+        let page_idx = reader.read_u32()?;
+        let bytes = reader.read_bytes()?;
         sparse_pages.push((page_idx, bytes));
     }
-    let word_count = r.read_usize()?;
+    let word_count = reader.read_usize()?;
     let mut sparse_freed_bits = Vec::with_capacity(word_count.min(65_536));
     for _ in 0..word_count {
-        sparse_freed_bits.push((r.read_u32()?, r.read_u64()?));
+        sparse_freed_bits.push((reader.read_u32()?, reader.read_u64()?));
     }
 
     Ok(HeapSnapshot {
@@ -668,16 +672,16 @@ impl VirtualMachine {
         w.write_i64(self.gas_remaining);
 
         match &self.metering {
-            Some(m) => {
+            Some(metering) => {
                 w.write_bool(true);
-                w.write_opt_u64(m.instruction_budget);
-                w.write_u64(m.executed_instructions);
-                w.write_opt_u64(m.rate_limit_ops_per_sec);
-                w.write_u64(m.window_ops);
-                w.write_u64(m.slice_size);
-                w.write_u64(m.reserved_budget);
-                w.write_u64(m.current_slice_ops);
-                w.write_u64(m.observed_rate_gen);
+                w.write_opt_u64(metering.instruction_budget);
+                w.write_u64(metering.executed_instructions);
+                w.write_opt_u64(metering.rate_limit_ops_per_sec);
+                w.write_u64(metering.window_ops);
+                w.write_u64(metering.slice_size);
+                w.write_u64(metering.reserved_budget);
+                w.write_u64(metering.current_slice_ops);
+                w.write_u64(metering.observed_rate_gen);
             }
             None => w.write_bool(false),
         }
@@ -752,10 +756,10 @@ impl VirtualMachine {
             });
         }
 
-        let mut r = SnapshotReader::new(payload);
+        let mut reader = SnapshotReader::new(payload);
 
         // 1. Loaded binaries
-        let bin_count = r.read_usize()?;
+        let bin_count = reader.read_usize()?;
         if bin_count == 0 {
             return Err(RuntimeError::BinaryLoadError {
                 reason: "Snapshot contains zero loaded binaries".to_string(),
@@ -763,7 +767,7 @@ impl VirtualMachine {
         }
         let mut binaries = Vec::with_capacity(bin_count.min(256));
         for _ in 0..bin_count {
-            let raw = r.read_bytes()?;
+            let raw = reader.read_bytes()?;
             let prog =
                 BinaryProgram::from_bytes(&raw).map_err(|err| RuntimeError::BinaryLoadError {
                     reason: format!("Failed to decode .slxb binary inside snapshot: {err}"),
@@ -772,24 +776,24 @@ impl VirtualMachine {
         }
 
         // 2. Runtime options
-        let entry_point = r.read_opt_str()?;
-        let heap_size = r.read_usize()?;
-        let heap_size_explicit = r.read_bool()?;
-        let jit_mode = r.read_opt_u8()?.map(decode_jit_mode);
-        let cycle_collector = r.read_bool()?;
-        let entry_thread_mode = decode_thread_mode(r.read_u8()?);
-        let guest_thread_mode = r.read_opt_u8()?.map(decode_thread_mode);
-        let arg_count = r.read_usize()?;
+        let entry_point = reader.read_opt_str()?;
+        let heap_size = reader.read_usize()?;
+        let heap_size_explicit = reader.read_bool()?;
+        let jit_mode = reader.read_opt_u8()?.map(decode_jit_mode);
+        let cycle_collector = reader.read_bool()?;
+        let entry_thread_mode = decode_thread_mode(reader.read_u8()?);
+        let guest_thread_mode = reader.read_opt_u8()?.map(decode_thread_mode);
+        let arg_count = reader.read_usize()?;
         let mut args = Vec::with_capacity(arg_count.min(4096));
         for _ in 0..arg_count {
-            args.push(r.read_str()?);
+            args.push(reader.read_str()?);
         }
-        let safe_mode = r.read_bool()?;
-        let track_metrics = r.read_bool()?;
-        let sandboxed = r.read_bool()?;
-        let controllable = r.read_bool()?;
-        let instruction_budget = r.read_opt_u64()?;
-        let rate_limit = r.read_opt_u64()?;
+        let safe_mode = reader.read_bool()?;
+        let track_metrics = reader.read_bool()?;
+        let sandboxed = reader.read_bool()?;
+        let controllable = reader.read_bool()?;
+        let instruction_budget = reader.read_opt_u64()?;
+        let rate_limit = reader.read_opt_u64()?;
 
         let mut opts = RuntimeOptions::new();
         opts.entry_point = entry_point;
@@ -810,75 +814,75 @@ impl VirtualMachine {
         opts.rate_limit_explicit = rate_limit.is_some();
 
         // 3. Controller state
-        let ctrl_enabled = r.read_bool()?;
-        let budget_enabled = r.read_bool()?;
-        let budget_limit = r.read_u64()?;
-        let budget_remaining = r.read_u64()?;
-        let ctrl_rate_limit = r.read_u64()?;
-        let ctrl_rate_gen = r.read_u64()?;
-        let ctrl_executed = r.read_u64()?;
-        let ctrl_heap_used = r.read_u64()?;
+        let ctrl_enabled = reader.read_bool()?;
+        let budget_enabled = reader.read_bool()?;
+        let budget_limit = reader.read_u64()?;
+        let budget_remaining = reader.read_u64()?;
+        let ctrl_rate_limit = reader.read_u64()?;
+        let ctrl_rate_gen = reader.read_u64()?;
+        let ctrl_executed = reader.read_u64()?;
+        let ctrl_heap_used = reader.read_u64()?;
 
         // 4. Heap snapshot
-        let heap_snap = read_heap_snapshot(&mut r)?;
+        let heap_snap = read_heap_snapshot(&mut reader)?;
 
         // 5. VM execution state
-        let static_slots = r.read_values()?;
-        let interned_len = r.read_usize()?;
+        let static_slots = reader.read_values()?;
+        let interned_len = reader.read_usize()?;
         let mut interned_string_addrs = Vec::with_capacity(interned_len.min(65_536));
         for _ in 0..interned_len {
-            interned_string_addrs.push(r.read_u32()?);
+            interned_string_addrs.push(reader.read_u32()?);
         }
-        let register_stack = r.read_values()?;
-        let frame_count = r.read_usize()?;
+        let register_stack = reader.read_values()?;
+        let frame_count = reader.read_usize()?;
         let mut raw_frames = Vec::with_capacity(frame_count.min(65_536));
         for _ in 0..frame_count {
             raw_frames.push((
-                r.read_u32()?,
-                r.read_u32()?,
-                r.read_u32()?,
-                r.read_u32()?,
-                r.read_u32()?,
-                r.read_u16()?,
-                r.read_u16()?,
+                reader.read_u32()?,
+                reader.read_u32()?,
+                reader.read_u32()?,
+                reader.read_u32()?,
+                reader.read_u32()?,
+                reader.read_u16()?,
+                reader.read_u16()?,
             ));
         }
-        let halted = r.read_bool()?;
-        let statics_initialized = r.read_bool()?;
-        let is_shut_down = r.read_bool()?;
-        let exit_code = r.read_opt_i32()?;
-        let last_return_value = r.read_value()?;
-        let stdout_len = r.read_usize()?;
+        let halted = reader.read_bool()?;
+        let statics_initialized = reader.read_bool()?;
+        let is_shut_down = reader.read_bool()?;
+        let exit_code = reader.read_opt_i32()?;
+        let last_return_value = reader.read_value()?;
+        let stdout_len = reader.read_usize()?;
         let mut stdout = Vec::with_capacity(stdout_len.min(65_536));
         for _ in 0..stdout_len {
-            stdout.push(r.read_str()?);
+            stdout.push(reader.read_str()?);
         }
-        let instructions_dispatched = r.read_u64()?;
-        let peak_call_stack_depth = r.read_usize()?;
-        let native_calls_count = r.read_u64()?;
-        let quickened_instructions_count = r.read_u64()?;
-        let purple_len = r.read_usize()?;
+        let instructions_dispatched = reader.read_u64()?;
+        let peak_call_stack_depth = reader.read_usize()?;
+        let native_calls_count = reader.read_u64()?;
+        let quickened_instructions_count = reader.read_u64()?;
+        let purple_len = reader.read_usize()?;
         let mut purple_buffer = Vec::with_capacity(purple_len.min(65_536));
         for _ in 0..purple_len {
-            purple_buffer.push(r.read_u32()?);
+            purple_buffer.push(reader.read_u32()?);
         }
-        let gas_remaining = r.read_i64()?;
-        let metering_raw = if r.read_bool()? {
+        let gas_remaining = reader.read_i64()?;
+        let metering_raw = if reader.read_bool()? {
             Some((
-                r.read_opt_u64()?,
-                r.read_u64()?,
-                r.read_opt_u64()?,
-                r.read_u64()?,
-                r.read_u64()?,
-                r.read_u64()?,
-                r.read_u64()?,
-                r.read_u64()?,
+                reader.read_opt_u64()?,
+                reader.read_u64()?,
+                reader.read_opt_u64()?,
+                reader.read_u64()?,
+                reader.read_u64()?,
+                reader.read_u64()?,
+                reader.read_u64()?,
+                reader.read_u64()?,
             ))
         } else {
             None
         };
 
-        r.finish()?;
+        reader.finish()?;
 
         // Construct RuntimeContext, RuntimeControlState, VirtualMachine.
         let context = Arc::new(RuntimeContext::new(opts)?);

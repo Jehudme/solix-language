@@ -18,10 +18,10 @@ fn json_escape(input: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
+            ctrl if (ctrl as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", ctrl as u32);
             }
-            c => out.push(c),
+            other => out.push(other),
         }
     }
     out
@@ -71,7 +71,7 @@ fn collect_dep_completions(
     let tail: String = line_prefix
         .chars()
         .rev()
-        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
+        .take_while(|ch| ch.is_alphanumeric() || *ch == '_' || *ch == ':')
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
@@ -339,16 +339,16 @@ pub unsafe extern "C" fn solix_lsp_hover(
                 character: col,
             },
         )
-        .map(|h| match h.contents {
-            tower_lsp::lsp_types::HoverContents::Markup(m) => m.value,
-            tower_lsp::lsp_types::HoverContents::Scalar(s) => match s {
-                tower_lsp::lsp_types::MarkedString::String(t) => t,
+        .map(|hover| match hover.contents {
+            tower_lsp::lsp_types::HoverContents::Markup(markup) => markup.value,
+            tower_lsp::lsp_types::HoverContents::Scalar(scalar) => match scalar {
+                tower_lsp::lsp_types::MarkedString::String(text) => text,
                 tower_lsp::lsp_types::MarkedString::LanguageString(ls) => ls.value,
             },
             tower_lsp::lsp_types::HoverContents::Array(arr) => arr
                 .into_iter()
-                .map(|s| match s {
-                    tower_lsp::lsp_types::MarkedString::String(t) => t,
+                .map(|entry| match entry {
+                    tower_lsp::lsp_types::MarkedString::String(text) => text,
                     tower_lsp::lsp_types::MarkedString::LanguageString(ls) => ls.value,
                 })
                 .collect::<Vec<_>>()

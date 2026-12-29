@@ -160,7 +160,7 @@ impl RuntimeControlState {
     }
 
     pub(crate) fn active_handle_count(&self) -> usize {
-        self.active_handles.lock().map_or(0, |g| g.len())
+        self.active_handles.lock().map_or(0, |guard| guard.len())
     }
 
     pub(crate) fn executed_instructions_raw(&self) -> u64 {

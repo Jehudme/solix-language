@@ -776,7 +776,7 @@ impl SharedHeapBuffer {
             let chunk_len = (total - offset).min(PAGE_SIZE);
             // SAFETY: `offset..offset + chunk_len` is within bounds; caller ensures VM is paused.
             let slice = unsafe { std::slice::from_raw_parts(self.as_ptr().add(offset), chunk_len) };
-            if slice.iter().any(|&b| b != 0) {
+            if slice.iter().any(|&byte| byte != 0) {
                 pages.push((page_idx, slice.to_vec()));
             }
             offset += PAGE_SIZE;

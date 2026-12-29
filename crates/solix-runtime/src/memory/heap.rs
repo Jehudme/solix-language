@@ -1769,28 +1769,32 @@ impl VirtualHeap {
         let meta = self.lock_meta();
         let weak_tracker = meta.weak_tracker.as_ref().map(|wt| WeakTrackerSnapshot {
             next_generation: wt.next_generation,
-            live_targets: wt.live_targets.iter().map(|(&k, &v)| (k, v)).collect(),
+            live_targets: wt
+                .live_targets
+                .iter()
+                .map(|(&addr, &generation)| (addr, generation))
+                .collect(),
             slot_generations: wt
                 .slot_generations
                 .iter()
-                .map(|(&k, &(addr, g))| (k, addr, g))
+                .map(|(&slot, &(addr, generation))| (slot, addr, generation))
                 .collect(),
             slots_by_owner: wt
                 .slots_by_owner
                 .iter()
-                .map(|(&k, v)| (k, v.clone()))
+                .map(|(&owner, slots)| (owner, slots.clone()))
                 .collect(),
         });
         let free_by_offset: Vec<(usize, usize)> = meta
             .free_list
             .free_by_offset
             .iter()
-            .map(|(&k, &v)| (k, v))
+            .map(|(&offset, &size)| (offset, size))
             .collect();
         let unsplit_block_sizes: Vec<(u32, usize)> = meta
             .unsplit_block_sizes
             .iter()
-            .map(|(&k, &v)| (k, v))
+            .map(|(&addr, &size)| (addr, size))
             .collect();
         let active_tlabs: Vec<(u64, usize, usize)> = meta
             .active_tlabs
@@ -1860,12 +1864,12 @@ impl VirtualHeap {
                 slot_generations: wt
                     .slot_generations
                     .iter()
-                    .map(|&(k, addr, g)| (k, (addr, g)))
+                    .map(|&(slot, addr, generation)| (slot, (addr, generation)))
                     .collect(),
                 slots_by_owner: wt
                     .slots_by_owner
                     .iter()
-                    .map(|(k, v)| (*k, v.clone()))
+                    .map(|(owner, slots)| (*owner, slots.clone()))
                     .collect(),
             })
         });
