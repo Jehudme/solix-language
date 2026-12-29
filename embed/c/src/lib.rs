@@ -1684,6 +1684,102 @@ pub unsafe extern "C" fn solix_managed_last_error(
     .unwrap_or(std::ptr::null())
 }
 
+/// Serializes a paused `SolixManagedRuntime` VM state to a versioned, SHA-256-checksummed byte buffer.
+///
+/// On `SOLIX_EMBED_OK`, `*out_bytes` and `*out_len` receive the snapshot buffer, which the
+/// caller must release via `solix_managed_snapshot_free(*out_bytes, *out_len)` (or `solix_free_buffer`).
+///
+/// # Safety
+/// `runtime`, `out_bytes`, and `out_len` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_snapshot(
+    runtime: *mut SolixManagedRuntime,
+    out_bytes: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if runtime.is_null() || out_bytes.is_null() || out_len.is_null() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `out_bytes` and `out_len` were checked non-null.
+        unsafe {
+            *out_bytes = std::ptr::null_mut();
+            *out_len = 0;
+        }
+        // SAFETY: `runtime` was checked non-null.
+        let rt_ref = unsafe { &mut *runtime };
+        rt_ref.last_error = None;
+        match rt_ref.inner.snapshot() {
+            Ok(bytes) => {
+                let mut boxed = bytes.into_boxed_slice();
+                let len = boxed.len();
+                let raw_ptr = boxed.as_mut_ptr();
+                std::mem::forget(boxed);
+                // SAFETY: `out_bytes` and `out_len` were checked non-null.
+                unsafe {
+                    *out_bytes = raw_ptr;
+                    *out_len = len;
+                }
+                STATUS_OK
+            }
+            Err(err) => {
+                rt_ref.last_error = Some(make_c_string_lossy(&err.to_string()));
+                STATUS_ERR_RUNTIME
+            }
+        }
+    }))
+    .unwrap_or(STATUS_ERR_PANIC)
+}
+
+/// Releases a snapshot byte buffer returned by `solix_managed_snapshot`.
+///
+/// # Safety
+/// `ptr` and `len` must match a buffer returned by `solix_managed_snapshot`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_snapshot_free(ptr: *mut u8, len: usize) {
+    // SAFETY: Same allocation scheme as `solix_free_buffer`.
+    unsafe {
+        solix_free_buffer(ptr, len);
+    }
+}
+
+/// Restores a paused `SolixManagedRuntime` from a snapshot byte buffer produced by
+/// `solix_managed_snapshot`.
+///
+/// The returned runtime starts in `SOLIX_LIFECYCLE_PAUSED` state. Re-register any required
+/// host native callbacks via `solix_managed_register_native`, then call `solix_managed_start`
+/// and `solix_controller_resume` (in either order) followed by `solix_managed_wait`.
+///
+/// # Safety
+/// `snapshot_bytes` must be valid for `snapshot_len` bytes; `err_buf` may be `NULL`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_restore(
+    snapshot_bytes: *const u8,
+    snapshot_len: usize,
+    err_buf: *mut c_char,
+    err_cap: usize,
+) -> *mut SolixManagedRuntime {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if snapshot_bytes.is_null() || snapshot_len == 0 {
+            write_error_buffer(err_buf, err_cap, "snapshot_bytes is null or empty");
+            return std::ptr::null_mut();
+        }
+        // SAFETY: Caller guarantees `snapshot_bytes[..snapshot_len]` is readable.
+        let raw = unsafe { slice::from_raw_parts(snapshot_bytes, snapshot_len) };
+        match ManagedRuntime::restore(raw) {
+            Ok(inner) => Box::into_raw(Box::new(SolixManagedRuntime {
+                inner,
+                last_error: None,
+            })),
+            Err(err) => {
+                write_error_buffer(err_buf, err_cap, &err.to_string());
+                std::ptr::null_mut()
+            }
+        }
+    }));
+    res.unwrap_or(std::ptr::null_mut())
+}
+
 /// Registers a host C callback function under `symbol` on a `SolixManagedRuntime`.
 ///
 /// Call before `solix_managed_start` so the VM binds the symbol into its native registry.

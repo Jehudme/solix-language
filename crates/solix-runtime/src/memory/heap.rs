@@ -1763,6 +1763,194 @@ impl VirtualHeap {
 
         Ok(())
     }
+
+    /// Captures a lossless snapshot of the virtual heap while all guest threads are paused.
+    pub(crate) fn capture_snapshot(&self) -> Result<HeapSnapshot, RuntimeError> {
+        let meta = self.lock_meta();
+        let weak_tracker = meta.weak_tracker.as_ref().map(|wt| WeakTrackerSnapshot {
+            next_generation: wt.next_generation,
+            live_targets: wt.live_targets.iter().map(|(&k, &v)| (k, v)).collect(),
+            slot_generations: wt
+                .slot_generations
+                .iter()
+                .map(|(&k, &(addr, g))| (k, addr, g))
+                .collect(),
+            slots_by_owner: wt
+                .slots_by_owner
+                .iter()
+                .map(|(&k, v)| (k, v.clone()))
+                .collect(),
+        });
+        let free_by_offset: Vec<(usize, usize)> = meta
+            .free_list
+            .free_by_offset
+            .iter()
+            .map(|(&k, &v)| (k, v))
+            .collect();
+        let unsplit_block_sizes: Vec<(u32, usize)> = meta
+            .unsplit_block_sizes
+            .iter()
+            .map(|(&k, &v)| (k, v))
+            .collect();
+        let active_tlabs: Vec<(u64, usize, usize)> = meta
+            .active_tlabs
+            .iter()
+            .map(|(&id, &(start, limit))| (id, start, limit))
+            .collect();
+        let snap = HeapSnapshot {
+            static_size: self.static_size,
+            dynamic_capacity: self.dynamic_capacity,
+            safe_mode: self.safe_mode,
+            bump_cursor: self.bump_cursor,
+            tlab_limit: self.tlab_limit,
+            tlab_id: self.tlab_id,
+            tlab_epoch: self.tlab_epoch,
+            tlab_is_fresh: self.tlab_is_fresh,
+            quick_lists: self.quick_lists,
+            quick_list_counts: self.quick_list_counts,
+            local_alloc_count: self.local_alloc_count,
+            local_dealloc_count: self.local_dealloc_count,
+            local_live_delta: self.local_live_delta,
+            local_bytes_delta: self.local_bytes_delta,
+            local_peak_delta: self.local_peak_delta,
+            global_bump_cursor: meta.global_bump_cursor,
+            current_allocated_bytes: meta.current_allocated_bytes,
+            peak_allocated_bytes: meta.peak_allocated_bytes,
+            total_allocations_count: meta.total_allocations_count,
+            total_deallocations_count: meta.total_deallocations_count,
+            active_live_objects: meta.active_live_objects,
+            free_by_offset,
+            unsplit_block_sizes,
+            has_unsplit_or_weak: meta.has_unsplit_or_weak,
+            active_tlabs,
+            next_tlab_id: meta.next_tlab_id,
+            weak_tracker,
+            weak_or_unsplit_count: self.weak_or_unsplit_count.load(Ordering::Acquire),
+            sparse_pages: self.buffer.snapshot_sparse_pages(),
+            sparse_freed_bits: self.buffer.snapshot_sparse_freed_bits(),
+        };
+        drop(meta);
+        Ok(snap)
+    }
+
+    /// Restores a `VirtualHeap` from a previously captured `HeapSnapshot`.
+    pub(crate) fn restore_from_snapshot(snap: &HeapSnapshot) -> Result<Self, RuntimeError> {
+        let total_size = snap
+            .static_size
+            .checked_add(snap.dynamic_capacity)
+            .ok_or_else(|| RuntimeError::BinaryLoadError {
+                reason: "Snapshot heap size overflows usize".to_string(),
+            })?;
+        let mut buffer = SharedHeapBuffer::new_zeroed(total_size);
+        buffer.restore_sparse_pages(&snap.sparse_pages)?;
+        buffer.restore_sparse_freed_bits(&snap.sparse_freed_bits)?;
+
+        let free_map: std::collections::BTreeMap<usize, usize> =
+            snap.free_by_offset.iter().copied().collect();
+        let unsplit_map: HashMap<u32, usize> = snap.unsplit_block_sizes.iter().copied().collect();
+        let tlab_map: HashMap<u64, (usize, usize)> = snap
+            .active_tlabs
+            .iter()
+            .map(|&(id, start, limit)| (id, (start, limit)))
+            .collect();
+        let weak_tracker = snap.weak_tracker.as_ref().map(|wt| {
+            Box::new(WeakTracker {
+                next_generation: wt.next_generation,
+                live_targets: wt.live_targets.iter().copied().collect(),
+                slot_generations: wt
+                    .slot_generations
+                    .iter()
+                    .map(|&(k, addr, g)| (k, (addr, g)))
+                    .collect(),
+                slots_by_owner: wt
+                    .slots_by_owner
+                    .iter()
+                    .map(|(k, v)| (*k, v.clone()))
+                    .collect(),
+            })
+        });
+        let shared_state = SharedAllocatorState {
+            free_list: FreeListManager::from_free_map(snap.dynamic_capacity, free_map),
+            global_bump_cursor: snap.global_bump_cursor,
+            current_allocated_bytes: snap.current_allocated_bytes,
+            peak_allocated_bytes: snap.peak_allocated_bytes,
+            total_allocations_count: snap.total_allocations_count,
+            total_deallocations_count: snap.total_deallocations_count,
+            active_live_objects: snap.active_live_objects,
+            weak_tracker,
+            in_flight_mt_destructors: None,
+            unsplit_block_sizes: unsplit_map,
+            has_unsplit_or_weak: snap.has_unsplit_or_weak,
+            active_tlabs: tlab_map,
+            next_tlab_id: snap.next_tlab_id,
+        };
+
+        Ok(Self {
+            buffer,
+            static_size: snap.static_size,
+            dynamic_capacity: snap.dynamic_capacity,
+            safe_mode: snap.safe_mode,
+            bump_cursor: snap.bump_cursor,
+            tlab_limit: snap.tlab_limit,
+            tlab_id: snap.tlab_id,
+            tlab_epoch: snap.tlab_epoch,
+            tlab_is_fresh: snap.tlab_is_fresh,
+            quick_lists: snap.quick_lists,
+            quick_list_counts: snap.quick_list_counts,
+            local_alloc_count: snap.local_alloc_count,
+            local_dealloc_count: snap.local_dealloc_count,
+            local_live_delta: snap.local_live_delta,
+            local_bytes_delta: snap.local_bytes_delta,
+            local_peak_delta: snap.local_peak_delta,
+            shared_meta: Arc::new(Mutex::new(shared_state)),
+            weak_or_unsplit_count: Arc::new(AtomicUsize::new(snap.weak_or_unsplit_count)),
+            is_multithreaded: Arc::new(AtomicBool::new(false)),
+        })
+    }
+}
+
+/// Serializable snapshot of `WeakTracker` metadata.
+#[derive(Debug, Clone)]
+pub(crate) struct WeakTrackerSnapshot {
+    pub next_generation: u64,
+    pub live_targets: Vec<(u32, u64)>,
+    pub slot_generations: Vec<(u32, u32, u64)>,
+    pub slots_by_owner: Vec<(u32, Vec<u32>)>,
+}
+
+/// Serializable snapshot of `VirtualHeap` memory and allocator metadata.
+#[derive(Debug, Clone)]
+pub(crate) struct HeapSnapshot {
+    pub static_size: usize,
+    pub dynamic_capacity: usize,
+    pub safe_mode: bool,
+    pub bump_cursor: usize,
+    pub tlab_limit: usize,
+    pub tlab_id: u64,
+    pub tlab_epoch: u64,
+    pub tlab_is_fresh: bool,
+    pub quick_lists: [u32; 32],
+    pub quick_list_counts: [u16; 32],
+    pub local_alloc_count: u64,
+    pub local_dealloc_count: u64,
+    pub local_live_delta: isize,
+    pub local_bytes_delta: isize,
+    pub local_peak_delta: isize,
+    pub global_bump_cursor: usize,
+    pub current_allocated_bytes: isize,
+    pub peak_allocated_bytes: usize,
+    pub total_allocations_count: u64,
+    pub total_deallocations_count: u64,
+    pub active_live_objects: isize,
+    pub free_by_offset: Vec<(usize, usize)>,
+    pub unsplit_block_sizes: Vec<(u32, usize)>,
+    pub has_unsplit_or_weak: bool,
+    pub active_tlabs: Vec<(u64, usize, usize)>,
+    pub next_tlab_id: u64,
+    pub weak_tracker: Option<WeakTrackerSnapshot>,
+    pub weak_or_unsplit_count: usize,
+    pub sparse_pages: Vec<(u32, Vec<u8>)>,
+    pub sparse_freed_bits: Vec<(u32, u64)>,
 }
 
 impl Drop for VirtualHeap {

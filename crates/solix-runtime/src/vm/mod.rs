@@ -14,9 +14,11 @@ pub mod fiber;
 ))]
 pub mod jit;
 pub mod platform_thread;
+pub mod snapshot;
 pub mod thread;
 
 pub use control::{ManagedRuntime, RuntimeController, RuntimeLifecycleState};
+pub use snapshot::{SNAPSHOT_HEADER_SIZE, SNAPSHOT_MAGIC, SNAPSHOT_VERSION};
 
 /// Restores `SOLIX_RESOURCE_ROOT` and `SOLIX_CONTAINER_KIND` when VM execution finishes.
 pub struct ScopedContainerEnvGuard {

@@ -59,6 +59,13 @@ impl RuntimeLifecycleState {
     }
 }
 
+/// Mailbox coordinating a host-initiated VM snapshot while execution is parked.
+#[derive(Debug, Default)]
+struct SnapshotMailbox {
+    pending: bool,
+    response: Option<Result<Vec<u8>, RuntimeError>>,
+}
+
 /// Internal lock-free + condvar coordination state shared across one execution tree.
 #[derive(Debug)]
 pub(crate) struct RuntimeControlState {
@@ -66,6 +73,7 @@ pub(crate) struct RuntimeControlState {
     lifecycle: AtomicU8,
     pause_requested: AtomicBool,
     stop_requested: AtomicBool,
+    snapshot_requested: AtomicBool,
     rate_limit_ops_per_sec: AtomicU64,
     rate_limit_generation: AtomicU64,
     budget_enabled: AtomicBool,
@@ -76,6 +84,8 @@ pub(crate) struct RuntimeControlState {
     parked_threads: AtomicUsize,
     park_mutex: Mutex<()>,
     park_condvar: Condvar,
+    snapshot_mutex: Mutex<SnapshotMailbox>,
+    snapshot_condvar: Condvar,
     active_handles: Mutex<Vec<Arc<VmThreadHandle>>>,
 }
 
@@ -97,6 +107,7 @@ impl RuntimeControlState {
             lifecycle: AtomicU8::new(RuntimeLifecycleState::Idle as u8),
             pause_requested: AtomicBool::new(false),
             stop_requested: AtomicBool::new(false),
+            snapshot_requested: AtomicBool::new(false),
             rate_limit_ops_per_sec: AtomicU64::new(initial_rate),
             rate_limit_generation: AtomicU64::new(0),
             budget_enabled: AtomicBool::new(budget_enabled),
@@ -107,7 +118,108 @@ impl RuntimeControlState {
             parked_threads: AtomicUsize::new(0),
             park_mutex: Mutex::new(()),
             park_condvar: Condvar::new(),
+            snapshot_mutex: Mutex::new(SnapshotMailbox::default()),
+            snapshot_condvar: Condvar::new(),
             active_handles: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Reconstructs a paused [`RuntimeControlState`] from snapshot metadata.
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub(crate) fn restore_paused(
+        enabled: bool,
+        budget_enabled: bool,
+        budget_limit: u64,
+        budget_remaining: u64,
+        rate_limit_ops_per_sec: u64,
+        rate_limit_generation: u64,
+        executed_instructions: u64,
+        heap_used_bytes: u64,
+    ) -> Self {
+        Self {
+            enabled,
+            lifecycle: AtomicU8::new(RuntimeLifecycleState::Paused as u8),
+            pause_requested: AtomicBool::new(true),
+            stop_requested: AtomicBool::new(false),
+            snapshot_requested: AtomicBool::new(false),
+            rate_limit_ops_per_sec: AtomicU64::new(rate_limit_ops_per_sec),
+            rate_limit_generation: AtomicU64::new(rate_limit_generation),
+            budget_enabled: AtomicBool::new(budget_enabled),
+            budget_limit: AtomicU64::new(budget_limit),
+            budget_remaining: Arc::new(AtomicU64::new(budget_remaining)),
+            executed_instructions: AtomicU64::new(executed_instructions),
+            heap_used_bytes: AtomicU64::new(heap_used_bytes),
+            parked_threads: AtomicUsize::new(0),
+            park_mutex: Mutex::new(()),
+            park_condvar: Condvar::new(),
+            snapshot_mutex: Mutex::new(SnapshotMailbox::default()),
+            snapshot_condvar: Condvar::new(),
+            active_handles: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn active_handle_count(&self) -> usize {
+        self.active_handles.lock().map_or(0, |g| g.len())
+    }
+
+    pub(crate) fn executed_instructions_raw(&self) -> u64 {
+        self.executed_instructions.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn heap_used_bytes_raw(&self) -> u64 {
+        self.heap_used_bytes.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn fulfill_snapshot(&self, result: Result<Vec<u8>, RuntimeError>) {
+        let mut mailbox = self
+            .snapshot_mutex
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        mailbox.pending = false;
+        mailbox.response = Some(result);
+        self.snapshot_requested.store(false, Ordering::Release);
+        self.snapshot_condvar.notify_all();
+    }
+
+    pub(crate) fn request_snapshot(&self, timeout: Duration) -> Result<Vec<u8>, RuntimeError> {
+        let mut mailbox = self
+            .snapshot_mutex
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        mailbox.pending = true;
+        mailbox.response = None;
+        self.snapshot_requested.store(true, Ordering::Release);
+        // Wake the parked VM thread so it serializes itself while still paused.
+        self.park_condvar.notify_all();
+
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(result) = mailbox.response.take() {
+                return result;
+            }
+            if self.stop_requested.load(Ordering::Acquire) || self.state().is_terminal() {
+                mailbox.pending = false;
+                self.snapshot_requested.store(false, Ordering::Release);
+                return Err(RuntimeError::ThreadStateError {
+                    reason: "VM stopped before snapshot could be captured".to_string(),
+                });
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                mailbox.pending = false;
+                self.snapshot_requested.store(false, Ordering::Release);
+                return Err(RuntimeError::ThreadStateError {
+                    reason: "Timed out waiting for paused VM thread to capture snapshot"
+                        .to_string(),
+                });
+            }
+            let wait_step = (deadline - now).min(Duration::from_millis(50));
+            let (next_mailbox, _) = self
+                .snapshot_condvar
+                .wait_timeout(mailbox, wait_step)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            mailbox = next_mailbox;
         }
     }
 
@@ -247,7 +359,105 @@ impl RuntimeControlState {
         drop(guard);
     }
 
+    /// Parks the calling OS thread until `pause_requested` is cleared or `stop_requested` is set,
+    /// servicing any host-initiated snapshot request while paused.
+    pub(crate) fn wait_if_host_paused_with_vm(
+        &self,
+        handle: &VmThreadHandle,
+        vm: &VirtualMachine,
+    ) {
+        if !self.pause_requested.load(Ordering::Acquire)
+            || self.stop_requested.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let mut guard = self
+            .park_mutex
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        handle.stw_parked.store(true, Ordering::SeqCst);
+        self.parked_threads.fetch_add(1, Ordering::AcqRel);
+        if self.all_runnable_parked() && self.state() == RuntimeLifecycleState::Pausing {
+            self.lifecycle
+                .store(RuntimeLifecycleState::Paused as u8, Ordering::Release);
+        }
+        self.park_condvar.notify_all();
+
+        while self.pause_requested.load(Ordering::Acquire)
+            && !self.stop_requested.load(Ordering::Acquire)
+        {
+            if self.snapshot_requested.load(Ordering::Acquire) {
+                drop(guard);
+                let snap = vm.capture_snapshot_with_control(self);
+                self.fulfill_snapshot(snap);
+                guard = self
+                    .park_mutex
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                continue;
+            }
+            guard = self
+                .park_condvar
+                .wait(guard)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        self.parked_threads.fetch_sub(1, Ordering::AcqRel);
+        handle.stw_parked.store(false, Ordering::SeqCst);
+        drop(guard);
+    }
+
+    /// Parks the fiber scheduler loop while host pause is active, servicing snapshot requests
+    /// when at most one fiber is active.
+    pub(crate) fn wait_scheduler_if_host_paused_with_vm(
+        &self,
+        vm: &VirtualMachine,
+        active_fiber_count: usize,
+    ) {
+        if !self.pause_requested.load(Ordering::Acquire)
+            || self.stop_requested.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let mut guard = self
+            .park_mutex
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.state() == RuntimeLifecycleState::Pausing {
+            self.lifecycle
+                .store(RuntimeLifecycleState::Paused as u8, Ordering::Release);
+        }
+        self.park_condvar.notify_all();
+
+        while self.pause_requested.load(Ordering::Acquire)
+            && !self.stop_requested.load(Ordering::Acquire)
+        {
+            if self.snapshot_requested.load(Ordering::Acquire) {
+                drop(guard);
+                let snap = if active_fiber_count > 1 {
+                    Err(RuntimeError::ThreadStateError {
+                        reason: "Cannot snapshot VM while multiple concurrent fibers are active"
+                            .to_string(),
+                    })
+                } else {
+                    vm.capture_snapshot_with_control(self)
+                };
+                self.fulfill_snapshot(snap);
+                guard = self
+                    .park_mutex
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                continue;
+            }
+            guard = self
+                .park_condvar
+                .wait(guard)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        drop(guard);
+    }
+
     /// Parks the fiber scheduler loop while host pause is active.
+    #[allow(dead_code)]
     pub(crate) fn wait_scheduler_if_host_paused(&self) {
         if !self.pause_requested.load(Ordering::Acquire)
             || self.stop_requested.load(Ordering::Acquire)
@@ -620,6 +830,7 @@ pub struct ManagedRuntime {
     context: Arc<RuntimeContext>,
     controller: RuntimeController,
     worker: Option<JoinHandle<Result<Value, RuntimeError>>>,
+    restored_vm: Option<VirtualMachine>,
     last_error: Option<RuntimeError>,
 }
 
@@ -640,8 +851,61 @@ impl ManagedRuntime {
             context,
             controller: RuntimeController::new(state),
             worker: None,
+            restored_vm: None,
             last_error: None,
         }
+    }
+
+    /// Restores a paused [`ManagedRuntime`] from snapshot bytes produced by [`Self::snapshot`].
+    ///
+    /// The returned runtime starts in [`RuntimeLifecycleState::Paused`] with its controller
+    /// metrics restored. Re-register any required host native callbacks via
+    /// [`Self::register_native_c`], then call [`Self::start`] and [`RuntimeController::resume`]
+    /// (in either order) followed by [`Self::wait`] to continue execution from the exact
+    /// paused instruction.
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::BinaryLoadError`] if the snapshot is malformed, truncated,
+    /// has an unsupported version, fails SHA-256 checksum verification, or contains invalid
+    /// VM state.
+    pub fn restore(snapshot_bytes: &[u8]) -> Result<Self, RuntimeError> {
+        let (vm, context, control) = VirtualMachine::restore_from_snapshot(snapshot_bytes)?;
+        Ok(Self {
+            context,
+            controller: RuntimeController::new(control),
+            worker: None,
+            restored_vm: Some(vm),
+            last_error: None,
+        })
+    }
+
+    /// Captures a versioned, SHA-256-checksummed snapshot of a **paused** [`ManagedRuntime`].
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::ThreadStateError`] if the runtime is not paused, multiple
+    /// concurrent threads/fibers are active, or the snapshot request times out.
+    pub fn snapshot(&mut self) -> Result<Vec<u8>, RuntimeError> {
+        let state = self.controller.state();
+        if let Some(ref vm) = self.restored_vm {
+            if state != RuntimeLifecycleState::Paused {
+                return Err(RuntimeError::ThreadStateError {
+                    reason: format!(
+                        "Cannot snapshot ManagedRuntime in state {state:?} (must be Paused)"
+                    ),
+                });
+            }
+            return vm.capture_snapshot_with_control(&self.controller.state);
+        }
+        if !self.is_running() || state != RuntimeLifecycleState::Paused {
+            return Err(RuntimeError::ThreadStateError {
+                reason: format!(
+                    "Cannot snapshot ManagedRuntime in state {state:?} (must be running and Paused)"
+                ),
+            });
+        }
+        self.controller
+            .state
+            .request_snapshot(Duration::from_secs(5))
     }
 
     /// Returns a cloneable [`RuntimeController`] bound to the active (or next) run.
@@ -682,6 +946,13 @@ impl ManagedRuntime {
                     .to_string(),
             });
         }
+        if let Some(ref mut vm) = self.restored_vm {
+            let mut reg = (*vm.native_registry).clone();
+            reg.register_c(symbol, callback);
+            vm.native_registry = Arc::new(reg);
+            vm.extern_call_cache.clear();
+            return Ok(());
+        }
         let Some(ctx) = Arc::get_mut(&mut self.context) else {
             return Err(RuntimeError::ThreadStateError {
                 reason: "Cannot register native callbacks while RuntimeContext is shared"
@@ -693,6 +964,10 @@ impl ManagedRuntime {
     }
 
     /// Starts executing the program on a dedicated host thread governed by [`Self::controller`].
+    ///
+    /// If this runtime was created via [`Self::restore`], spawns the restored VM which stays
+    /// parked until [`RuntimeController::resume`] is called (or continues immediately if
+    /// `resume()` was already called prior to `start()`).
     ///
     /// # Errors
     /// Returns [`RuntimeError::ThreadStateError`] if already running or
@@ -712,6 +987,16 @@ impl ManagedRuntime {
             }
         }
         self.last_error = None;
+        if let Some(mut restored_vm) = self.restored_vm.take() {
+            let handle = std::thread::Builder::new()
+                .name("solix-managed-runtime".to_string())
+                .spawn(move || restored_vm.resume_from_snapshot())
+                .map_err(|err| RuntimeError::ThreadSpawnFailed {
+                    reason: format!("Failed to spawn restored ManagedRuntime host thread: {err}"),
+                })?;
+            self.worker = Some(handle);
+            return Ok(());
+        }
         let context = Arc::clone(&self.context);
         let control_state = Arc::clone(&self.controller.state);
         control_state.stop_requested.store(false, Ordering::Release);
@@ -790,6 +1075,7 @@ impl ManagedRuntime {
                 reason: "Timed out waiting for ManagedRuntime to stop before restart".to_string(),
             });
         }
+        self.restored_vm = None;
         let initial_rate = self.context.resolve_rate_limit();
         let initial_budget = self.context.options.instruction_budget;
         let enabled =

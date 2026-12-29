@@ -659,7 +659,9 @@ mod imp {
                                 .fetch_or(crate::vm::thread::BIT_STOP_ABORT, Ordering::Release);
                         }
                     } else if vm_ctrl.control.pause_requested() {
-                        vm_ctrl.control.wait_scheduler_if_host_paused();
+                        vm_ctrl
+                            .control
+                            .wait_scheduler_if_host_paused_with_vm(vm_ctrl, self.tasks.len());
                         if vm_ctrl.control.stop_requested() {
                             for task in self.tasks.values() {
                                 task.handle

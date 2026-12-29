@@ -449,11 +449,26 @@ impl VirtualMachine {
         // Check host-side pause.
         if self.control.pause_requested() {
             if crate::vm::fiber::is_in_fiber() {
+                self.metering = Some(metering);
                 let _ = crate::vm::fiber::suspend_current(
                     crate::vm::fiber::FiberYieldReason::HostPaused,
                 );
+                let Some(restored) = self.metering.take() else {
+                    self.gas_remaining = i64::MAX;
+                    return Ok(());
+                };
+                metering = restored;
             } else {
-                self.control.wait_if_host_paused(&self.thread_handle);
+                // Re-attach metering state so a host snapshot captured while paused sees it.
+                self.metering = Some(metering);
+                let handle = Arc::clone(&self.thread_handle);
+                let control = Arc::clone(&self.control);
+                control.wait_if_host_paused_with_vm(&handle, self);
+                let Some(restored) = self.metering.take() else {
+                    self.gas_remaining = i64::MAX;
+                    return Ok(());
+                };
+                metering = restored;
             }
             if self.control.stop_requested() {
                 metering.current_slice_ops = 0;

@@ -411,6 +411,45 @@ bool solix_managed_is_running(const SolixManagedRuntime* runtime);
 const char* solix_managed_last_error(const SolixManagedRuntime* runtime);
 
 /**
+ * @brief Serializes a paused `SolixManagedRuntime` VM state to a versioned,
+ * SHA-256-checksummed byte buffer.
+ *
+ * The runtime must be paused (via `solix_controller_pause` / `solix_controller_pause_timeout_ms`
+ * or freshly returned by `solix_managed_restore`).
+ * On `SOLIX_EMBED_OK`, `*out_bytes` and `*out_len` receive the snapshot buffer, which the
+ * caller must release via `solix_managed_snapshot_free(*out_bytes, *out_len)` (or `solix_free_buffer`).
+ */
+int32_t solix_managed_snapshot(
+    SolixManagedRuntime* runtime,
+    uint8_t** out_bytes,
+    size_t* out_len
+);
+
+/**
+ * @brief Releases a snapshot byte buffer allocated by `solix_managed_snapshot`.
+ *
+ * Safe to call with `NULL` / `0`.
+ */
+void solix_managed_snapshot_free(uint8_t* ptr, size_t len);
+
+/**
+ * @brief Restores a paused `SolixManagedRuntime` from a snapshot byte buffer produced by
+ * `solix_managed_snapshot`.
+ *
+ * The returned runtime is in `SOLIX_LIFECYCLE_PAUSED` state with controller metrics restored.
+ * Before resuming, re-register any required host native callbacks via
+ * `solix_managed_register_native`, then call `solix_managed_start` followed by
+ * `solix_controller_resume` (or `solix_controller_resume` then `solix_managed_start`)
+ * and `solix_managed_wait` to continue execution from the exact paused instruction.
+ */
+SolixManagedRuntime* solix_managed_restore(
+    const uint8_t* snapshot_bytes,
+    size_t snapshot_len,
+    char* err_buf,
+    size_t err_cap
+);
+
+/**
  * @brief Registers a host C callback function under `symbol` on a `SolixManagedRuntime`.
  *
  * Call before `solix_managed_start` so the VM binds the symbol into its native registry.

@@ -5655,6 +5655,11 @@ impl VirtualMachine {
             pc += 1;
             if METERING {
                 if self.gas_remaining <= 0 {
+                    // Sync exact PC (pointing to `inst`, which has not executed yet)
+                    // before entering the cold refill/pause/snapshot handler.
+                    if let Some(frame) = self.call_frames.last_mut() {
+                        frame.pc = pc.saturating_sub(1) as u32;
+                    }
                     self.refill_or_trap_budget()?;
                 }
                 self.gas_remaining -= 1;
