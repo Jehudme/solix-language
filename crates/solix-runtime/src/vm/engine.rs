@@ -718,12 +718,38 @@ impl VirtualMachine {
 
         let native_registry = context.native_registry.clone();
 
+        // Collect constant-pool indices actually loaded as runtime values via `LoadConst` so
+        // symbol-only strings (e.g. `CallExtern` / native function names) and unused library
+        // literals stay strictly in host memory and consume 0 bytes of guest heap.
+        let mut needed_const_strings: Vec<Vec<bool>> = context
+            .loaded_binaries
+            .iter()
+            .map(|binary| vec![false; binary.constant_pool.values.len()])
+            .collect();
+        for (compiled_fn, meta) in context
+            .all_functions
+            .iter()
+            .zip(context.function_meta.iter())
+        {
+            if let Some(flags) = needed_const_strings.get_mut(meta.binary_id) {
+                for (inst_idx, inst) in compiled_fn.instructions.iter().enumerate() {
+                    if inst.opcode(inst_idx) == Ok(solix_common::bytecode::OpCode::LoadConst) {
+                        let pool_idx = inst.imm32() as usize;
+                        if let Some(flag) = flags.get_mut(pool_idx) {
+                            *flag = true;
+                        }
+                    }
+                }
+            }
+        }
+
         let mut interned_string_addrs = Vec::new();
         let mut const_pool_cache: Vec<Vec<Value>> =
             Vec::with_capacity(context.loaded_binaries.len());
-        for loaded_binary in &context.loaded_binaries {
+        for (bin_idx, loaded_binary) in context.loaded_binaries.iter().enumerate() {
             let mut cached_values = Vec::with_capacity(loaded_binary.constant_pool.values.len());
-            for pool_val in &loaded_binary.constant_pool.values {
+            let bin_needed = needed_const_strings.get(bin_idx).map(Vec::as_slice);
+            for (const_idx, pool_val) in loaded_binary.constant_pool.values.iter().enumerate() {
                 match pool_val {
                     solix_common::bytecode::ConstantPoolValue::Int64(int_val) => {
                         cached_values.push(Value::I64(*int_val));
@@ -732,6 +758,14 @@ impl VirtualMachine {
                         cached_values.push(Value::F64(f64::from_bits(*bits)));
                     }
                     solix_common::bytecode::ConstantPoolValue::String(string_literal) => {
+                        let is_loaded = bin_needed
+                            .and_then(|flags| flags.get(const_idx))
+                            .copied()
+                            .unwrap_or(false);
+                        if !is_loaded {
+                            cached_values.push(Value::Null);
+                            continue;
+                        }
                         let bytes = string_literal.as_bytes();
                         let addr = heap.allocate(bytes.len(), BlockTag::String)?;
                         heap.write_bytes(addr, bytes)?;
