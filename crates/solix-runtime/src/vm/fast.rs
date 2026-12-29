@@ -2296,6 +2296,8 @@ impl VirtualMachine {
         arg_count: usize,
     ) -> Result<Value, VmTrap> {
         self.record_native_call();
+        self.control
+            .record_heap_used(self.heap.telemetry().current_allocated_bytes as u64);
         if arg_count <= 16 {
             let mut stack_args = [Value::Null; 16];
             stack_args[..arg_count].copy_from_slice(

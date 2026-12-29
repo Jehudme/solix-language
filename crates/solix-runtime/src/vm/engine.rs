@@ -2825,8 +2825,12 @@ impl VirtualMachine {
         let _active_guard = ActiveThreadScopeGuard::push(Arc::clone(&self.thread_handle));
         let execution_start = std::time::Instant::now();
         let execution_result = (|| -> Result<Value, RuntimeError> {
+            self.control
+                .record_heap_used(self.heap.telemetry().current_allocated_bytes as u64);
             // 1. Static synthesis initialization: execute all @init functions
             self.initialize_statics()?;
+            self.control
+                .record_heap_used(self.heap.telemetry().current_allocated_bytes as u64);
 
             if self.halted {
                 self.await_and_finalize_threads(true)?;
