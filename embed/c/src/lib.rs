@@ -5,6 +5,9 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod lsp_embed;
+pub use lsp_embed::{solix_lsp_complete, solix_lsp_diagnostics, solix_lsp_hover};
+
 use solix_common::bytecode::BinaryProgram;
 use solix_common::{JitMode, TargetKind, ThreadMode};
 use solix_compilation::{BuildProfile, CompilationOptions, CompilationPipeline};
@@ -64,6 +67,7 @@ pub struct SolixCompileOptions {
 
 /// Opaque compiler handle exposed to C callers.
 pub struct SolixCompiler {
+    dependencies: Vec<BinaryProgram>,
     last_error: Option<CString>,
 }
 
@@ -134,7 +138,12 @@ pub extern "C" fn solix_embed_abi_version() -> u32 {
 /// Allocates a new opaque `SolixCompiler` handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn solix_compiler_new() -> *mut SolixCompiler {
-    let res = catch_unwind(|| Box::into_raw(Box::new(SolixCompiler { last_error: None })));
+    let res = catch_unwind(|| {
+        Box::into_raw(Box::new(SolixCompiler {
+            dependencies: Vec::new(),
+            last_error: None,
+        }))
+    });
     res.unwrap_or(std::ptr::null_mut())
 }
 
@@ -150,6 +159,138 @@ pub unsafe extern "C" fn solix_compiler_free(compiler: *mut SolixCompiler) {
             drop(unsafe { Box::from_raw(compiler) });
         }
     }));
+}
+
+/// Clears all dependency binaries registered on `compiler`.
+///
+/// # Safety
+/// `compiler` must be `NULL` or a valid `SolixCompiler` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_compiler_clear_dependencies(compiler: *mut SolixCompiler) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !compiler.is_null() {
+            // SAFETY: `compiler` was checked non-null.
+            unsafe { &mut *compiler }.dependencies.clear();
+        }
+    }));
+}
+
+/// Adds an in-memory `.slxb` dependency binary to `compiler`.
+///
+/// # Safety
+/// `compiler` must be valid; `bytes` must be valid for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_compiler_add_dependency_slxb(
+    compiler: *mut SolixCompiler,
+    bytes: *const u8,
+    len: usize,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if compiler.is_null() || bytes.is_null() || len == 0 {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `compiler` was checked non-null.
+        let compiler_ref = unsafe { &mut *compiler };
+        compiler_ref.last_error = None;
+        // SAFETY: Caller guarantees `bytes[..len]` is valid for the duration of the call.
+        let raw = unsafe { slice::from_raw_parts(bytes, len) };
+        match BinaryProgram::from_bytes(raw) {
+            Ok(prog) => {
+                compiler_ref.dependencies.push(prog);
+                STATUS_OK
+            }
+            Err(err) => {
+                compiler_ref.last_error = Some(make_c_string_lossy(&err.to_string()));
+                STATUS_ERR_COMPILE
+            }
+        }
+    }))
+    .unwrap_or(STATUS_ERR_PANIC)
+}
+
+/// Loads every `.slxb` binary inside a `.slxp` / `.slxarc` package archive on disk
+/// and registers them as dependencies on `compiler`.
+///
+/// # Safety
+/// `compiler` and `path` must be valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_compiler_add_dependency_slxp(
+    compiler: *mut SolixCompiler,
+    path: *const c_char,
+) -> i32 {
+    // SAFETY: Forward to shared loader helper.
+    unsafe { add_dependency_slxp_impl(compiler, path, false) }
+}
+
+/// Loads only header metadata (classes, function signatures, attributes, exports) from every
+/// `.slxb` inside a `.slxp` / `.slxarc` archive on disk, clearing bytecode instruction bodies.
+///
+/// # Safety
+/// `compiler` and `path` must be valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_compiler_add_dependency_header_slxp(
+    compiler: *mut SolixCompiler,
+    path: *const c_char,
+) -> i32 {
+    // SAFETY: Forward to shared loader helper with header-only stripping enabled.
+    unsafe { add_dependency_slxp_impl(compiler, path, true) }
+}
+
+unsafe fn add_dependency_slxp_impl(
+    compiler: *mut SolixCompiler,
+    path: *const c_char,
+    header_only: bool,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if compiler.is_null() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `compiler` was checked non-null.
+        let compiler_ref = unsafe { &mut *compiler };
+        compiler_ref.last_error = None;
+        let Some(path_str) = c_str_to_str(path) else {
+            compiler_ref.last_error = Some(make_c_string_lossy("Invalid or null archive path"));
+            return STATUS_ERR_INVALID_ARG;
+        };
+        let archive_path = std::path::Path::new(path_str);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |dur| dur.as_nanos());
+        let temp_dir =
+            std::env::temp_dir().join(format!("solix-embed-dep-{}-{stamp}", std::process::id()));
+        let loaded = solix_common::SlxarcArchive::extract_and_load_with_options(
+            archive_path,
+            &temp_dir,
+            false,
+        );
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        match loaded {
+            Ok(archive) => {
+                if archive.binaries.is_empty() {
+                    compiler_ref.last_error = Some(make_c_string_lossy(&format!(
+                        "Archive '{path_str}' contains no .slxb binaries"
+                    )));
+                    return STATUS_ERR_COMPILE;
+                }
+                for mut bin in archive.binaries {
+                    if header_only {
+                        for func in &mut bin.functions {
+                            func.instructions.clear();
+                            func.source_map.clear();
+                        }
+                        bin.constant_pool.values.clear();
+                    }
+                    compiler_ref.dependencies.push(bin);
+                }
+                STATUS_OK
+            }
+            Err(err) => {
+                compiler_ref.last_error = Some(make_c_string_lossy(&err.to_string()));
+                STATUS_ERR_COMPILE
+            }
+        }
+    }))
+    .unwrap_or(STATUS_ERR_PANIC)
 }
 
 /// Compiles a Solix source string into an in-memory `.slxb` buffer.
@@ -181,10 +322,11 @@ pub unsafe extern "C" fn solix_compiler_compile_source(
             return STATUS_ERR_INVALID_ARG;
         };
 
-        let options = CompilationOptions::new()
+        let mut options = CompilationOptions::new()
             .with_target_kind(TargetKind::Executable)
             .with_strip_dead_code(false)
             .with_source(name_str, code_str);
+        options.dependency_binaries = compiler_ref.dependencies.clone();
         let mut context = solix_compilation::CompilationContext::CompilationContext::new(options);
         let mut pipeline = CompilationPipeline::for_profile(BuildProfile::Release);
         if let Err(diags) = pipeline.execute(&mut context) {
@@ -659,6 +801,7 @@ pub unsafe extern "C" fn solix_compiler_compile_source_with_options(
             .with_profile(BuildProfile::Debug)
             .with_target_kind(TargetKind::Executable)
             .with_source(name_str, code_str);
+        comp_options.dependency_binaries = compiler_ref.dependencies.clone();
 
         if !options.is_null() {
             // SAFETY: Caller guarantees `options` is valid when non-null.
@@ -1062,6 +1205,24 @@ pub unsafe extern "C" fn solix_controller_executed_instructions(
     .unwrap_or(0)
 }
 
+/// Returns the most recently sampled live heap usage in bytes.
+///
+/// # Safety
+/// `controller` must be `NULL` or a valid `SolixController` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_controller_heap_used_bytes(
+    controller: *const SolixController,
+) -> u64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if controller.is_null() {
+            return 0;
+        }
+        // SAFETY: `controller` was checked non-null.
+        unsafe { &*controller }.inner.heap_used_bytes()
+    }))
+    .unwrap_or(0)
+}
+
 /// Creates a `SolixManagedRuntime` loaded from an in-memory `.slxb` buffer.
 ///
 /// # Safety
@@ -1074,9 +1235,78 @@ pub unsafe extern "C" fn solix_managed_new(
     err_buf: *mut c_char,
     err_cap: usize,
 ) -> *mut SolixManagedRuntime {
+    // SAFETY: Forward to `solix_managed_new_with_addons` with zero addon paths.
+    unsafe {
+        solix_managed_new_with_addons(
+            options,
+            slxb_bytes,
+            slxb_len,
+            std::ptr::null(),
+            0,
+            err_buf,
+            err_cap,
+        )
+    }
+}
+
+/// Creates a `SolixManagedRuntime` loaded from an in-memory `.slxb` buffer plus
+/// `addon_count` dependency `.slxp` / `.slxb` file paths on disk.
+///
+/// # Safety
+/// `slxb_bytes` must be valid for `slxb_len` bytes; when `addon_count > 0`,
+/// `addon_paths` must point to `addon_count` valid NUL-terminated C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_new_with_addons(
+    options: *const SolixVmOptions,
+    slxb_bytes: *const u8,
+    slxb_len: usize,
+    addon_paths: *const *const c_char,
+    addon_count: usize,
+    err_buf: *mut c_char,
+    err_cap: usize,
+) -> *mut SolixManagedRuntime {
+    if slxb_bytes.is_null() || slxb_len == 0 {
+        write_error_buffer(err_buf, err_cap, "slxb_bytes is null or empty");
+        return std::ptr::null_mut();
+    }
+    let ptrs = [slxb_bytes];
+    let lens = [slxb_len];
+    // SAFETY: Forward single-buffer slice to `solix_managed_new_with_binaries`.
+    unsafe {
+        solix_managed_new_with_binaries(
+            options,
+            ptrs.as_ptr(),
+            lens.as_ptr(),
+            1,
+            addon_paths,
+            addon_count,
+            err_buf,
+            err_cap,
+        )
+    }
+}
+
+/// Creates a `SolixManagedRuntime` loaded from `binary_count` in-memory `.slxb` buffers
+/// plus `addon_count` dependency `.slxp` / `.slxb` file paths on disk.
+///
+/// # Safety
+/// When `binary_count > 0`, `slxb_ptrs` and `slxb_lens` must point to `binary_count` valid
+/// buffer pointers and byte lengths. When `addon_count > 0`, `addon_paths` must point to
+/// `addon_count` valid NUL-terminated C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_new_with_binaries(
+    options: *const SolixVmOptions,
+    slxb_ptrs: *const *const u8,
+    slxb_lens: *const usize,
+    binary_count: usize,
+    addon_paths: *const *const c_char,
+    addon_count: usize,
+    err_buf: *mut c_char,
+    err_cap: usize,
+) -> *mut SolixManagedRuntime {
     let res = catch_unwind(AssertUnwindSafe(|| {
-        if slxb_bytes.is_null() || slxb_len == 0 {
-            write_error_buffer(err_buf, err_cap, "slxb_bytes is null or empty");
+        if slxb_ptrs.is_null() || slxb_lens.is_null() || binary_count == 0 {
+            write_error_buffer(err_buf, err_cap, "No .slxb binaries provided");
             return std::ptr::null_mut();
         }
         let mut rt_opts = RuntimeOptions::new();
@@ -1130,16 +1360,113 @@ pub unsafe extern "C" fn solix_managed_new(
                 rt_opts = rt_opts.with_controllable(opts_ref.controllable != 0);
             }
         }
-        // SAFETY: Caller guarantees `slxb_bytes[..slxb_len]` is valid.
-        let bytes = unsafe { slice::from_raw_parts(slxb_bytes, slxb_len) };
-        let program = match BinaryProgram::from_bytes(bytes) {
-            Ok(prog) => prog,
-            Err(err) => {
-                write_error_buffer(err_buf, err_cap, &err.to_string());
-                return std::ptr::null_mut();
+        // Load addon dependency binaries first so discs can resolve them.
+        if !addon_paths.is_null() && addon_count > 0 {
+            // SAFETY: Caller guarantees `addon_paths[..addon_count]` are valid pointers.
+            let path_ptrs = unsafe { slice::from_raw_parts(addon_paths, addon_count) };
+            for &path_ptr in path_ptrs {
+                let Some(path_str) = c_str_to_str(path_ptr) else {
+                    continue;
+                };
+                let archive_path = std::path::Path::new(path_str);
+                let lower = path_str.to_lowercase();
+                if lower.ends_with(".slxb") {
+                    match std::fs::read(archive_path) {
+                        Ok(raw) => match BinaryProgram::from_bytes(&raw) {
+                            Ok(dep_prog) => rt_opts = rt_opts.with_binary(dep_prog),
+                            Err(err) => {
+                                write_error_buffer(err_buf, err_cap, &err.to_string());
+                                return std::ptr::null_mut();
+                            }
+                        },
+                        Err(err) => {
+                            write_error_buffer(err_buf, err_cap, &err.to_string());
+                            return std::ptr::null_mut();
+                        }
+                    }
+                } else {
+                    let stamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |dur| dur.as_nanos());
+                    let temp_dir = std::env::temp_dir()
+                        .join(format!("solix-embed-rt-dep-{}-{stamp}", std::process::id()));
+                    let loaded = solix_common::SlxarcArchive::extract_and_load_with_options(
+                        archive_path,
+                        &temp_dir,
+                        false,
+                    );
+                    let _ = std::fs::remove_dir_all(&temp_dir);
+                    match loaded {
+                        Ok(archive) => {
+                            for dep_prog in archive.binaries {
+                                rt_opts = rt_opts.with_binary(dep_prog);
+                            }
+                        }
+                        Err(err) => {
+                            write_error_buffer(err_buf, err_cap, &err.to_string());
+                            return std::ptr::null_mut();
+                        }
+                    }
+                }
             }
-        };
-        let rt_opts = rt_opts.with_binary(program);
+        }
+        // SAFETY: Caller guarantees `slxb_ptrs[..binary_count]` and `slxb_lens[..binary_count]` are valid.
+        let ptr_slice = unsafe { slice::from_raw_parts(slxb_ptrs, binary_count) };
+        let len_slice = unsafe { slice::from_raw_parts(slxb_lens, binary_count) };
+        let mut best_entry: Option<(i32, String)> = None;
+        for idx in 0..binary_count {
+            let ptr = ptr_slice[idx];
+            let len = len_slice[idx];
+            if ptr.is_null() || len == 0 {
+                continue;
+            }
+            // SAFETY: Caller guarantees `ptr[..len]` is valid for the duration of the call.
+            let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+            match BinaryProgram::from_bytes(bytes) {
+                Ok(prog) => {
+                    if rt_opts.entry_point.is_none() {
+                        for entry in &prog.attributes.entries {
+                            if entry.target_kind
+                                != solix_common::bytecode::AttributeTargetKind::Function
+                                || entry.attribute.attr_symbol != "solix::core::EntryPoint"
+                            {
+                                continue;
+                            }
+                            let priority = match entry.attribute.field("priority") {
+                                Some(solix_common::bytecode::AttributeValue::Int(raw_prio)) => {
+                                    i32::try_from(*raw_prio).unwrap_or(0)
+                                }
+                                _ => 0,
+                            };
+                            let symbol = if !entry.target_symbol.is_empty() {
+                                entry.target_symbol.clone()
+                            } else if let Some(func) = prog.functions.get(entry.target_id as usize)
+                            {
+                                func.symbol.clone()
+                            } else {
+                                continue;
+                            };
+                            if best_entry
+                                .as_ref()
+                                .is_none_or(|(best_prio, _)| priority > *best_prio)
+                            {
+                                best_entry = Some((priority, symbol));
+                            }
+                        }
+                    }
+                    rt_opts = rt_opts.with_binary(prog);
+                }
+                Err(err) => {
+                    write_error_buffer(err_buf, err_cap, &err.to_string());
+                    return std::ptr::null_mut();
+                }
+            }
+        }
+        if rt_opts.entry_point.is_none()
+            && let Some((_, sym)) = best_entry
+        {
+            rt_opts.entry_point = Some(sym);
+        }
         let context = match RuntimeContext::new(rt_opts) {
             Ok(ctx) => std::sync::Arc::new(ctx),
             Err(err) => {
@@ -1352,4 +1679,215 @@ pub unsafe extern "C" fn solix_managed_last_error(
             .map_or(std::ptr::null(), |err| err.as_ptr())
     }))
     .unwrap_or(std::ptr::null())
+}
+
+/// Serializes a paused `SolixManagedRuntime` VM state to a versioned, SHA-256-checksummed byte buffer.
+///
+/// On `SOLIX_EMBED_OK`, `*out_bytes` and `*out_len` receive the snapshot buffer, which the
+/// caller must release via `solix_managed_snapshot_free(*out_bytes, *out_len)` (or `solix_free_buffer`).
+///
+/// # Safety
+/// `runtime`, `out_bytes`, and `out_len` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_snapshot(
+    runtime: *mut SolixManagedRuntime,
+    out_bytes: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if runtime.is_null() || out_bytes.is_null() || out_len.is_null() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `out_bytes` and `out_len` were checked non-null.
+        unsafe {
+            *out_bytes = std::ptr::null_mut();
+            *out_len = 0;
+        }
+        // SAFETY: `runtime` was checked non-null.
+        let rt_ref = unsafe { &mut *runtime };
+        rt_ref.last_error = None;
+        match rt_ref.inner.snapshot() {
+            Ok(bytes) => {
+                let mut boxed = bytes.into_boxed_slice();
+                let len = boxed.len();
+                let raw_ptr = boxed.as_mut_ptr();
+                std::mem::forget(boxed);
+                // SAFETY: `out_bytes` and `out_len` were checked non-null.
+                unsafe {
+                    *out_bytes = raw_ptr;
+                    *out_len = len;
+                }
+                STATUS_OK
+            }
+            Err(err) => {
+                rt_ref.last_error = Some(make_c_string_lossy(&err.to_string()));
+                STATUS_ERR_RUNTIME
+            }
+        }
+    }))
+    .unwrap_or(STATUS_ERR_PANIC)
+}
+
+/// Releases a snapshot byte buffer returned by `solix_managed_snapshot`.
+///
+/// # Safety
+/// `ptr` and `len` must match a buffer returned by `solix_managed_snapshot`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_snapshot_free(ptr: *mut u8, len: usize) {
+    // SAFETY: Same allocation scheme as `solix_free_buffer`.
+    unsafe {
+        solix_free_buffer(ptr, len);
+    }
+}
+
+/// Restores a paused `SolixManagedRuntime` from a snapshot byte buffer produced by
+/// `solix_managed_snapshot`.
+///
+/// The returned runtime starts in `SOLIX_LIFECYCLE_PAUSED` state. Re-register any required
+/// host native callbacks via `solix_managed_register_native`, then call `solix_managed_start`
+/// and `solix_controller_resume` (in either order) followed by `solix_managed_wait`.
+///
+/// # Safety
+/// `snapshot_bytes` must be valid for `snapshot_len` bytes; `err_buf` may be `NULL`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_restore(
+    snapshot_bytes: *const u8,
+    snapshot_len: usize,
+    err_buf: *mut c_char,
+    err_cap: usize,
+) -> *mut SolixManagedRuntime {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if snapshot_bytes.is_null() || snapshot_len == 0 {
+            write_error_buffer(err_buf, err_cap, "snapshot_bytes is null or empty");
+            return std::ptr::null_mut();
+        }
+        // SAFETY: Caller guarantees `snapshot_bytes[..snapshot_len]` is readable.
+        let raw = unsafe { slice::from_raw_parts(snapshot_bytes, snapshot_len) };
+        match ManagedRuntime::restore(raw) {
+            Ok(inner) => Box::into_raw(Box::new(SolixManagedRuntime {
+                inner,
+                last_error: None,
+            })),
+            Err(err) => {
+                write_error_buffer(err_buf, err_cap, &err.to_string());
+                std::ptr::null_mut()
+            }
+        }
+    }));
+    res.unwrap_or(std::ptr::null_mut())
+}
+
+/// Registers a host C callback function under `symbol` on a `SolixManagedRuntime`.
+///
+/// Call before `solix_managed_start` so the VM binds the symbol into its native registry.
+///
+/// # Safety
+/// `runtime` and `symbol` must be valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_register_native(
+    runtime: *mut SolixManagedRuntime,
+    symbol: *const c_char,
+    callback: Option<NativeCFunctionPtr>,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if runtime.is_null() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `runtime` was checked non-null.
+        let rt_ref = unsafe { &mut *runtime };
+        rt_ref.last_error = None;
+        let Some(sym_str) = c_str_to_str(symbol) else {
+            rt_ref.last_error = Some(make_c_string_lossy("Invalid or null native symbol"));
+            return STATUS_ERR_INVALID_ARG;
+        };
+        let Some(cb_fn) = callback else {
+            rt_ref.last_error = Some(make_c_string_lossy("Null native callback pointer"));
+            return STATUS_ERR_INVALID_ARG;
+        };
+        match rt_ref.inner.register_native_c(sym_str.to_string(), cb_fn) {
+            Ok(()) => STATUS_OK,
+            Err(err) => {
+                rt_ref.last_error = Some(make_c_string_lossy(&err.to_string()));
+                STATUS_ERR_RUNTIME
+            }
+        }
+    }))
+    .unwrap_or(STATUS_ERR_PANIC)
+}
+
+/// Reads a guest UTF-8 string from `vm_ctx` at `heap_addr` into `out_buf`.
+///
+/// Returns the full byte length of the guest string (even if `out_buf` is NULL or smaller).
+///
+/// # Safety
+/// `vm_ctx` must be a valid `SolixVmContext` pointer passed to a native callback;
+/// when `out_buf` is non-null, it must be writable for `out_cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_ctx_read_string(
+    vm_ctx: *const std::ffi::c_void,
+    heap_addr: u32,
+    out_buf: *mut u8,
+    out_cap: usize,
+) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        if vm_ctx.is_null() || heap_addr == 0 {
+            return 0;
+        }
+        let ctx_ptr = vm_ctx.cast::<solix_runtime::SolixVmContext>();
+        if !ctx_ptr.is_aligned() {
+            return 0;
+        }
+        // SAFETY: Caller passes the `SolixVmContext` provided by the VM.
+        let ctx = unsafe { &*ctx_ptr };
+        if ctx.magic != solix_runtime::native::ffi::SOLIX_VM_CONTEXT_MAGIC {
+            return 0;
+        }
+        // SAFETY: `ctx.read_bytes` is initialized by the VM.
+        let total_len = unsafe { (ctx.read_bytes)(ctx.vm_ptr, heap_addr, std::ptr::null_mut(), 0) };
+        if total_len == u32::MAX {
+            return 0;
+        }
+        if !out_buf.is_null() && out_cap > 0 && total_len > 0 {
+            let cap = total_len.min(out_cap.min(u32::MAX as usize) as u32);
+            // SAFETY: Caller guarantees `out_buf` is writable for `out_cap` bytes.
+            let _ = unsafe { (ctx.read_bytes)(ctx.vm_ptr, heap_addr, out_buf, cap) };
+        }
+        total_len as usize
+    }))
+    .unwrap_or(0)
+}
+
+/// Allocates a guest UTF-8 string on the VM heap and returns its `u32` heap address.
+///
+/// # Safety
+/// `vm_ctx` must be a valid `SolixVmContext` pointer passed to a native callback;
+/// when `utf8` is non-null and `len > 0`, `utf8` must be readable for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_ctx_alloc_string(
+    vm_ctx: *const std::ffi::c_void,
+    utf8: *const u8,
+    len: usize,
+) -> u32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if vm_ctx.is_null() {
+            return 0;
+        }
+        let ctx_ptr = vm_ctx.cast::<solix_runtime::SolixVmContext>();
+        if !ctx_ptr.is_aligned() {
+            return 0;
+        }
+        // SAFETY: Caller passes the `SolixVmContext` provided by the VM.
+        let ctx = unsafe { &*ctx_ptr };
+        if ctx.magic != solix_runtime::native::ffi::SOLIX_VM_CONTEXT_MAGIC {
+            return 0;
+        }
+        if utf8.is_null() || len == 0 {
+            // SAFETY: Empty slice pointer is valid for length 0.
+            return unsafe { (ctx.alloc_string)(ctx.vm_ptr, b"".as_ptr(), 0) };
+        }
+        let clamped_len = len.min(u32::MAX as usize) as u32;
+        // SAFETY: `ctx.alloc_string` is initialized by the VM and `utf8` is valid for `clamped_len`.
+        unsafe { (ctx.alloc_string)(ctx.vm_ptr, utf8, clamped_len) }
+    }))
+    .unwrap_or(0)
 }

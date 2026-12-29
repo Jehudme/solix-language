@@ -112,6 +112,39 @@ SolixCompiler* solix_compiler_new(void);
 /** @brief Frees a `SolixCompiler` handle. Safe to call with `NULL`. */
 void solix_compiler_free(SolixCompiler* compiler);
 
+/** @brief Clears all dependency binaries registered on `compiler`. */
+void solix_compiler_clear_dependencies(SolixCompiler* compiler);
+
+/**
+ * @brief Adds an in-memory `.slxb` dependency binary to `compiler`.
+ *
+ * Added dependencies are automatically linked during subsequent compile calls.
+ */
+int32_t solix_compiler_add_dependency_slxb(
+    SolixCompiler* compiler,
+    const uint8_t* bytes,
+    size_t len
+);
+
+/**
+ * @brief Loads every `.slxb` binary inside a `.slxp` / `.slxarc` package archive on disk
+ * and registers them as dependencies on `compiler`.
+ */
+int32_t solix_compiler_add_dependency_slxp(
+    SolixCompiler* compiler,
+    const char* path
+);
+
+/**
+ * @brief Loads only the header metadata (classes, function signatures, attributes, exports)
+ * of every `.slxb` inside a `.slxp` / `.slxarc` archive on disk, clearing function bytecode
+ * bodies so compile-time linking never carries addon implementation bytecode.
+ */
+int32_t solix_compiler_add_dependency_header_slxp(
+    SolixCompiler* compiler,
+    const char* path
+);
+
 /**
  * @brief Compiles a Solix source string into an in-memory `.slxb` byte buffer.
  *
@@ -258,11 +291,93 @@ uint64_t solix_controller_remaining_budget(
 /** @brief Returns total executed instructions flushed across all threads/fibers. */
 uint64_t solix_controller_executed_instructions(const SolixController* controller);
 
+/** @brief Returns the most recently sampled live heap usage in bytes. */
+uint64_t solix_controller_heap_used_bytes(const SolixController* controller);
+
+/**
+ * @brief Runs headless `solix-lsp` diagnostics on `source_code` using `compiler`'s
+ * registered header-only addon & disc dependencies.
+ *
+ * Writes a UTF-8 JSON array of `{startLine,startCol,endLine,endCol,severity,message}`
+ * into `*out_json` / `*out_len`. Free with `solix_free_buffer(*out_json, *out_len)`.
+ */
+int32_t solix_lsp_diagnostics(
+    const SolixCompiler* compiler,
+    const char* source_name,
+    const char* source_code,
+    uint8_t** out_json,
+    size_t* out_len
+);
+
+/**
+ * @brief Returns context-aware completions as a UTF-8 JSON array of
+ * `{label,kind,detail,insertText}` at `(line, col)` (0-based).
+ *
+ * Free with `solix_free_buffer(*out_json, *out_len)`.
+ */
+int32_t solix_lsp_complete(
+    const SolixCompiler* compiler,
+    const char* source_name,
+    const char* source_code,
+    uint32_t line,
+    uint32_t col,
+    uint8_t** out_json,
+    size_t* out_len
+);
+
+/**
+ * @brief Returns hover signature/documentation text as UTF-8 JSON `{"text":"..."}`
+ * at `(line, col)` (0-based).
+ *
+ * Free with `solix_free_buffer(*out_json, *out_len)`.
+ */
+int32_t solix_lsp_hover(
+    const SolixCompiler* compiler,
+    const char* source_name,
+    const char* source_code,
+    uint32_t line,
+    uint32_t col,
+    uint8_t** out_json,
+    size_t* out_len
+);
+
 /** @brief Creates a `SolixManagedRuntime` loaded from an in-memory `.slxb` buffer. */
 SolixManagedRuntime* solix_managed_new(
     const SolixVmOptions* options,
     const uint8_t* slxb_bytes,
     size_t slxb_len,
+    char* err_buf,
+    size_t err_cap
+);
+
+/**
+ * @brief Creates a `SolixManagedRuntime` from an in-memory `.slxb` buffer plus
+ * `addon_count` dependency `.slxp` / `.slxb` file paths on disk.
+ */
+SolixManagedRuntime* solix_managed_new_with_addons(
+    const SolixVmOptions* options,
+    const uint8_t* slxb_bytes,
+    size_t slxb_len,
+    const char* const* addon_paths,
+    size_t addon_count,
+    char* err_buf,
+    size_t err_cap
+);
+
+/**
+ * @brief Creates a `SolixManagedRuntime` from `binary_count` in-memory `.slxb` buffers
+ * (e.g. multiple inserted Program Discs) plus `addon_count` `.slxp` / `.slxb` file paths.
+ *
+ * All binaries are loaded into the same `RuntimeContext`; the runtime automatically resolves
+ * the highest-priority `@EntryPoint(priority)` across the loaded binaries.
+ */
+SolixManagedRuntime* solix_managed_new_with_binaries(
+    const SolixVmOptions* options,
+    const uint8_t* const* slxb_ptrs,
+    const size_t* slxb_lens,
+    size_t binary_count,
+    const char* const* addon_paths,
+    size_t addon_count,
     char* err_buf,
     size_t err_cap
 );
@@ -294,6 +409,80 @@ bool solix_managed_is_running(const SolixManagedRuntime* runtime);
 
 /** @brief Returns the last error string on `runtime` (NUL-terminated), or `NULL`. */
 const char* solix_managed_last_error(const SolixManagedRuntime* runtime);
+
+/**
+ * @brief Serializes a paused `SolixManagedRuntime` VM state to a versioned,
+ * SHA-256-checksummed byte buffer.
+ *
+ * The runtime must be paused (via `solix_controller_pause` / `solix_controller_pause_timeout_ms`
+ * or freshly returned by `solix_managed_restore`).
+ * On `SOLIX_EMBED_OK`, `*out_bytes` and `*out_len` receive the snapshot buffer, which the
+ * caller must release via `solix_managed_snapshot_free(*out_bytes, *out_len)` (or `solix_free_buffer`).
+ */
+int32_t solix_managed_snapshot(
+    SolixManagedRuntime* runtime,
+    uint8_t** out_bytes,
+    size_t* out_len
+);
+
+/**
+ * @brief Releases a snapshot byte buffer allocated by `solix_managed_snapshot`.
+ *
+ * Safe to call with `NULL` / `0`.
+ */
+void solix_managed_snapshot_free(uint8_t* ptr, size_t len);
+
+/**
+ * @brief Restores a paused `SolixManagedRuntime` from a snapshot byte buffer produced by
+ * `solix_managed_snapshot`.
+ *
+ * The returned runtime is in `SOLIX_LIFECYCLE_PAUSED` state with controller metrics restored.
+ * Before resuming, re-register any required host native callbacks via
+ * `solix_managed_register_native`, then call `solix_managed_start` followed by
+ * `solix_controller_resume` (or `solix_controller_resume` then `solix_managed_start`)
+ * and `solix_managed_wait` to continue execution from the exact paused instruction.
+ */
+SolixManagedRuntime* solix_managed_restore(
+    const uint8_t* snapshot_bytes,
+    size_t snapshot_len,
+    char* err_buf,
+    size_t err_cap
+);
+
+/**
+ * @brief Registers a host C callback function under `symbol` on a `SolixManagedRuntime`.
+ *
+ * Call before `solix_managed_start` so the VM binds the symbol into its native registry.
+ */
+int32_t solix_managed_register_native(
+    SolixManagedRuntime* runtime,
+    const char* symbol,
+    SolixNativeFunctionPtr callback
+);
+
+/**
+ * @brief Reads a guest UTF-8 string from `vm_ctx` at `heap_addr` into `out_buf`.
+ *
+ * Returns the full byte length of the guest string (even if `out_buf` is NULL or smaller).
+ * Returns 0 if `vm_ctx` is invalid or `heap_addr` is not a readable string.
+ */
+size_t solix_ctx_read_string(
+    const void* vm_ctx,
+    uint32_t heap_addr,
+    uint8_t* out_buf,
+    size_t out_cap
+);
+
+/**
+ * @brief Allocates a guest UTF-8 string on the VM heap and returns its `u32` heap address.
+ *
+ * Returns 0 if `vm_ctx` is invalid or allocation fails.
+ */
+uint32_t solix_ctx_alloc_string(
+    const void* vm_ctx,
+    const uint8_t* utf8,
+    size_t len
+);
 
 /** @brief Returns the total bytecode instructions executed by `vm` when metering is active. */
 uint64_t solix_vm_executed_instructions(const SolixVm* vm);

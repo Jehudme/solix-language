@@ -428,6 +428,8 @@ impl VirtualMachine {
                 metering.executed_instructions.saturating_add(consumed);
             metering.window_ops = metering.window_ops.saturating_add(consumed);
             self.control.record_executed(consumed);
+            self.control
+                .record_heap_used(self.heap.telemetry().current_allocated_bytes as u64);
         }
 
         // Check host-side stop first so stopping while paused unwinds cleanly.
@@ -447,11 +449,26 @@ impl VirtualMachine {
         // Check host-side pause.
         if self.control.pause_requested() {
             if crate::vm::fiber::is_in_fiber() {
+                self.metering = Some(metering);
                 let _ = crate::vm::fiber::suspend_current(
                     crate::vm::fiber::FiberYieldReason::HostPaused,
                 );
+                let Some(restored) = self.metering.take() else {
+                    self.gas_remaining = i64::MAX;
+                    return Ok(());
+                };
+                metering = restored;
             } else {
-                self.control.wait_if_host_paused(&self.thread_handle);
+                // Re-attach metering state so a host snapshot captured while paused sees it.
+                self.metering = Some(metering);
+                let handle = Arc::clone(&self.thread_handle);
+                let control = Arc::clone(&self.control);
+                control.wait_if_host_paused_with_vm(&handle, self);
+                let Some(restored) = self.metering.take() else {
+                    self.gas_remaining = i64::MAX;
+                    return Ok(());
+                };
+                metering = restored;
             }
             if self.control.stop_requested() {
                 metering.current_slice_ops = 0;
@@ -2823,8 +2840,12 @@ impl VirtualMachine {
         let _active_guard = ActiveThreadScopeGuard::push(Arc::clone(&self.thread_handle));
         let execution_start = std::time::Instant::now();
         let execution_result = (|| -> Result<Value, RuntimeError> {
+            self.control
+                .record_heap_used(self.heap.telemetry().current_allocated_bytes as u64);
             // 1. Static synthesis initialization: execute all @init functions
             self.initialize_statics()?;
+            self.control
+                .record_heap_used(self.heap.telemetry().current_allocated_bytes as u64);
 
             if self.halted {
                 self.await_and_finalize_threads(true)?;

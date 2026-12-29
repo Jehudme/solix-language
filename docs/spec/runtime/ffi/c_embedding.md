@@ -32,6 +32,17 @@ All host-facing handles are opaque (`SolixCompiler*`, `SolixVm*`), and every `ex
   - `solix_vm_executed_instructions(vm)` returns the total bytecode instructions executed when metering is enabled.
   - `solix_vm_remaining_instruction_budget(vm, out_has_budget)` returns the remaining instruction budget (setting `*out_has_budget` when non-NULL).
   - `solix_vm_last_error(vm)` returns runtime or loader error messages.
+- **Managed Runtime Snapshot / Restore (ABI v1 compatible):**
+  - `solix_managed_snapshot(runtime, out_bytes, out_len)` serializes a **paused** `SolixManagedRuntime` into a self-contained, versioned (`SNAPSHOT_VERSION = 1`), SHA-256-checksummed byte buffer (`SLXSNAP\0` magic). Captures loaded `.slxb` binaries, runtime options, controller state (executed instructions, budget, rate limit, heap usage), sparse 4 KB heap pages & ARC metadata (`freed_bits`, free list, weak tracker), statics, register stack, call frames (exact `pc`, locals, closures), and stdout. Fails with `SOLIX_EMBED_ERR_RUNTIME` if the VM is not paused or has multiple concurrent threads/fibers or live shared libraries.
+  - `solix_managed_snapshot_free(ptr, len)` releases a snapshot buffer returned by `solix_managed_snapshot` (safe with `NULL` / `0`).
+  - `solix_managed_restore(snapshot_bytes, snapshot_len, err_buf, err_cap)` validates magic, version, bounds, trailing bytes, SHA-256 checksum, and frame invariants, returning a `SolixManagedRuntime*` in `SOLIX_LIFECYCLE_PAUSED` state with restored controller metrics.
+  - **Restore & Resume Lifecycle:**
+    1. Pause the live VM via `solix_controller_pause` / `solix_controller_pause_timeout_ms`.
+    2. Capture bytes via `solix_managed_snapshot(rt, &buf, &len)` and persist `buf[0..len]` if desired.
+    3. Tear down the original runtime via `solix_managed_free(rt)`.
+    4. Restore a paused runtime via `SolixManagedRuntime* rt2 = solix_managed_restore(buf, len, err, sizeof(err))`.
+    5. Re-register required host native callbacks via `solix_managed_register_native(rt2, symbol, cb)` while paused (native function pointers are never serialized).
+    6. Call `solix_managed_start(rt2)` and `solix_controller_resume(ctrl2)` (in either order), then `solix_managed_wait(rt2, &result)` to continue from the exact paused instruction.
 
 ## C11 Host Callback Example
 

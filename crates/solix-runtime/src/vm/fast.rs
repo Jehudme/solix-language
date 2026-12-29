@@ -2296,6 +2296,8 @@ impl VirtualMachine {
         arg_count: usize,
     ) -> Result<Value, VmTrap> {
         self.record_native_call();
+        self.control
+            .record_heap_used(self.heap.telemetry().current_allocated_bytes as u64);
         if arg_count <= 16 {
             let mut stack_args = [Value::Null; 16];
             stack_args[..arg_count].copy_from_slice(
@@ -5653,6 +5655,11 @@ impl VirtualMachine {
             pc += 1;
             if METERING {
                 if self.gas_remaining <= 0 {
+                    // Sync exact PC (pointing to `inst`, which has not executed yet)
+                    // before entering the cold refill/pause/snapshot handler.
+                    if let Some(frame) = self.call_frames.last_mut() {
+                        frame.pc = pc.saturating_sub(1) as u32;
+                    }
                     self.refill_or_trap_budget()?;
                 }
                 self.gas_remaining -= 1;

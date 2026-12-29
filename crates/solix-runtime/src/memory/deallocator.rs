@@ -174,6 +174,19 @@ impl FreeListManager {
         self.free_by_offset.get(&0) == Some(&self.total_capacity)
     }
 
+    /// Reconstructs a `FreeListManager` from a serialized `free_by_offset` map.
+    #[must_use]
+    pub(crate) fn from_free_map(
+        total_capacity: usize,
+        free_by_offset: BTreeMap<usize, usize>,
+    ) -> Self {
+        let mut manager = Self::new_empty(total_capacity);
+        for (offset, size) in free_by_offset {
+            manager.insert_free_block(offset, size);
+        }
+        manager
+    }
+
     /// Inserts a block into the offset index, and into the segregated size-class bin if allocatable.
     fn insert_free_block(&mut self, offset: usize, size: usize) {
         self.free_by_offset.insert(offset, size);

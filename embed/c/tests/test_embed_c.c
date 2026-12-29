@@ -27,6 +27,150 @@ static SolixCValue host_mul_add(
     return solix_cvalue_i32(lhs * 10 + rhs);
 }
 
+static SolixCValue host_step_add(
+    void* vm_context,
+    const SolixCValue* args,
+    uint32_t arg_count,
+    SolixCValue* out_error
+) {
+    (void)vm_context;
+    if (arg_count != 2 || out_error == NULL) {
+        return solix_cvalue_null();
+    }
+    return solix_cvalue_i32(solix_cvalue_as_i32(args[0]) + solix_cvalue_as_i32(args[1]));
+}
+
+static int test_managed_snapshot_restore(SolixCompiler* compiler) {
+    const char* loop_src =
+        "public class Host {\n"
+        "    public static extern int step_add(int acc, int i);\n"
+        "}\n"
+        "public class Main {\n"
+        "    public static int main() {\n"
+        "        int acc = 0;\n"
+        "        int i = 1;\n"
+        "        while (i <= 20000) {\n"
+        "            acc = Host::step_add(acc, 1);\n"
+        "            i = i + 1;\n"
+        "        }\n"
+        "        return acc;\n"
+        "    }\n"
+        "}\n";
+
+    uint8_t* slxb_bytes = NULL;
+    size_t slxb_len = 0;
+    CHECK(solix_compiler_compile_source(compiler, "snap_loop.slx", loop_src, &slxb_bytes, &slxb_len) == SOLIX_EMBED_OK);
+    CHECK(slxb_bytes != NULL && slxb_len > 0);
+
+    SolixVmOptions opts = solix_vm_options_default();
+    opts.controllable = 1;
+    opts.rate_limit = 50000; /* slow enough to reliably pause mid-loop */
+    opts.entry_thread_mode = 1; /* os thread mode or direct host loop */
+    opts.thread_mode = 1;       /* single-threaded OS mode */
+    opts.entry_thread_mode = 2; /* fiber entry runs directly on managed thread when thread_mode=1 */
+
+    char err_buf[256];
+    memset(err_buf, 0, sizeof(err_buf));
+    SolixManagedRuntime* rt1 = solix_managed_new(&opts, slxb_bytes, slxb_len, err_buf, sizeof(err_buf));
+    CHECK(rt1 != NULL);
+    CHECK(solix_managed_register_native(rt1, "Host::step_add", host_step_add) == SOLIX_EMBED_OK);
+
+    /* Negative: cannot snapshot Idle (non-paused) runtime */
+    uint8_t* snap_bytes = NULL;
+    size_t snap_len = 0;
+    CHECK(solix_managed_snapshot(rt1, &snap_bytes, &snap_len) == SOLIX_EMBED_ERR_RUNTIME);
+    CHECK(solix_managed_last_error(rt1) != NULL);
+
+    SolixController* ctrl1 = solix_managed_controller(rt1);
+    CHECK(ctrl1 != NULL);
+    CHECK(solix_controller_is_enabled(ctrl1));
+
+    CHECK(solix_managed_start(rt1) == SOLIX_EMBED_OK);
+
+    /* Wait briefly for execution to advance mid-loop, then pause */
+    uint64_t exec_before = 0;
+    for (int tries = 0; tries < 200; ++tries) {
+        exec_before = solix_controller_executed_instructions(ctrl1);
+        if (exec_before > 0) {
+            break;
+        }
+        /* spin briefly */
+        for (volatile int s = 0; s < 50000; ++s) {}
+    }
+    bool paused = false;
+    CHECK(solix_controller_pause_timeout_ms(ctrl1, 5000, &paused) == SOLIX_EMBED_OK);
+    CHECK(paused);
+    CHECK(solix_controller_state(ctrl1) == SOLIX_LIFECYCLE_PAUSED);
+
+    /* Capture snapshot while paused */
+    CHECK(solix_managed_snapshot(rt1, &snap_bytes, &snap_len) == SOLIX_EMBED_OK);
+    CHECK(snap_bytes != NULL && snap_len > 56);
+    CHECK(memcmp(snap_bytes, "SLXSNAP\0", 8) == 0);
+
+    uint64_t snap_exec = solix_controller_executed_instructions(ctrl1);
+
+    /* Stop & destroy original runtime completely */
+    bool stopped = false;
+    CHECK(solix_managed_stop_ms(rt1, 5000, &stopped) == SOLIX_EMBED_OK);
+    CHECK(stopped);
+    solix_controller_free(ctrl1);
+    solix_managed_free(rt1);
+
+    /* Negative: corrupt checksum */
+    uint8_t* corrupt = (uint8_t*)malloc(snap_len);
+    CHECK(corrupt != NULL);
+    memcpy(corrupt, snap_bytes, snap_len);
+    corrupt[snap_len - 1] ^= 0xFF;
+    memset(err_buf, 0, sizeof(err_buf));
+    CHECK(solix_managed_restore(corrupt, snap_len, err_buf, sizeof(err_buf)) == NULL);
+    CHECK(strstr(err_buf, "checksum") != NULL);
+
+    /* Negative: wrong version */
+    memcpy(corrupt, snap_bytes, snap_len);
+    corrupt[8] = 99;
+    memset(err_buf, 0, sizeof(err_buf));
+    CHECK(solix_managed_restore(corrupt, snap_len, err_buf, sizeof(err_buf)) == NULL);
+    CHECK(strstr(err_buf, "version") != NULL);
+
+    /* Negative: truncated */
+    memset(err_buf, 0, sizeof(err_buf));
+    CHECK(solix_managed_restore(snap_bytes, 16, err_buf, sizeof(err_buf)) == NULL);
+    free(corrupt);
+
+    /* Restore into a brand-new runtime */
+    memset(err_buf, 0, sizeof(err_buf));
+    SolixManagedRuntime* rt2 = solix_managed_restore(snap_bytes, snap_len, err_buf, sizeof(err_buf));
+    if (rt2 == NULL) {
+        fprintf(stderr, "solix_managed_restore failed: %s\n", err_buf);
+        solix_managed_snapshot_free(snap_bytes, snap_len);
+        solix_free_buffer(slxb_bytes, slxb_len);
+        return 1;
+    }
+
+    SolixController* ctrl2 = solix_managed_controller(rt2);
+    CHECK(ctrl2 != NULL);
+    CHECK(solix_controller_state(ctrl2) == SOLIX_LIFECYCLE_PAUSED);
+    CHECK(solix_controller_executed_instructions(ctrl2) == snap_exec);
+
+    /* Re-register native callback before resuming, and lift rate limit so it finishes fast */
+    CHECK(solix_managed_register_native(rt2, "Host::step_add", host_step_add) == SOLIX_EMBED_OK);
+    solix_controller_set_rate_limit(ctrl2, 0);
+
+    /* Start restored worker thread, resume, and wait for completion */
+    CHECK(solix_managed_start(rt2) == SOLIX_EMBED_OK);
+    solix_controller_resume(ctrl2);
+
+    SolixCValue final_val = solix_cvalue_null();
+    CHECK(solix_managed_wait(rt2, &final_val) == SOLIX_EMBED_OK);
+    CHECK(solix_cvalue_as_i32(final_val) == 20000);
+
+    solix_controller_free(ctrl2);
+    solix_managed_free(rt2);
+    solix_managed_snapshot_free(snap_bytes, snap_len);
+    solix_free_buffer(slxb_bytes, slxb_len);
+    return 0;
+}
+
 int main(void) {
     CHECK(solix_embed_abi_version() == SOLIX_EMBED_ABI_VERSION);
 
@@ -89,6 +233,12 @@ int main(void) {
 
     solix_vm_free(vm);
     solix_free_buffer(slxb_bytes, slxb_len);
+
+    if (test_managed_snapshot_restore(compiler) != 0) {
+        solix_compiler_free(compiler);
+        return 1;
+    }
+
     solix_compiler_free(compiler);
     printf("solix_embed_c11_tests passed\n");
     return 0;

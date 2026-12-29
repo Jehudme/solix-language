@@ -764,6 +764,83 @@ impl SharedHeapBuffer {
             }
         }
     }
+
+    /// Returns all non-zero 4 KB pages `(page_index, bytes)` for compact heap snapshots.
+    pub(crate) fn snapshot_sparse_pages(&self) -> Vec<(u32, Vec<u8>)> {
+        const PAGE_SIZE: usize = 4096;
+        let mut pages = Vec::new();
+        let total = self.length;
+        let mut offset = 0usize;
+        let mut page_idx = 0u32;
+        while offset < total {
+            let chunk_len = (total - offset).min(PAGE_SIZE);
+            // SAFETY: `offset..offset + chunk_len` is within bounds; caller ensures VM is paused.
+            let slice = unsafe { std::slice::from_raw_parts(self.as_ptr().add(offset), chunk_len) };
+            if slice.iter().any(|&byte| byte != 0) {
+                pages.push((page_idx, slice.to_vec()));
+            }
+            offset += PAGE_SIZE;
+            page_idx = page_idx.saturating_add(1);
+        }
+        pages
+    }
+
+    /// Restores sparse 4 KB pages into a freshly zeroed `SharedHeapBuffer`.
+    pub(crate) fn restore_sparse_pages(
+        &mut self,
+        pages: &[(u32, Vec<u8>)],
+    ) -> Result<(), RuntimeError> {
+        const PAGE_SIZE: usize = 4096;
+        for (page_idx, bytes) in pages {
+            let offset = (*page_idx as usize).checked_mul(PAGE_SIZE).ok_or_else(|| {
+                RuntimeError::BinaryLoadError {
+                    reason: format!("Snapshot heap page index {page_idx} overflows offset"),
+                }
+            })?;
+            if bytes.len() > PAGE_SIZE || offset.saturating_add(bytes.len()) > self.length {
+                return Err(RuntimeError::BinaryLoadError {
+                    reason: format!(
+                        "Snapshot heap page {page_idx} (len {}) exceeds buffer length {}",
+                        bytes.len(),
+                        self.length
+                    ),
+                });
+            }
+            self.write_at(offset, bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Returns all non-zero `freed_bits` bitmap words `(word_index, bits)`.
+    pub(crate) fn snapshot_sparse_freed_bits(&self) -> Vec<(u32, u64)> {
+        let mut out = Vec::new();
+        for (idx, word) in self.storage.freed_bits.iter().enumerate() {
+            let val = word.load(Ordering::Acquire);
+            if val != 0 {
+                out.push((idx as u32, val));
+            }
+        }
+        out
+    }
+
+    /// Restores non-zero `freed_bits` bitmap words into a freshly zeroed `SharedHeapBuffer`.
+    pub(crate) fn restore_sparse_freed_bits(
+        &self,
+        words: &[(u32, u64)],
+    ) -> Result<(), RuntimeError> {
+        for &(idx, val) in words {
+            let Some(slot) = self.storage.freed_bits.get(idx as usize) else {
+                return Err(RuntimeError::BinaryLoadError {
+                    reason: format!(
+                        "Snapshot freed_bits word index {idx} out of bounds (len {})",
+                        self.storage.freed_bits.len()
+                    ),
+                });
+            };
+            slot.store(val, Ordering::Release);
+        }
+        Ok(())
+    }
 }
 
 impl Deref for SharedHeapBuffer {

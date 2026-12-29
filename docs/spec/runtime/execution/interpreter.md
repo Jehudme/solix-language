@@ -58,3 +58,22 @@ At the public `VirtualMachine` boundary in `engine.rs`, `VirtualMachine::run()` 
 ### Used By / Referenced From
 - [Execution Index](README.md): Parent execution group.
 - [Runtime Traps](../errors/runtime_traps.md): Documents the `RuntimeErrorCode` variants wrapped by `VmTrap`.
+
+## VM Pause Checkpoints and Snapshot / Restore
+
+When runtime control is enabled, the fast interpreter loop (`crates/solix-runtime/src/vm/fast.rs`) synchronizes the active frame program counter (`frame.pc`) immediately before entering the cold metering path (`refill_or_trap_budget()`). This guarantees that whenever the host pauses execution at a safepoint, every frame records the exact instruction index to resume from.
+
+### Snapshot Capture (`ManagedRuntime::snapshot`)
+
+`crates/solix-runtime/src/vm/control.rs` coordinates a `SnapshotMailbox` on `RuntimeControlState` so the host can capture state directly from the parked worker thread (or single-fiber scheduler) without unparking guest code. The snapshot serializer (`crates/solix-runtime/src/vm/snapshot.rs`) writes a versioned `SLXSNAP\0` header (`SNAPSHOT_VERSION = 1`, payload length, and SHA-256 digest) containing:
+
+- Embedded `BinaryProgram` `.slxb` bytes and `RuntimeOptions`.
+- Controller state (executed instructions, instruction budget, rate limit, and heap usage).
+- Sparse 4 KB heap pages and ARC metadata (`freed_bits`, free list, unsplit blocks, active TLABs, and weak tracker).
+- Static slots, interned strings, register stack, call frames, stdout buffer, purple buffer, and metering state.
+
+Snapshots are rejected with `RuntimeError::ThreadStateError` if the VM is not paused, has multiple concurrent threads or fibers, is executing a destructor, or holds live loaded shared libraries.
+
+### Snapshot Restoration (`ManagedRuntime::restore`)
+
+`ManagedRuntime::restore` validates the header magic, version, exact payload length, trailing bytes, SHA-256 checksum, static slot bounds, and call-frame bounds (`function_id`, `pc`, and register windows). Restored runtimes start in `RuntimeLifecycleState::Paused`, allowing the embedding host to re-register native callbacks via `register_native_c()` before calling `start()` or `resume()`. See [C Embedding Specification](../ffi/c_embedding.md) for the C ABI surface.
