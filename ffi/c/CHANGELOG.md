@@ -2,6 +2,42 @@
 
 All notable changes to the Solix C/C++ FFI SDK (`solix::ffi`) will be documented in this file.
 
+## [4.2.0] - 2026-12-29
+
+### Bug Fixes
+
+- Satisfy strict clippy::min_ident_chars lints
+- *(embed)* Satisfy clippy::explicit-counter-loop in lsp_embed
+- *(embed)* Run real CompilationPipeline with dependencies in solix_lsp_diagnostics
+- *(embed)* Filter false LSP diagnostics for header-only dependencies
+
+### Documentation
+
+- *(runtime)* Document VM pause checkpoints and snapshot/restore lifecycle
+
+### Features
+
+- *(runtime,embed)* Add versioned SHA-256 VM snapshot and restore API
+- *(embed)* Expose solix_lsp_diagnostics, solix_lsp_complete, and solix_lsp_hover
+- *(embed)* Expose solix_controller_heap_used_bytes telemetry
+- *(embed)* Add solix_compiler_add_dependency_header_slxp for header-only compile linking
+- *(embed)* Add solix_managed_new_with_binaries with @EntryPoint priority selection
+- *(embed)* Add native registration and string ctx helpers for ManagedRuntime
+- *(embed)* Add solix_managed_new_with_addons for runtime dependency loading
+- *(embed)* Add dependency registration APIs (slxb/slxp) on SolixCompiler
+
+### Miscellaneous Tasks
+
+- Flush live heap_used_bytes on entry and native calls
+
+### Style
+
+- Run cargo fmt on runtime snapshot and embed files
+
+### Testing
+
+- *(runtime)* Eliminate macOS timing flake in snapshot restore error test
+
 ## [4.1.0] - 2026-12-28
 
 ### Features
