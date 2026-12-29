@@ -256,10 +256,8 @@ unsafe fn add_dependency_slxp_impl(
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |dur| dur.as_nanos());
-        let temp_dir = std::env::temp_dir().join(format!(
-            "solix-embed-dep-{}-{stamp}",
-            std::process::id()
-        ));
+        let temp_dir =
+            std::env::temp_dir().join(format!("solix-embed-dep-{}-{stamp}", std::process::id()));
         let loaded = solix_common::SlxarcArchive::extract_and_load_with_options(
             archive_path,
             &temp_dir,
@@ -1390,10 +1388,8 @@ pub unsafe extern "C" fn solix_managed_new_with_binaries(
                     let stamp = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |dur| dur.as_nanos());
-                    let temp_dir = std::env::temp_dir().join(format!(
-                        "solix-embed-rt-dep-{}-{stamp}",
-                        std::process::id()
-                    ));
+                    let temp_dir = std::env::temp_dir()
+                        .join(format!("solix-embed-rt-dep-{}-{stamp}", std::process::id()));
                     let loaded = solix_common::SlxarcArchive::extract_and_load_with_options(
                         archive_path,
                         &temp_dir,
@@ -1444,7 +1440,8 @@ pub unsafe extern "C" fn solix_managed_new_with_binaries(
                             };
                             let symbol = if !entry.target_symbol.is_empty() {
                                 entry.target_symbol.clone()
-                            } else if let Some(func) = prog.functions.get(entry.target_id as usize) {
+                            } else if let Some(func) = prog.functions.get(entry.target_id as usize)
+                            {
                                 func.symbol.clone()
                             } else {
                                 continue;

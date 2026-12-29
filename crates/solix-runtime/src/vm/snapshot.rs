@@ -589,11 +589,11 @@ impl VirtualMachine {
         }
         w.write_u64(source_binaries.len() as u64);
         for program in source_binaries {
-            let bytes = program.try_to_bytes().map_err(|err| {
-                RuntimeError::BinaryLoadError {
+            let bytes = program
+                .try_to_bytes()
+                .map_err(|err| RuntimeError::BinaryLoadError {
                     reason: format!("Failed to serialize binary for snapshot: {err}"),
-                }
-            })?;
+                })?;
             w.write_bytes(&bytes);
         }
 
@@ -764,11 +764,10 @@ impl VirtualMachine {
         let mut binaries = Vec::with_capacity(bin_count.min(256));
         for _ in 0..bin_count {
             let raw = r.read_bytes()?;
-            let prog = BinaryProgram::from_bytes(&raw).map_err(|err| {
-                RuntimeError::BinaryLoadError {
+            let prog =
+                BinaryProgram::from_bytes(&raw).map_err(|err| RuntimeError::BinaryLoadError {
                     reason: format!("Failed to decode .slxb binary inside snapshot: {err}"),
-                }
-            })?;
+                })?;
             binaries.push(prog);
         }
 

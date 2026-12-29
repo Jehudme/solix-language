@@ -110,7 +110,12 @@ fn collect_dep_completions(
                     && (lower.is_empty() || short.to_ascii_lowercase().starts_with(&lower))
                     && seen.insert(short.to_string())
                 {
-                    items.push((short.to_string(), "cls", cls.symbol.clone(), short.to_string()));
+                    items.push((
+                        short.to_string(),
+                        "cls",
+                        cls.symbol.clone(),
+                        short.to_string(),
+                    ));
                 }
             }
         }

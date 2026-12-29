@@ -792,11 +792,11 @@ impl SharedHeapBuffer {
     ) -> Result<(), RuntimeError> {
         const PAGE_SIZE: usize = 4096;
         for (page_idx, bytes) in pages {
-            let offset = (*page_idx as usize)
-                .checked_mul(PAGE_SIZE)
-                .ok_or_else(|| RuntimeError::BinaryLoadError {
+            let offset = (*page_idx as usize).checked_mul(PAGE_SIZE).ok_or_else(|| {
+                RuntimeError::BinaryLoadError {
                     reason: format!("Snapshot heap page index {page_idx} overflows offset"),
-                })?;
+                }
+            })?;
             if bytes.len() > PAGE_SIZE || offset.saturating_add(bytes.len()) > self.length {
                 return Err(RuntimeError::BinaryLoadError {
                     reason: format!(

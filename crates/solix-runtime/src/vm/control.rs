@@ -361,11 +361,7 @@ impl RuntimeControlState {
 
     /// Parks the calling OS thread until `pause_requested` is cleared or `stop_requested` is set,
     /// servicing any host-initiated snapshot request while paused.
-    pub(crate) fn wait_if_host_paused_with_vm(
-        &self,
-        handle: &VmThreadHandle,
-        vm: &VirtualMachine,
-    ) {
+    pub(crate) fn wait_if_host_paused_with_vm(&self, handle: &VmThreadHandle, vm: &VirtualMachine) {
         if !self.pause_requested.load(Ordering::Acquire)
             || self.stop_requested.load(Ordering::Acquire)
         {
