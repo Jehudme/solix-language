@@ -112,6 +112,29 @@ SolixCompiler* solix_compiler_new(void);
 /** @brief Frees a `SolixCompiler` handle. Safe to call with `NULL`. */
 void solix_compiler_free(SolixCompiler* compiler);
 
+/** @brief Clears all dependency binaries registered on `compiler`. */
+void solix_compiler_clear_dependencies(SolixCompiler* compiler);
+
+/**
+ * @brief Adds an in-memory `.slxb` dependency binary to `compiler`.
+ *
+ * Added dependencies are automatically linked during subsequent compile calls.
+ */
+int32_t solix_compiler_add_dependency_slxb(
+    SolixCompiler* compiler,
+    const uint8_t* bytes,
+    size_t len
+);
+
+/**
+ * @brief Loads every `.slxb` binary inside a `.slxp` / `.slxarc` package archive on disk
+ * and registers them as dependencies on `compiler`.
+ */
+int32_t solix_compiler_add_dependency_slxp(
+    SolixCompiler* compiler,
+    const char* path
+);
+
 /**
  * @brief Compiles a Solix source string into an in-memory `.slxb` byte buffer.
  *

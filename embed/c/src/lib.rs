@@ -64,6 +64,7 @@ pub struct SolixCompileOptions {
 
 /// Opaque compiler handle exposed to C callers.
 pub struct SolixCompiler {
+    dependencies: Vec<BinaryProgram>,
     last_error: Option<CString>,
 }
 
@@ -134,7 +135,12 @@ pub extern "C" fn solix_embed_abi_version() -> u32 {
 /// Allocates a new opaque `SolixCompiler` handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn solix_compiler_new() -> *mut SolixCompiler {
-    let res = catch_unwind(|| Box::into_raw(Box::new(SolixCompiler { last_error: None })));
+    let res = catch_unwind(|| {
+        Box::into_raw(Box::new(SolixCompiler {
+            dependencies: Vec::new(),
+            last_error: None,
+        }))
+    });
     res.unwrap_or(std::ptr::null_mut())
 }
 
@@ -150,6 +156,108 @@ pub unsafe extern "C" fn solix_compiler_free(compiler: *mut SolixCompiler) {
             drop(unsafe { Box::from_raw(compiler) });
         }
     }));
+}
+
+/// Clears all dependency binaries registered on `compiler`.
+///
+/// # Safety
+/// `compiler` must be `NULL` or a valid `SolixCompiler` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_compiler_clear_dependencies(compiler: *mut SolixCompiler) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !compiler.is_null() {
+            // SAFETY: `compiler` was checked non-null.
+            unsafe { &mut *compiler }.dependencies.clear();
+        }
+    }));
+}
+
+/// Adds an in-memory `.slxb` dependency binary to `compiler`.
+///
+/// # Safety
+/// `compiler` must be valid; `bytes` must be valid for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_compiler_add_dependency_slxb(
+    compiler: *mut SolixCompiler,
+    bytes: *const u8,
+    len: usize,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if compiler.is_null() || bytes.is_null() || len == 0 {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `compiler` was checked non-null.
+        let compiler_ref = unsafe { &mut *compiler };
+        compiler_ref.last_error = None;
+        // SAFETY: Caller guarantees `bytes[..len]` is valid for the duration of the call.
+        let raw = unsafe { slice::from_raw_parts(bytes, len) };
+        match BinaryProgram::from_bytes(raw) {
+            Ok(prog) => {
+                compiler_ref.dependencies.push(prog);
+                STATUS_OK
+            }
+            Err(err) => {
+                compiler_ref.last_error = Some(make_c_string_lossy(&err.to_string()));
+                STATUS_ERR_COMPILE
+            }
+        }
+    }))
+    .unwrap_or(STATUS_ERR_PANIC)
+}
+
+/// Loads every `.slxb` binary inside a `.slxp` / `.slxarc` package archive on disk
+/// and registers them as dependencies on `compiler`.
+///
+/// # Safety
+/// `compiler` and `path` must be valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_compiler_add_dependency_slxp(
+    compiler: *mut SolixCompiler,
+    path: *const c_char,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if compiler.is_null() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: `compiler` was checked non-null.
+        let compiler_ref = unsafe { &mut *compiler };
+        compiler_ref.last_error = None;
+        let Some(path_str) = c_str_to_str(path) else {
+            compiler_ref.last_error = Some(make_c_string_lossy("Invalid or null archive path"));
+            return STATUS_ERR_INVALID_ARG;
+        };
+        let archive_path = std::path::Path::new(path_str);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |dur| dur.as_nanos());
+        let temp_dir = std::env::temp_dir().join(format!(
+            "solix-embed-dep-{}-{stamp}",
+            std::process::id()
+        ));
+        let loaded = solix_common::SlxarcArchive::extract_and_load_with_options(
+            archive_path,
+            &temp_dir,
+            false,
+        );
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        match loaded {
+            Ok(archive) => {
+                if archive.binaries.is_empty() {
+                    compiler_ref.last_error = Some(make_c_string_lossy(&format!(
+                        "Archive '{path_str}' contains no .slxb binaries"
+                    )));
+                    return STATUS_ERR_COMPILE;
+                }
+                compiler_ref.dependencies.extend(archive.binaries);
+                STATUS_OK
+            }
+            Err(err) => {
+                compiler_ref.last_error = Some(make_c_string_lossy(&err.to_string()));
+                STATUS_ERR_COMPILE
+            }
+        }
+    }))
+    .unwrap_or(STATUS_ERR_PANIC)
 }
 
 /// Compiles a Solix source string into an in-memory `.slxb` buffer.
@@ -181,10 +289,11 @@ pub unsafe extern "C" fn solix_compiler_compile_source(
             return STATUS_ERR_INVALID_ARG;
         };
 
-        let options = CompilationOptions::new()
+        let mut options = CompilationOptions::new()
             .with_target_kind(TargetKind::Executable)
             .with_strip_dead_code(false)
             .with_source(name_str, code_str);
+        options.dependency_binaries = compiler_ref.dependencies.clone();
         let mut context = solix_compilation::CompilationContext::CompilationContext::new(options);
         let mut pipeline = CompilationPipeline::for_profile(BuildProfile::Release);
         if let Err(diags) = pipeline.execute(&mut context) {
@@ -659,6 +768,7 @@ pub unsafe extern "C" fn solix_compiler_compile_source_with_options(
             .with_profile(BuildProfile::Debug)
             .with_target_kind(TargetKind::Executable)
             .with_source(name_str, code_str);
+        comp_options.dependency_binaries = compiler_ref.dependencies.clone();
 
         if !options.is_null() {
             // SAFETY: Caller guarantees `options` is valid when non-null.
