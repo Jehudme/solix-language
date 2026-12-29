@@ -101,13 +101,13 @@ fn collect_dep_completions(
                 }
             }
         }
-    } else if !tail.is_empty() {
+    } else {
         let lower = tail.to_ascii_lowercase();
         for prog in deps {
             for cls in &prog.classes {
                 let short = cls.symbol.rsplit("::").next().unwrap_or(&cls.symbol);
                 if !short.starts_with('@')
-                    && short.to_ascii_lowercase().starts_with(&lower)
+                    && (lower.is_empty() || short.to_ascii_lowercase().starts_with(&lower))
                     && seen.insert(short.to_string())
                 {
                     items.push((short.to_string(), "cls", cls.symbol.clone(), short.to_string()));
@@ -147,13 +147,60 @@ pub unsafe extern "C" fn solix_lsp_diagnostics(
         let Some(uri) = make_uri(name_str) else {
             return STATUS_ERR_INVALID_ARG;
         };
-        let _deps_present = !compiler.is_null();
+        let dep_names: HashSet<String> = if !compiler.is_null() {
+            // SAFETY: `compiler` was checked non-null.
+            let comp_ref = unsafe { &*compiler };
+            let mut names = HashSet::new();
+            for prog in &comp_ref.dependencies {
+                if !prog.package_name.is_empty() {
+                    let pkg = prog.package_name.as_str();
+                    names.insert(pkg.to_string());
+                    for seg in pkg.split("::") {
+                        names.insert(seg.to_string());
+                    }
+                }
+                for cls in &prog.classes {
+                    names.insert(cls.symbol.clone());
+                    if let Some(short) = cls.symbol.rsplit("::").next() {
+                        names.insert(short.to_string());
+                    }
+                }
+                for func in &prog.functions {
+                    let base = func.symbol.split('(').next().unwrap_or(&func.symbol);
+                    names.insert(base.to_string());
+                    if let Some(idx) = base.rfind("::") {
+                        let owner = &base[..idx];
+                        names.insert(owner.to_string());
+                        if let Some(short) = owner.rsplit("::").next() {
+                            names.insert(short.to_string());
+                        }
+                    }
+                }
+            }
+            names
+        } else {
+            HashSet::new()
+        };
         let workspace = WorkspaceManager::new(None, None);
         let snapshot = workspace.did_open(uri, 1, code_str.to_string());
 
         let mut json = String::from("[");
         let mut first = true;
         for diag in snapshot.diagnostics {
+            // Filter out false unresolved-symbol/module errors for symbols provided by registered header dependencies.
+            let lower_msg = diag.message.to_ascii_lowercase();
+            let is_unresolved = lower_msg.contains("not found")
+                || lower_msg.contains("unresolved")
+                || lower_msg.contains("unknown")
+                || lower_msg.contains("cannot resolve")
+                || lower_msg.contains("undefined");
+            if is_unresolved
+                && dep_names
+                    .iter()
+                    .any(|name| !name.is_empty() && diag.message.contains(name.as_str()))
+            {
+                continue;
+            }
             if !first {
                 json.push(',');
             }
