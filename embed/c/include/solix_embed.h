@@ -290,6 +290,20 @@ SolixManagedRuntime* solix_managed_new(
     size_t err_cap
 );
 
+/**
+ * @brief Creates a `SolixManagedRuntime` from an in-memory `.slxb` buffer plus
+ * `addon_count` dependency `.slxp` / `.slxb` file paths on disk.
+ */
+SolixManagedRuntime* solix_managed_new_with_addons(
+    const SolixVmOptions* options,
+    const uint8_t* slxb_bytes,
+    size_t slxb_len,
+    const char* const* addon_paths,
+    size_t addon_count,
+    char* err_buf,
+    size_t err_cap
+);
+
 /** @brief Destroys a `SolixManagedRuntime` handle (stops and joins if still running). */
 void solix_managed_free(SolixManagedRuntime* runtime);
 

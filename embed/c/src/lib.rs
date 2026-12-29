@@ -1184,6 +1184,36 @@ pub unsafe extern "C" fn solix_managed_new(
     err_buf: *mut c_char,
     err_cap: usize,
 ) -> *mut SolixManagedRuntime {
+    // SAFETY: Forward to `solix_managed_new_with_addons` with zero addon paths.
+    unsafe {
+        solix_managed_new_with_addons(
+            options,
+            slxb_bytes,
+            slxb_len,
+            std::ptr::null(),
+            0,
+            err_buf,
+            err_cap,
+        )
+    }
+}
+
+/// Creates a `SolixManagedRuntime` loaded from an in-memory `.slxb` buffer plus
+/// `addon_count` dependency `.slxp` / `.slxb` file paths on disk.
+///
+/// # Safety
+/// `slxb_bytes` must be valid for `slxb_len` bytes; when `addon_count > 0`,
+/// `addon_paths` must point to `addon_count` valid NUL-terminated C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_managed_new_with_addons(
+    options: *const SolixVmOptions,
+    slxb_bytes: *const u8,
+    slxb_len: usize,
+    addon_paths: *const *const c_char,
+    addon_count: usize,
+    err_buf: *mut c_char,
+    err_cap: usize,
+) -> *mut SolixManagedRuntime {
     let res = catch_unwind(AssertUnwindSafe(|| {
         if slxb_bytes.is_null() || slxb_len == 0 {
             write_error_buffer(err_buf, err_cap, "slxb_bytes is null or empty");
@@ -1238,6 +1268,58 @@ pub unsafe extern "C" fn solix_managed_new(
             }
             if supplied_size >= std::mem::size_of::<SolixVmOptions>() {
                 rt_opts = rt_opts.with_controllable(opts_ref.controllable != 0);
+            }
+        }
+        // Load addon dependency binaries first so the root binary resolves them.
+        if !addon_paths.is_null() && addon_count > 0 {
+            // SAFETY: Caller guarantees `addon_paths[..addon_count]` are valid pointers.
+            let path_ptrs = unsafe { slice::from_raw_parts(addon_paths, addon_count) };
+            for &path_ptr in path_ptrs {
+                let Some(path_str) = c_str_to_str(path_ptr) else {
+                    continue;
+                };
+                let archive_path = std::path::Path::new(path_str);
+                let lower = path_str.to_lowercase();
+                if lower.ends_with(".slxb") {
+                    match std::fs::read(archive_path) {
+                        Ok(raw) => match BinaryProgram::from_bytes(&raw) {
+                            Ok(dep_prog) => rt_opts = rt_opts.with_binary(dep_prog),
+                            Err(err) => {
+                                write_error_buffer(err_buf, err_cap, &err.to_string());
+                                return std::ptr::null_mut();
+                            }
+                        },
+                        Err(err) => {
+                            write_error_buffer(err_buf, err_cap, &err.to_string());
+                            return std::ptr::null_mut();
+                        }
+                    }
+                } else {
+                    let stamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |dur| dur.as_nanos());
+                    let temp_dir = std::env::temp_dir().join(format!(
+                        "solix-embed-rt-dep-{}-{stamp}",
+                        std::process::id()
+                    ));
+                    let loaded = solix_common::SlxarcArchive::extract_and_load_with_options(
+                        archive_path,
+                        &temp_dir,
+                        false,
+                    );
+                    let _ = std::fs::remove_dir_all(&temp_dir);
+                    match loaded {
+                        Ok(archive) => {
+                            for dep_prog in archive.binaries {
+                                rt_opts = rt_opts.with_binary(dep_prog);
+                            }
+                        }
+                        Err(err) => {
+                            write_error_buffer(err_buf, err_cap, &err.to_string());
+                            return std::ptr::null_mut();
+                        }
+                    }
+                }
             }
         }
         // SAFETY: Caller guarantees `slxb_bytes[..slxb_len]` is valid.
