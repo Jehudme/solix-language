@@ -5,6 +5,9 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod lsp_embed;
+pub use lsp_embed::{solix_lsp_complete, solix_lsp_diagnostics, solix_lsp_hover};
+
 use solix_common::bytecode::BinaryProgram;
 use solix_common::{JitMode, TargetKind, ThreadMode};
 use solix_compilation::{BuildProfile, CompilationOptions, CompilationPipeline};

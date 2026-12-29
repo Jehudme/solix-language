@@ -294,6 +294,53 @@ uint64_t solix_controller_executed_instructions(const SolixController* controlle
 /** @brief Returns the most recently sampled live heap usage in bytes. */
 uint64_t solix_controller_heap_used_bytes(const SolixController* controller);
 
+/**
+ * @brief Runs headless `solix-lsp` diagnostics on `source_code` using `compiler`'s
+ * registered header-only addon & disc dependencies.
+ *
+ * Writes a UTF-8 JSON array of `{startLine,startCol,endLine,endCol,severity,message}`
+ * into `*out_json` / `*out_len`. Free with `solix_free_buffer(*out_json, *out_len)`.
+ */
+int32_t solix_lsp_diagnostics(
+    const SolixCompiler* compiler,
+    const char* source_name,
+    const char* source_code,
+    uint8_t** out_json,
+    size_t* out_len
+);
+
+/**
+ * @brief Returns context-aware completions as a UTF-8 JSON array of
+ * `{label,kind,detail,insertText}` at `(line, col)` (0-based).
+ *
+ * Free with `solix_free_buffer(*out_json, *out_len)`.
+ */
+int32_t solix_lsp_complete(
+    const SolixCompiler* compiler,
+    const char* source_name,
+    const char* source_code,
+    uint32_t line,
+    uint32_t col,
+    uint8_t** out_json,
+    size_t* out_len
+);
+
+/**
+ * @brief Returns hover signature/documentation text as UTF-8 JSON `{"text":"..."}`
+ * at `(line, col)` (0-based).
+ *
+ * Free with `solix_free_buffer(*out_json, *out_len)`.
+ */
+int32_t solix_lsp_hover(
+    const SolixCompiler* compiler,
+    const char* source_name,
+    const char* source_code,
+    uint32_t line,
+    uint32_t col,
+    uint8_t** out_json,
+    size_t* out_len
+);
+
 /** @brief Creates a `SolixManagedRuntime` loaded from an in-memory `.slxb` buffer. */
 SolixManagedRuntime* solix_managed_new(
     const SolixVmOptions* options,
