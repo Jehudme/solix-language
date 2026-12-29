@@ -428,6 +428,8 @@ impl VirtualMachine {
                 metering.executed_instructions.saturating_add(consumed);
             metering.window_ops = metering.window_ops.saturating_add(consumed);
             self.control.record_executed(consumed);
+            self.control
+                .record_heap_used(self.heap.telemetry().current_allocated_bytes as u64);
         }
 
         // Check host-side stop first so stopping while paused unwinds cleanly.

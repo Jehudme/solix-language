@@ -1204,6 +1204,24 @@ pub unsafe extern "C" fn solix_controller_executed_instructions(
     .unwrap_or(0)
 }
 
+/// Returns the most recently sampled live heap usage in bytes.
+///
+/// # Safety
+/// `controller` must be `NULL` or a valid `SolixController` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_controller_heap_used_bytes(
+    controller: *const SolixController,
+) -> u64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if controller.is_null() {
+            return 0;
+        }
+        // SAFETY: `controller` was checked non-null.
+        unsafe { &*controller }.inner.heap_used_bytes()
+    }))
+    .unwrap_or(0)
+}
+
 /// Creates a `SolixManagedRuntime` loaded from an in-memory `.slxb` buffer.
 ///
 /// # Safety

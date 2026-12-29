@@ -291,6 +291,9 @@ uint64_t solix_controller_remaining_budget(
 /** @brief Returns total executed instructions flushed across all threads/fibers. */
 uint64_t solix_controller_executed_instructions(const SolixController* controller);
 
+/** @brief Returns the most recently sampled live heap usage in bytes. */
+uint64_t solix_controller_heap_used_bytes(const SolixController* controller);
+
 /** @brief Creates a `SolixManagedRuntime` loaded from an in-memory `.slxb` buffer. */
 SolixManagedRuntime* solix_managed_new(
     const SolixVmOptions* options,

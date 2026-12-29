@@ -72,6 +72,7 @@ pub(crate) struct RuntimeControlState {
     budget_limit: AtomicU64,
     budget_remaining: Arc<AtomicU64>,
     executed_instructions: AtomicU64,
+    heap_used_bytes: AtomicU64,
     parked_threads: AtomicUsize,
     park_mutex: Mutex<()>,
     park_condvar: Condvar,
@@ -102,6 +103,7 @@ impl RuntimeControlState {
             budget_limit: AtomicU64::new(budget_limit),
             budget_remaining: Arc::new(AtomicU64::new(budget_remaining)),
             executed_instructions: AtomicU64::new(0),
+            heap_used_bytes: AtomicU64::new(0),
             parked_threads: AtomicUsize::new(0),
             park_mutex: Mutex::new(()),
             park_condvar: Condvar::new(),
@@ -165,6 +167,10 @@ impl RuntimeControlState {
             self.executed_instructions
                 .fetch_add(delta, Ordering::Relaxed);
         }
+    }
+
+    pub(crate) fn record_heap_used(&self, bytes: u64) {
+        self.heap_used_bytes.store(bytes, Ordering::Relaxed);
     }
 
     pub(crate) fn register_handle(&self, handle: &Arc<VmThreadHandle>) {
@@ -596,6 +602,12 @@ impl RuntimeController {
     #[must_use]
     pub fn executed_instructions(&self) -> u64 {
         self.state.executed_instructions.load(Ordering::Relaxed)
+    }
+
+    /// Returns the most recently sampled live heap usage in bytes.
+    #[must_use]
+    pub fn heap_used_bytes(&self) -> u64 {
+        self.state.heap_used_bytes.load(Ordering::Relaxed)
     }
 }
 
