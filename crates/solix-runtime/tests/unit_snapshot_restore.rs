@@ -121,10 +121,10 @@ fn test_snapshot_pause_mid_loop_restore_and_resume() {
 #[test]
 fn test_snapshot_restore_rejects_malformed_and_corrupt_bytes() {
     let options = RuntimeOptions::new()
-        .with_binary(build_loop_sum_program(100))
+        .with_binary(build_loop_sum_program(1_000_000))
         .with_jit_mode(JitMode::Off)
         .with_controllable(true)
-        .with_rate_limit(20_000);
+        .with_rate_limit(10_000);
     let context = Arc::new(RuntimeContext::new(options).expect("create context"));
     let mut rt = ManagedRuntime::new(context);
     let ctrl = rt.controller();
